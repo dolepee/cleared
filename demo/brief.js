@@ -60,13 +60,22 @@ function offerMatches(offer, brief) {
  * offer, or cannot be cleared. Returns the spend as a number of microCCD so a
  * covered brief is visibly zero.
  */
-export function planForBrief(brief, { assets = ASSET_RULES, priceMicroCcd = 1_000_000 } = {}) {
+function scopeFor(brief) {
+  return `paid-social:${brief.market}:${brief.termDays}d`;
+}
+
+export function planForBrief(brief, { assets = ASSET_RULES, priceMicroCcd = 1_000_000, heldScopes = {} } = {}) {
   const decisions = Object.entries(assets).map(([id, asset]) => {
     if (asset.excluded) {
       return { id, title: asset.title, kind: asset.kind, status: "excluded", reason: "not part of this cut", offerId: null, priceMicroCcd: 0 };
     }
     if (licenceCovers(asset.licence, brief)) {
       return { id, title: asset.title, kind: asset.kind, status: "covered", reason: "current licence already allows this use", offerId: null, priceMicroCcd: 0 };
+    }
+    // A grant already bought for exactly this scope is coverage, not a second
+    // purchase: the demo's configured grant must not be sold twice.
+    if (heldScopes[id] && heldScopes[id] === scopeFor(brief)) {
+      return { id, title: asset.title, kind: asset.kind, status: "covered", reason: `grant already held for ${heldScopes[id]}`, offerId: null, priceMicroCcd: 0 };
     }
     if (offerMatches(asset.offer, brief)) {
       return {
