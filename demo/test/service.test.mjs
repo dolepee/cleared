@@ -315,3 +315,26 @@ test("a finalized purchase is charged to its session exactly once", async () => 
   assert.equal(afterSecond.spent, 1_000_000, "recovered finality is not charged twice");
   assert.equal(afterSecond.purchases.length, 1);
 });
+
+test("a signed intent with no recorded hash is reconciled, not left pending for ever", async () => {
+  const s1 = session();
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signed", nonce: "3" } },
+  });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-new" }; },
+    reconcileUnknown: async ({ store: st, key: k }) => {
+      const it = await st.get(k);
+      await st.set(k, { ...it, state: "finalized", transaction: "tx-rec", grant: grant() });
+      return { state: "finalized", transaction: "tx-rec", grant: grant() };
+    },
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 0, "no second signature");
+  assert.equal(out.status ?? 200, 200);
+  assert.equal(JSON.parse(out.body).reconciled, true);
+  assert.equal(JSON.parse(out.body).transaction, "tx-rec");
+});

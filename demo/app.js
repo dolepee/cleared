@@ -298,6 +298,7 @@ if (buyButton) {
       });
       const result = await response.json();
       if (response.status === 202 || result.pending) {
+        window.localStorage?.setItem("cleared.lastTx", result.transaction ?? "");
         if (state) state.textContent = `Submitted in ${result.transaction}. Waiting for finality…`;
         const settled = await pollGrant(result.transaction);
         if (!settled) {

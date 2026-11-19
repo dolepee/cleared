@@ -104,7 +104,17 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: existing.transaction });
     return json(200, { recovered: true, transaction: existing.transaction, finality: "finalized", grant: existing.grant });
   }
-  if (existing?.state === "sent" || existing?.state === "pending" || existing?.state === "signed") {
+  if (existing?.state === "signed" && !existing.transaction) {
+    // Survived the write of the signed identity but not the write of the hash:
+    // the outcome is unknown, so reconcile it. It is not pending for ever.
+    const result = await deps.reconcileUnknown({ store, key, offerId, price: CONFIG.priceMicroCcd });
+    if (result.state === "finalized") {
+      await accountFinalized(store, session, { offerId, price: CONFIG.priceMicroCcd, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
+    }
+    return json(202, { pending: true, state: result.state, message: "no transaction hash was recorded; the outcome is being reconciled and nothing new will be sent" });
+  }
+  if (existing?.state === "sent" || existing?.state === "pending") {
     const result = existing.transaction ? await deps.finalizeIntent({ store, key, offerId }) : { state: "pending" };
     if (result.state === "finalized") {
       await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: result.transaction });
