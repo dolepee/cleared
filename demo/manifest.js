@@ -87,7 +87,9 @@ export function buildManifest({ campaign, creator, assets, grants, generatedAt, 
   const decisions = new Map(plan?.decisions.map((decision) => [decision.id, decision]));
   const entries = assets.map((a) => {
     const grant = grants[a.id] ?? null;
-    const decision = decisions.get(a.id);
+    // The planner evaluates the owned replacement for this slot. The archive
+    // names the removed original, which cannot inherit the replacement's rights.
+    const decision = a.state === "replaced" ? null : decisions.get(a.id);
     return {
       id: a.id,
       kind: a.kind,
