@@ -93,7 +93,7 @@ export function checkPurchase({ brief, offerId, offer, config = CONFIG, clipHash
   if (config.creator && String(offer.creator).toLowerCase() !== config.creator) {
     return { ok: false, reason: "offer was not published by this campaign's creator" };
   }
-  if (config.tokenId !== null && config.tokenId !== undefined && Number(offer.tokenId) !== Number(config.tokenId)) {
+  if (config.tokenId !== null && config.tokenId !== undefined && BigInt(offer.tokenId) !== BigInt(config.tokenId)) {
     return { ok: false, reason: "offer is for a different agent token" };
   }
   if (!offer.active) return { ok: false, reason: "offer is not active" };
@@ -152,7 +152,10 @@ export function decodeOffer(hex) {
   const expiryMs = Number(b.readBigUInt64LE(at)); at += 8;
   const active = b[at] === 1; at += 1;
   const purchasedBy = b[at] === 1 ? b.subarray(at + 1, at + 33).toString("hex") : null;
-  return { creator, tokenId: Number(tokenId), expectedNonce: Number(expectedNonce), assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
+  // tokenId and expectedNonce stay bigint: both are u64 on chain, and a Number
+  // rounds above 2^53, which would query the wrong token and call a near-miss
+  // nonce a match. Everything that compares them compares bigint to bigint.
+  return { creator, tokenId, expectedNonce, assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
 }
 
 /**
