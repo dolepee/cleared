@@ -4,7 +4,7 @@ import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
   CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
   newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
-  reconcileUnknown, intentKey,
+  reconcileUnknown, intentKey, UncertainOutcome,
 } from "./core.mjs";
 
 /** Chain and signing dependencies, injectable so the state machine is testable. */
@@ -117,7 +117,15 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
       await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
     }
-    if (result.state === "rejected") return json(409, { error: "the purchase transaction was rejected", transaction: result.transaction, reject: result.reject });
+    if (result.state === "rejected") {
+      // Rejection is definitive: no licence was bought, so the held budget goes
+      // back exactly once, keyed by this intent, whichever path learned of it.
+      await release(store, {
+        sessionId: existing.sessionId ?? session.id, intentKey: key,
+        price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd),
+      });
+      return json(409, { error: "the purchase transaction was rejected", transaction: result.transaction, reject: result.reject });
+    }
     return json(202, { pending: true, transaction: existing.transaction ?? null, message: "submitted; not finalized yet" });
   }
   if (existing?.state === "unknown") {
@@ -190,6 +198,15 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   try {
     submitted = await deps.submitPurchase({ store, key, intent, offerId, price: offer.price });
   } catch (e) {
+    if (e instanceof UncertainOutcome) {
+      // The bytes may already be with the node; only our record of them failed.
+      // Keep the reservation held and let the stored signed identity reconcile
+      // on its own nonce and expiry. Never re-sign and never say "not sent".
+      return json(202, {
+        pending: true, transaction: e.transaction ?? null, outcome: "uncertain",
+        message: "the purchase was submitted but its record could not be saved; the outcome is being reconciled and nothing new will be sent",
+      });
+    }
     // Definitively pre-broadcast: nothing was signed or sent, so release.
     await release(store, { sessionId: session.id, intentKey: key, price: Number(offer.price) });
     return json(502, { error: `no transaction was sent: ${e.message}` });
@@ -248,7 +265,15 @@ export async function handleGrant(store, { tx, offerId, sessionId }, deps = DEPS
       });
       return json(200, { transaction: tx, finality: "finalized", grant: result.grant });
     }
-    if (result.state === "rejected") return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx, reject: result.reject });
+    if (result.state === "rejected") {
+      // Polling can be the first place rejection is learned; the reservation is
+      // still owed back, and the intent's own session is the one to credit.
+      await release(store, {
+        sessionId: entry.sessionId ?? null, intentKey: key,
+        price: Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd),
+      });
+      return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx, reject: result.reject });
+    }
     return json(202, { pending: true, transaction: tx });
   }
   if (entry.state !== "finalized" || !deps.grantIsOurs(entry.grant, { offerId: entry.offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {

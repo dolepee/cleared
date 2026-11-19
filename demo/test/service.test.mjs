@@ -437,6 +437,67 @@ test("a submission that fails before broadcast returns the global reservation", 
   assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "no transaction was sent, so nothing is reserved");
 });
 
+test("a write failure after broadcast keeps the reservation and never claims nothing was sent", async () => {
+  const { UncertainOutcome } = await import("../../server/core.mjs");
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({
+    submitPurchase: async () => {
+      // Signed, broadcast, accepted — then the record of it failed to persist.
+      throw new UncertainOutcome("the purchase was submitted but its record could not be written: disk", "tx-accepted");
+    },
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const body = JSON.parse(out.body);
+  assert.equal(out.status, 202, "an accepted submission is not a 502 refusal");
+  assert.doesNotMatch(String(body.error ?? ""), /no transaction was sent/);
+  assert.equal(body.transaction, "tx-accepted");
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 1_000_000, "money that may have been spent stays held");
+  const after = await store.getSession(s1.id);
+  assert.equal(Number(after?.reservedMicroCcd ?? 0), 1_000_000);
+  assert.equal(Number(after?.spentMicroCcd ?? 0), 0, "nothing is charged until finality");
+});
+
+test("a rejection discovered on retry releases the held reservation once", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const held = { ...s1, reservedMicroCcd: 1_000_000, reservations: { [key]: 1_000_000 } };
+  const store = memStore({
+    sessions: { [s1.id]: held },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-r", priceMicroCcd: "1000000" } },
+    "global:budget": { reservedMicroCcd: 0, spentMicroCcd: 0, reservations: {} },
+  });
+  await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
+  const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-r", reject: "Failed" }) });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(out.status, 409);
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "a rejected purchase must not consume the service budget");
+  const after = await store.getSession(s1.id);
+  assert.equal(Number(after?.reservedMicroCcd ?? 0), 0, "a rejected purchase must not consume the session budget");
+  assert.deepEqual(after?.reservations, {});
+});
+
+test("a rejection discovered while polling the grant releases the reservation", async () => {
+  const s1 = session(1_000_000);
+  const key = "r".repeat(64);
+  const held = { ...s1, reservedMicroCcd: 1_000_000, reservations: { [key]: 1_000_000 } };
+  const store = memStore({
+    sessions: { [s1.id]: held },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-poll-r", priceMicroCcd: "1000000" } },
+  });
+  await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
+  const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-poll-r", reject: "Failed" }) });
+  const out = await handleGrant(store, { tx: "tx-poll-r", sessionId: s1.id }, d);
+  assert.equal(out.status ?? 200, 409);
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0);
+  const after = await store.getSession(s1.id);
+  assert.equal(Number(after?.reservedMicroCcd ?? 0), 0);
+  assert.equal(Number(after?.spentMicroCcd ?? 0), 0, "no licence, no charge");
+});
+
 test("an uncertain attempt becomes retryable once its signed expiry has passed", async () => {
   const s1 = session();
   const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
