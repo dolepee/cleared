@@ -27,7 +27,12 @@ const flag = (name, dflt) => {
 
 let out;
 if (cmd === "init") {
-  out = Buffer.concat([u64(args[1] ?? 0), u64(args[2] ?? 0)]);
+  // InitParam is (registry: ContractAddress, registry_contract: String).
+  out = Buffer.concat([
+    u64(args[1] ?? 0),
+    u64(args[2] ?? 0),
+    str(flag("name", "CIS-8004")),
+  ]);
 } else if (cmd === "offer") {
   const hashByte = Number(flag("hash-byte", 0x11));
   out = Buffer.concat([

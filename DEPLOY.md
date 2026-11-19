@@ -33,18 +33,22 @@ cargo-concordium 5.0.0). Note the module reference it prints.
 
 ## 2. Initialise the contract
 
-The init parameter is `ContractAddress { index: 12802, subindex: 0 }` — the testnet
-CIS-8004 registry observed on chain — serialised as 16 bytes:
+The init parameter is `InitParam { registry: ContractAddress, registry_contract: String }`.
+For the testnet CIS-8004 registry at `<12802, 0>` with the contract name `CIS-8004`, that is
+the 16-byte address followed by a u32 length and the name bytes:
 
 ```
-02320000000000000000000000000000
+02320000000000000000000000000000 08000000 4349532d38303034
 ```
+
+`node scripts/params.mjs init 12802 0` prints exactly this. Omitting the name leaves the
+contract unable to read its parameter and the init rejects.
 
 ```bash
 concordium-client contract init cleared \
   --contract cleared \
   --sender <CREATOR-ADDRESS> \
-  --parameter 02320000000000000000000000000000 \
+  --parameter 02320000000000000000000000000000080000004349532d38303034 \
   --energy 30000 \
   --grpc-ip grpc.testnet.concordium.com \
   --grpc-port 20000

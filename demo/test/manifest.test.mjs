@@ -74,3 +74,33 @@ test("an offer stops being open when bought, revoked or expired", () => {
   assert.equal(offerIsOpen({ ...base, active: false }, now), false);
   assert.equal(offerIsOpen({ ...base, expiry: "2026-11-01T00:00:00Z" }, now), false);
 });
+
+test("the exported grant keeps the hash that binds the licence to the file", () => {
+  const hash = "a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d943";
+  const m = buildManifest({
+    campaign: { name: "x" },
+    creator: "c",
+    assets: [{ id: "clip", kind: "video", title: "t", source: "s", state: "covered", hash }],
+    grants: { clip: { offerId: 0, buyer: "b", paidMicroCcd: 1_000_000, scope: "s", grantedAt: "g", transaction: "t", assetHash: hash } },
+    generatedAt: "now",
+  });
+  assert.equal(m.assets[0].grant.assetHash, hash);
+  assert.equal(m.assets[0].assetHash, hash);
+});
+
+test("the exported ad embeds permitted media and says when it matches the grant", () => {
+  const hash = "a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d943";
+  const m = buildManifest({
+    campaign: { name: "x" },
+    creator: "c",
+    assets: [{ id: "clip", kind: "video", title: "t", source: "s", state: "covered", hash }],
+    grants: { clip: { offerId: 0, buyer: "b", paidMicroCcd: 1_000_000, scope: "s", grantedAt: "g", transaction: "t", assetHash: hash } },
+    generatedAt: "now",
+  });
+  const html = buildAdDocument(m, { dataUri: "data:video/mp4;base64,AAA", sha256: hash });
+  assert.match(html, /<video[^>]+src="data:video\/mp4;base64,AAA"/);
+  assert.match(html, /matches the grant/);
+
+  const without = buildAdDocument(m, null);
+  assert.equal(/<video/.test(without), false, "no media, no video element");
+});

@@ -37,6 +37,7 @@ export function buildManifest({ campaign, creator, assets, grants, generatedAt }
       state: a.state,
       decision: decisionText(a, grant),
       licence: a.licence ?? null,
+      assetHash: a.hash ?? grant?.assetHash ?? null,
       grant: grant
         ? {
             offerId: grant.offerId,
@@ -44,6 +45,7 @@ export function buildManifest({ campaign, creator, assets, grants, generatedAt }
             paidMicroCcd: grant.paidMicroCcd,
             scope: grant.scope,
             grantedAt: grant.grantedAt,
+            assetHash: grant.assetHash ?? a.hash ?? null,
             transaction: grant.transaction ?? null,
           }
         : null,
@@ -90,7 +92,7 @@ function decisionText(asset, grant) {
 
 // The exported ad is one self-contained HTML file: it plays on its own and
 // carries its own credits, so it cannot be separated from its evidence.
-export function buildAdDocument(manifest) {
+export function buildAdDocument(manifest, media = null) {
   const clip = manifest.assets.find((a) => a.id === "clip");
   const photo = manifest.assets.find((a) => a.id === "photo");
   const music = manifest.assets.find((a) => a.id === "music");
@@ -116,6 +118,9 @@ export function buildAdDocument(manifest) {
   h1 { font-size: 28px; line-height: 1.15; margin: 0 0 8px; letter-spacing:-0.01em; }
   .kicker { font: 12px/1.4 ui-monospace, monospace; letter-spacing: .14em; text-transform: uppercase; color:#9a9488; }
   .frames { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin: 28px 0; }
+  .player { margin: 28px 0 0; }
+  .player video { width:100%; border-radius:10px; background:#000; display:block; }
+  .hash { font: 11px/1.4 ui-monospace, monospace; color:#8d877c; margin:8px 0 0; word-break:break-all; }
   .frame { aspect-ratio: 4/5; border-radius: 10px; background:#1b1b1d; display:flex; align-items:flex-end; padding:10px; font:11px/1.3 ui-monospace, monospace; color:#b9b3a6; }
   ul { list-style:none; padding:0; margin:24px 0 0; }
   li { padding:10px 0; border-top:1px solid #242426; font-size:14px; }
@@ -130,6 +135,12 @@ export function buildAdDocument(manifest) {
 <div class="stage">
   <p class="kicker">Campaign · ${escapeHtml(manifest.campaign)}</p>
   <h1>${escapeHtml(AD_TITLE)}</h1>
+  <div class="player">
+    ${media?.dataUri
+      ? `<video controls playsinline preload="auto" src="${escapeHtml(media.dataUri)}"></video>
+    <p class="hash">media sha256 ${escapeHtml(media.sha256 ?? "unknown")}${media.sha256 && clip?.grant?.assetHash ? (media.sha256 === clip.grant.assetHash ? " — matches the grant" : " — DOES NOT match the grant") : ""}</p>`
+      : `<p class="hash">No permitted media attached to this export. The clip is not licensed for this cut, so it is not included.</p>`}
+  </div>
   <div class="frames">
     <div class="frame">${escapeHtml(photo?.title ?? "Photo")}</div>
     <div class="frame">${escapeHtml(clip?.title ?? "Clip")}</div>
