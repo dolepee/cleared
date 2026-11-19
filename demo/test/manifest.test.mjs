@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildManifest, buildAdDocument, escapeHtml, offerIsOpen } from "../manifest.js";
+import { buildManifest, buildAdDocument, escapeHtml, offerIsOpen, briefDecision } from "../manifest.js";
 
 const assets = [
   { id: "photo", kind: "photograph", title: "Kitchen window", source: "Creator", state: "covered" },
@@ -103,4 +103,18 @@ test("the exported ad embeds permitted media and says when it matches the grant"
 
   const without = buildAdDocument(m, null);
   assert.equal(/<video/.test(without), false, "no media, no video element");
+});
+
+test("an expired grant is not presented as authorisation", () => {
+  const grant = { offerId: 0, scope: "paid-social:EU:30d", expiry: "2026-12-19T15:37:06.939Z" };
+  const before = Date.parse("2026-12-01T00:00:00Z");
+  const after = Date.parse("2027-01-01T00:00:00Z");
+  assert.match(briefDecision(grant, before), /second, separate purchase/);
+  const expired = briefDecision(grant, after);
+  assert.match(expired, /expired/);
+  assert.equal(/covers/.test(expired), false, "an expired grant is never described as covering anything");
+});
+
+test("no grant means no paid use at all", () => {
+  assert.match(briefDecision(null), /No grant on record/);
 });
