@@ -1,7 +1,7 @@
 {
   "name": "cleared",
   "version": "1.0.0",
-  "description": "Cleared \u2014 creator-approved licence extensions on Concordium.",
+  "description": "Cleared — creator-approved licence extensions on Concordium.",
   "main": "index.js",
   "scripts": {
     "check:sdk": "node scripts/check-sdk.mjs",
@@ -14,7 +14,8 @@
   "dependencies": {
     "@concordium/node-sdk": "9.4.0",
     "@concordium/web-sdk": "11.0.0",
-    "@grpc/grpc-js": "^1.14.7"
+    "@grpc/grpc-js": "^1.14.7",
+    "@supabase/supabase-js": "^2.119.2"
   },
   "private": true
 }

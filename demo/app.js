@@ -76,16 +76,36 @@ function manifest() {
   });
 }
 
-const clipGrant = grants.clip;
+let clipGrant = grants.clip;
 
 // Expiry decides whether this grant can authorise media at all. Checked when the
 // clip is verified and again at export, because the page can sit open past it.
 const grantCoversMedia = () => Boolean(clipGrant) && grantIsActive(clipGrant);
 
+/** Turn a service grant into what this page renders, keeping the term honest. */
+function adoptGrant(grant, transaction) {
+  if (!grant) return null;
+  const termDays = Number(String(grant.scope ?? "").split(":")[2]?.replace("d", "")) || 30;
+  const grantedAt = new Date(grant.grantedAtMs ?? Date.now());
+  const adopted = {
+    assetHash: grant.assetHash,
+    scope: grant.scope,
+    paidMicroCcd: Number(grant.paid ?? 0),
+    grantedAt: grantedAt.toISOString(),
+    expiry: new Date(grantedAt.getTime() + termDays * 86_400_000).toISOString(),
+    transaction: transaction ?? grant.transaction ?? null,
+    buyer: grant.buyer,
+  };
+  clipGrant = adopted;
+  grants.clip = adopted;
+  return adopted;
+}
+
 // The export may only embed media the page has verified, so exporting waits for
 // this promise and the button stays disabled until it settles.
 let mediaVerified = false;
-const mediaReady = (async () => {
+async function verifyClip() {
+  mediaVerified = false;
   const el = document.getElementById("clip-hash");
   if (!clipGrant?.assetHash) {
     // No purchase on record: there is no permitted media to publish, so the ad
@@ -121,7 +141,26 @@ const mediaReady = (async () => {
   } catch (e) {
     if (el) el.textContent = `Could not verify the clip in this browser: ${e.message}`;
   }
-})();
+  syncExportButton();
+}
+
+function syncExportButton() {
+  $("export-ad").disabled = !mediaVerified;
+  if (mediaVerified) {
+    $("export-fine").textContent = "Both files are generated here, in your browser.";
+  } else if (!clipGrant?.assetHash) {
+    $("export-fine").textContent =
+      "Export is disabled: no purchased clip on record, so there is no ad to export. The manifest is still available.";
+  } else if (!grantCoversMedia()) {
+    $("export-fine").textContent =
+      "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
+  } else {
+    $("export-fine").textContent =
+      "Export is disabled: the served clip could not be verified against the grant, so no ad is produced.";
+  }
+}
+
+const mediaReady = verifyClip();
 
 // Export is gated on verification, not just on the promise settling: a file the
 // page has not checked must not be published as a cleared ad.
@@ -129,21 +168,7 @@ $("export-ad").disabled = true;
 $("export-fine").textContent = clipGrant?.assetHash
   ? "Checking the clip against the on-chain grant before export…"
   : "Both files are generated here, in your browser.";
-mediaReady.finally(() => {
-  $("export-ad").disabled = !mediaVerified;
-  if (mediaVerified) {
-    $("export-fine").textContent = "Both files are generated here, in your browser.";
-  } else if (!clipGrant?.assetHash) {
-    $("export-fine").textContent =
-      "Export is disabled: no purchased clip on record, so there is no ad to export. The manifest is still available.";
-  } else if (clipGrant && !grantCoversMedia()) {
-    $("export-fine").textContent =
-      "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
-  } else {
-    $("export-fine").textContent =
-      "Export is disabled: the served clip could not be verified against the grant, so no ad is produced.";
-  }
-});
+mediaReady.finally(syncExportButton);
 
 $("export-ad").addEventListener("click", async () => {
   await mediaReady;
@@ -274,13 +299,61 @@ if (buyButton) {
       if (!response.ok) throw new Error(`purchase service answered ${response.status}`);
       const result = await response.json();
       if (state) {
-        state.textContent = `Finalized in ${result.transaction}. Grant recovered for offer ${result.grant.offerId}.`;
+        state.textContent = `Finalized in ${result.transaction}. Grant recovered for offer ${result.offerId ?? result.grant?.offerId}.`;
       }
-      window.localStorage?.setItem("cleared.lastGrant", JSON.stringify(result));
-      window.dispatchEvent(new CustomEvent("cleared:grant", { detail: result }));
+      window.localStorage?.setItem("cleared.lastTx", result.transaction ?? "");
+      adoptGrant(result.grant, result.transaction);
+      refreshGrantUI();
+      await verifyClip();
     } catch (e) {
       if (state) state.textContent = `No payment was attempted: ${e.message}`;
       buyButton.disabled = false;
     }
   });
 }
+
+function refreshGrantUI() {
+  if (!clipGrant) return;
+  const scope = $("clip-status");
+  if (scope) scope.textContent = `Extended — ${clipGrant.scope}, paid ${(clipGrant.paidMicroCcd / 1_000_000).toFixed(2)} test CCD`;
+  const note = $("clip-note");
+  if (note) note.textContent = `Grant recorded on chain${clipGrant.transaction ? ` in ${clipGrant.transaction}` : ""}. The manifest carries it.`;
+  const buy = $("buy");
+  if (buy) {
+    buy.disabled = true;
+    buy.textContent = "Already purchased";
+  }
+  const fine = $("buy-fine");
+  if (fine) fine.textContent = "One purchase, one grant. Buying it twice is rejected by the contract.";
+}
+
+async function startSession() {
+  try {
+    const res = await fetch("/api/session", { method: "POST" });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function recoverGrant() {
+  const tx = new URLSearchParams(window.location?.search ?? "").get("tx")
+    ?? window.localStorage?.getItem("cleared.lastTx");
+  if (!tx) return null;
+  try {
+    const res = await fetch(`/api/grant?tx=${encodeURIComponent(tx)}`);
+    if (!res.ok) return null;
+    const body = await res.json();
+    if (!body.grant) return null;
+    adoptGrant(body.grant, body.transaction ?? tx);
+    refreshGrantUI();
+    await verifyClip();
+    return body;
+  } catch {
+    return null;
+  }
+}
+
+void startSession();
+void recoverGrant();

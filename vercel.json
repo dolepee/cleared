@@ -1,0 +1,8 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/[...path]" },
+    { "source": "/", "destination": "/demo/index.html" },
+    { "source": "/((?!api/).*)", "destination": "/demo/$1" }
+  ],
+  "functions": { "api/[...path].mjs": { "maxDuration": 120 } }
+}

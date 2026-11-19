@@ -1,0 +1,359 @@
+// Core of the purchase service. Shared by the local server and the deployed
+// preview so both enforce exactly the same rules.
+//
+// Money rules, in order:
+//   1. The brief decides what is missing (demo/brief.js). No plan, no purchase.
+//   2. The offer on chain must be the one the brief needs: active, unsold,
+//      unexpired, exact scope, our clip's hash, approved price.
+//   3. The session must be server-issued and inside its cap.
+//   4. Signing is serialised per account; the nonce is read under the lock.
+//   5. The signed transaction identity is persisted BEFORE broadcast. A lost
+//      reply is an unknown outcome to reconcile, never "not sent".
+//   6. Only a finalized-success transaction whose grant is bound to this buyer,
+//      this contract, this offer and this clip counts as recovered.
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import {
+  AccountAddress, CcdAmount, ContractAddress, ReceiveName, Parameter,
+  ConcordiumHdWallet, buildBasicAccountSigner, signTransaction,
+  serializeAccountTransactionPayload, getAccountTransactionHandler,
+  calculateEnergyCost, AccountTransactionType, TransactionExpiry,
+} from "@concordium/web-sdk";
+import { createConcordiumClient } from "@concordium/node-sdk";
+import { credentials } from "@grpc/grpc-js";
+
+import { planForBrief, ASSET_RULES } from "../demo/brief.js";
+
+const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
+
+export const CONFIG = {
+  contract: BigInt(process.env.CLEARED_CONTRACT ?? "13087"),
+  registry: BigInt(process.env.CLEARED_REGISTRY ?? "12802"),
+  priceMicroCcd: BigInt(process.env.CLEARED_OFFER_PRICE ?? "1000000"),
+  maxSpendPerSession: BigInt(process.env.CLEARED_MAX_SPEND ?? "1000000"),
+  clipHash: process.env.CLEARED_CLIP_HASH ?? sha256File(join(ROOT, "demo/assets/clip.mp4")),
+  buyer: process.env.CLEARED_BUYER ?? "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
+  seedFile: process.env.CLEARED_SEED_FILE ?? join(ROOT, "keys/seed.hex"),
+  seed: process.env.CLEARED_SEED ?? null,
+  credNum: Number(process.env.CLEARED_CRED ?? "1"),
+  node: process.env.CLEARED_NODE ?? "grpc.testnet.concordium.com:20000",
+  proxy: process.env.CLEARED_PROXY ?? "https://wallet-proxy.testnet.concordium.com",
+  net: process.env.CLEARED_NET ?? "Testnet",
+  sessionTtlMs: Number(process.env.CLEARED_SESSION_TTL_MS ?? 6 * 60 * 60 * 1000),
+};
+
+export function sha256File(path) {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+export function buyerHex() {
+  const { decodedAddress } = AccountAddress.fromBase58(CONFIG.buyer);
+  return Buffer.from(Object.values(decodedAddress)).toString("hex").toLowerCase();
+}
+
+export function assetHashOf(buf) {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+/** Scope a brief requires for an asset that is not already covered. */
+export function requiredScope(brief) {
+  return `paid-social:${brief.market}:${brief.termDays}d`;
+}
+
+export function planFor(brief, offerId) {
+  const assets = { ...ASSET_RULES, clip: { ...ASSET_RULES.clip, offer: { ...ASSET_RULES.clip.offer, offerId } } };
+  return planForBrief(brief, { assets, priceMicroCcd: Number(CONFIG.priceMicroCcd) });
+}
+
+/** Pure gate: everything except chain reads, sessions and signing. */
+export function checkPurchase({ brief, offerId, offer, config = CONFIG, clipHash = CONFIG.clipHash }) {
+  const plan = planFor(brief, offerId);
+  if (plan.blocked) return { ok: false, reason: "brief cannot be cleared; no payment is authorised" };
+  if (plan.purchases.length !== 1) return { ok: false, reason: "brief does not need exactly one purchase" };
+  if (plan.purchases[0].offerId !== offerId) return { ok: false, reason: "offer does not match the missing permission" };
+
+  if (!offer) return { ok: false, reason: "offer not found on chain" };
+  if (!offer.active) return { ok: false, reason: "offer is not active" };
+  if (offer.purchasedBy) return { ok: false, reason: "offer has already been sold" };
+  if (Number(offer.expiryMs) <= Date.now()) return { ok: false, reason: "offer has expired" };
+
+  const scope = requiredScope(brief);
+  if (offer.scope !== scope) return { ok: false, reason: `offer scope ${offer.scope} does not match ${scope}` };
+  if (!offer.assetHash || offer.assetHash !== clipHash) return { ok: false, reason: "offer is not bound to the clip this campaign uses" };
+  if (BigInt(offer.price) !== BigInt(config.priceMicroCcd)) {
+    return { ok: false, reason: `offer price ${offer.price} is not the approved ${config.priceMicroCcd}` };
+  }
+  return { ok: true, plan, scope };
+}
+
+/** Recovery is only ever from a finalized-success purchase of this offer by us. */
+export function grantIsOurs(grant, { offerId, config = CONFIG }) {
+  if (!grant) return false;
+  if (Number(grant.offerId) !== Number(offerId)) return false;
+  if (String(grant.buyer).toLowerCase() !== buyerHex().toLowerCase()) return false;
+  if (String(grant.assetHash).toLowerCase() !== String(config.clipHash).toLowerCase()) return false;
+  return true;
+}
+
+// --- sessions --------------------------------------------------------------
+
+export function newSessionId() {
+  return randomBytes(16).toString("hex");
+}
+
+export function sessionIsUsable(session, now = Date.now()) {
+  return Boolean(session) && now - session.createdAt < CONFIG.sessionTtlMs;
+}
+
+export function sessionAllows(session, price) {
+  return session && BigInt(session.spent ?? 0) + BigInt(price) <= BigInt(session.capMicroCcd ?? CONFIG.maxSpendPerSession);
+}
+
+// --- chain -----------------------------------------------------------------
+
+export function client() {
+  const [host, port] = CONFIG.node.split(":");
+  return createConcordiumClient(host, Number(port ?? 20000), credentials.createSsl());
+}
+
+export function decodeOffer(hex) {
+  const b = Buffer.from(hex, "hex");
+  let at = 0;
+  const creator = b.subarray(0, 32).toString("hex"); at = 32;
+  const tokenId = b.readBigUInt64LE(at); at += 8;
+  const expectedNonce = b.readBigUInt64LE(at); at += 8;
+  const assetHash = b.subarray(at, at + 32).toString("hex"); at += 32;
+  const scopeLen = b.readUInt32LE(at); at += 4;
+  const scope = b.subarray(at, at + scopeLen).toString(); at += scopeLen;
+  const price = b.readBigUInt64LE(at); at += 8;
+  const expiryMs = Number(b.readBigUInt64LE(at)); at += 8;
+  const active = b[at] === 1; at += 1;
+  const purchasedBy = b[at] === 1 ? b.subarray(at + 1, at + 33).toString("hex") : null;
+  return { creator, tokenId: Number(tokenId), expectedNonce: Number(expectedNonce), assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
+}
+
+export async function readOffer(offerId) {
+  const c = client();
+  const { bestBlock } = await c.getConsensusStatus();
+  const res = await c.invokeContract(
+    { contract: { index: CONFIG.contract, subindex: 0n }, method: "cleared.getOffer", parameter: u64(offerId) },
+    bestBlock,
+  );
+  if (res.tag !== "success") return null;
+  return decodeOffer(typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue).toString("hex"));
+}
+
+export async function readGrant(offerId) {
+  const c = client();
+  const { bestBlock } = await c.getConsensusStatus();
+  const res = await c.invokeContract(
+    { contract: { index: CONFIG.contract, subindex: 0n }, method: "cleared.getGrant", parameter: u64(offerId) },
+    bestBlock,
+  );
+  if (res.tag !== "success") return null;
+  const b = Buffer.from(typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue).toString("hex"), "hex");
+  let at = 0;
+  const offer = b.readBigUInt64LE(at); at += 8;
+  const buyer = b.subarray(at, at + 32).toString("hex"); at += 32;
+  const creator = b.subarray(at, at + 32).toString("hex"); at += 32;
+  const assetHash = b.subarray(at, at + 32).toString("hex"); at += 32;
+  const scopeLen = b.readUInt32LE(at); at += 4;
+  const scope = b.subarray(at, at + scopeLen).toString(); at += scopeLen;
+  const paid = b.readBigUInt64LE(at); at += 8;
+  const grantedAtMs = Number(b.readBigUInt64LE(at));
+  return { offerId: Number(offer), buyer, creator, assetHash, scope, paid: Number(paid), grantedAtMs };
+}
+
+function u64(n) {
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(n));
+  return b;
+}
+
+export async function accountNonce(address = CONFIG.buyer) {
+  const res = await fetch(`${CONFIG.proxy}/v1/accBalance/${address}`);
+  if (!res.ok) throw new Error(`balance lookup failed: ${res.status}`);
+  const json = await res.json();
+  return BigInt(json.finalizedBalance.accountNonce);
+}
+
+/** finalized-success | finalized-reject | pending | unknown */
+export async function transactionState(hash) {
+  let status;
+  try {
+    status = await client().getBlockItemStatus(hash);
+  } catch {
+    return { state: "unknown" };
+  }
+  if (status?.status !== "finalized") return { state: "pending", status: status?.status ?? null };
+  const summary = status.outcome?.summary ?? {};
+  const rejected = summary.rejectReason !== undefined || status.outcome?.tag === "reject";
+  return { state: rejected ? "finalized-reject" : "finalized-success", summary, blockHash: status.outcome?.blockHash ?? null };
+}
+
+/** Find a purchase of this offer by our buyer, for reconciliation after a lost reply. */
+export async function findOurPurchase(offerId, price) {
+  const res = await fetch(`${CONFIG.proxy}/v3/accTransactions/${CONFIG.buyer}?limit=25&order=descending`);
+  if (!res.ok) return null;
+  const json = await res.json();
+  for (const tx of json.transactions ?? []) {
+    const details = tx.details ?? {};
+    if (details.outcome !== "success") continue;
+    const events = details.events ?? [];
+    const paidCreator = events.some((e) => {
+      const text = typeof e === "string" ? e : JSON.stringify(e);
+      return text.includes("Transferred") && text.includes(String(price));
+    });
+    if (!paidCreator) continue;
+    return { transaction: tx.transactionHash, details };
+  }
+  return null;
+}
+
+// --- signing ---------------------------------------------------------------
+
+let signQueue = Promise.resolve();
+
+function withSignerLock(fn) {
+  const run = signQueue.then(fn, fn);
+  signQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export function signingKey() {
+  const seed = CONFIG.seed ?? readFileSync(CONFIG.seedFile, "utf8").trim();
+  const wallet = ConcordiumHdWallet.fromHex(seed, CONFIG.net);
+  return wallet.getAccountSigningKey(0, 0, CONFIG.credNum).toString("hex");
+}
+
+/** Build and sign, returning identity to persist before we broadcast. */
+export async function signPurchase(offerId, price, nonceValue) {
+  const buyer = AccountAddress.fromBase58(CONFIG.buyer);
+  const contract = ContractAddress.create(CONFIG.contract, 0n);
+  const payload = {
+    amount: CcdAmount.fromMicroCcd(BigInt(price)),
+    address: contract,
+    receiveName: ReceiveName.fromString("cleared.purchase"),
+    message: Parameter.fromBuffer(u64(offerId)),
+    maxContractExecutionEnergy: { value: 20000n },
+  };
+  const type = AccountTransactionType.Update;
+  const handler = getAccountTransactionHandler(type);
+  const raw = Buffer.from(serializeAccountTransactionPayload({ type, payload }));
+  const energy = BigInt(calculateEnergyCost(1n, BigInt(raw.length), handler.getBaseEnergyCost(payload)));
+  const expiry = TransactionExpiry.fromDate(new Date(Date.now() + 2 * 60 * 60 * 1000));
+  const nonce = BigInt(nonceValue);
+  const header = { sender: buyer, nonce: { value: nonce }, energyAmount: { value: energy }, expiry };
+  const signature = await signTransaction({ header, type, payload }, buildBasicAccountSigner(signingKey()));
+
+  const identity = {
+    sender: CONFIG.buyer,
+    contract: CONFIG.contract.toString(),
+    offerId: Number(offerId),
+    nonce: nonce.toString(),
+    expiry: String(expiry.value ?? expiry),
+    payloadSha256: createHash("sha256").update(raw).digest("hex"),
+    priceMicroCcd: String(price),
+  };
+
+  const broadcast = () =>
+    client().sendRawAccountTransaction({ sender: buyer, nonce, expiry }, energy, raw, signature);
+
+  return { identity, broadcast };
+}
+
+/**
+ * Sign and send under the account lock, persisting identity first.
+ * `store` supplies get/set; `key` is the intent id.
+ */
+export async function submitPurchase({ store, key, intent, offerId, price }) {
+  return withSignerLock(async () => {
+    const current = await accountNonce();
+    const { identity, broadcast } = await signPurchase(offerId, price, current);
+    const signed = { ...intent, ...identity, state: "signed", signedAt: new Date().toISOString() };
+    await store.set(key, signed); // before the bytes leave
+
+    let transaction = null;
+    try {
+      transaction = await broadcast();
+    } catch (e) {
+      // We do not know whether the node accepted it. Reconcile; never resend.
+      await store.set(key, { ...signed, state: "unknown", error: e.message, at: new Date().toISOString() });
+      return { outcome: "unknown", identity, error: e.message };
+    }
+
+    const sent = { ...signed, state: "sent", transaction, at: new Date().toISOString() };
+    await store.set(key, sent);
+    return { outcome: "sent", transaction, identity };
+  });
+}
+
+export async function finalizeIntent({ store, key, offerId }) {
+  const intent = await store.get(key);
+  if (!intent?.transaction) return { state: "unknown" };
+  const result = await transactionState(intent.transaction);
+
+  if (result.state === "finalized-reject") {
+    await store.set(key, { ...intent, state: "rejected", reject: result.summary?.rejectReason ?? null, checkedAt: new Date().toISOString() });
+    return { state: "rejected", transaction: intent.transaction, reject: result.summary?.rejectReason ?? null };
+  }
+  if (result.state === "pending" || result.state === "unknown") {
+    await store.set(key, { ...intent, state: "pending", checkedAt: new Date().toISOString() });
+    return { state: "pending", transaction: intent.transaction };
+  }
+
+  const grant = await readGrant(offerId);
+  if (!grantIsOurs(grant, { offerId })) {
+    // Finalized but the grant is not ours: do not present it as a purchase.
+    await store.set(key, { ...intent, state: "finalized-unlinked", checkedAt: new Date().toISOString() });
+    return { state: "unlinked", transaction: intent.transaction };
+  }
+  const finalized = {
+    ...intent, state: "finalized", grant,
+    finality: { block: result.blockHash, checkedAt: new Date().toISOString() },
+  };
+  await store.set(key, finalized);
+  return { state: "finalized", transaction: intent.transaction, grant };
+}
+
+/** Reconcile an intent whose broadcast reply was lost. */
+export async function reconcileUnknown({ store, key, offerId, price }) {
+  const intent = await store.get(key);
+  if (!intent || intent.state !== "unknown") return { state: intent?.state ?? "missing" };
+
+  const grant = await readGrant(offerId);
+  if (grantIsOurs(grant, { offerId })) {
+    const found = await findOurPurchase(offerId, price);
+    const transaction = found?.transaction ?? null;
+    await store.set(key, { ...intent, state: "finalized", transaction, grant, reconciled: true, checkedAt: new Date().toISOString() });
+    return { state: "finalized", transaction, grant, reconciled: true };
+  }
+
+  const nonce = await accountNonce();
+  if (BigInt(nonce) > BigInt(intent.nonce)) {
+    // The nonce moved, so something was submitted, but no grant exists. Stop.
+    await store.set(key, { ...intent, state: "consumed-no-grant", nonceNow: nonce.toString(), checkedAt: new Date().toISOString() });
+    return { state: "consumed-no-grant" };
+  }
+  await store.set(key, { ...intent, state: "not-landed", checkedAt: new Date().toISOString() });
+  return { state: "not-landed" };
+}
+
+export function intentKey({ sessionId, offerId, brief }) {
+  return createHash("sha256")
+    .update(JSON.stringify({ sessionId, offerId, brief, contract: CONFIG.contract.toString() }))
+    .digest("hex");
+}
+
+export function sameToken(a, b) {
+  const x = Buffer.from(String(a ?? ""));
+  const y = Buffer.from(String(b ?? ""));
+  return x.length === y.length && timingSafeEqual(x, y);
+}
