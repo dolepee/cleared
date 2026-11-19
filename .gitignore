@@ -17,3 +17,8 @@ issuance-url.json
 issuance-url.txt
 .env
 .env.*
+
+# Recording narration and other private working notes stay out of the repo.
+SCRIPT.md
+CHECKPOINT.md
+*.recording.md
