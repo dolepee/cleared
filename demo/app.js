@@ -79,8 +79,13 @@ const clipGrant = grants.clip;
 
 // The export may only embed media the page has verified, so exporting waits for
 // this promise and the button stays disabled until it settles.
+let mediaVerified = false;
 const mediaReady = (async () => {
-  if (!clipGrant?.assetHash || !window.crypto?.subtle) return;
+  if (!clipGrant?.assetHash) {
+    mediaVerified = true; // nothing to verify, nothing to gate
+    return;
+  }
+  if (!window.crypto?.subtle) return;
   const el = document.getElementById("clip-hash");
   try {
     const response = await fetch("assets/clip.mp4");
@@ -100,19 +105,32 @@ const mediaReady = (async () => {
       let binary = "";
       for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
       clipMedia = { dataUri: `data:video/mp4;base64,${btoa(binary)}`, sha256: hex };
+      mediaVerified = true;
     }
   } catch (e) {
     if (el) el.textContent = `Could not verify the clip in this browser: ${e.message}`;
   }
 })();
 
+// Export is gated on verification, not just on the promise settling: a file the
+// page has not checked must not be published as a cleared ad.
 $("export-ad").disabled = true;
+$("export-fine").textContent = clipGrant?.assetHash
+  ? "Checking the clip against the on-chain grant before export…"
+  : "Both files are generated here, in your browser.";
 mediaReady.finally(() => {
-  $("export-ad").disabled = false;
+  $("export-ad").disabled = !mediaVerified;
+  if (mediaVerified) {
+    $("export-fine").textContent = "Both files are generated here, in your browser.";
+  } else {
+    $("export-fine").textContent =
+      "Export is disabled: the served clip could not be verified against the grant, so no ad is produced.";
+  }
 });
 
 $("export-ad").addEventListener("click", async () => {
   await mediaReady;
+  if (!mediaVerified) return;
   download("everyday-weather-ad.html", buildAdDocument(manifest(), clipMedia), "text/html");
   $("export-fine").textContent = "Ad exported. It plays on its own and carries its credits.";
 });
