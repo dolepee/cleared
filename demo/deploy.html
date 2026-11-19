@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cleared — deploy to testnet</title>
+<style>
+  :root { color-scheme: light; --ink:#14140f; --paper:#f6f3ec; --rule:#d9d3c6; --muted:#6f6a5e; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.55 ui-serif, Georgia, serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 40px 24px 80px; }
+  h1 { font-size: 30px; margin: 0 0 8px; font-weight: 500; letter-spacing: -0.02em; }
+  .kicker { font: 11px/1.4 ui-monospace, monospace; letter-spacing:.16em; text-transform:uppercase; color:var(--muted); }
+  section { border-top:1px solid var(--rule); padding:24px 0; }
+  button { font:13px/1 ui-monospace, monospace; padding:11px 16px; border-radius:8px; border:1px solid var(--ink); background:var(--ink); color:var(--paper); cursor:pointer; }
+  button:disabled { opacity:.35; cursor:not-allowed; }
+  input { font:13px/1.4 ui-monospace, monospace; padding:9px 10px; border:1px solid var(--rule); border-radius:6px; width:100%; background:#fffdf8; }
+  label { display:block; font:12px/1.4 ui-monospace, monospace; color:var(--muted); margin:12px 0 4px; }
+  .out { font:12px/1.5 ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; margin-top:12px; color:#3d3a32; }
+  .err { color:#8c2f2f; }
+  .ok { color:#2f6b3a; }
+  .note { font-size:14px; color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <p class="kicker">Cleared · testnet</p>
+  <h1>Deploy, initialise, publish</h1>
+  <p class="note">Each button asks your Concordium wallet to sign one transaction. The account's keys
+  stay in that wallet and every transaction is signed there; this page only builds payloads and
+  never sees a key. Errors are shown verbatim rather than swallowed. Order matters: the agent must
+  be registered before an offer is published, because the offer is checked against it at purchase.</p>
+
+  <section>
+    <p class="kicker">Step 0 · connect</p>
+    <button id="connect">Connect wallet</button>
+    <div class="out" id="account-out">No wallet connected.</div>
+  </section>
+
+  <section>
+    <p class="kicker">Step 1 · deploy the module</p>
+    <button id="deploy" disabled>Deploy cleared.wasm</button>
+    <div class="out" id="deploy-out"></div>
+    <label for="modref">Module reference (from the wallet's activity, 64 hex chars)</label>
+    <input id="modref" placeholder="e.g. 2ecc723e…" />
+  </section>
+
+  <section>
+    <p class="kicker">Step 2 · initialise the contract</p>
+    <label for="registry">Registry contract index (testnet CIS-8004)</label>
+    <input id="registry" value="12802" />
+    <button id="init" disabled>Initialise with that registry</button>
+    <div class="out" id="init-out"></div>
+    <label for="contract">Contract address (index,subindex — from the wallet's activity)</label>
+    <input id="contract" placeholder="e.g. 4321,0" />
+  </section>
+
+  <section>
+    <p class="kicker">Step 3 · register the creator's agent</p>
+    <label for="registry-reg">Registry contract address (testnet CIS-8004)</label>
+    <input id="registry-reg" value="12802,0" />
+    <button id="register" disabled>Register agent (minimal card)</button>
+    <div class="out" id="register-out"></div>
+    <p class="note">Minimal registration: no agent URI, no metadata hash, no external reference.
+    That is valid per the standard and enough for the licence check to have something to read.</p>
+  </section>
+
+  <section>
+    <p class="kicker">Step 4 · publish the offer</p>
+    <label for="token">Agent token id</label>
+    <input id="token" value="1" />
+    <label for="nonce">Wallet-set nonce (read from the registry before publishing)</label>
+    <input id="nonce" value="0" />
+    <label for="price">Price in microCCD (1000000 = 1 CCD)</label>
+    <input id="price" value="1000000" />
+    <label for="expiry">Expiry (ISO date)</label>
+    <input id="expiry" value="2026-12-19T23:59:00Z" />
+    <button id="offer" disabled>Publish offer</button>
+    <div class="out" id="offer-out"></div>
+  </section>
+
+  <section>
+    <p class="kicker">Step 5 · buy the extension</p>
+    <label for="buy-contract">Licence contract address</label>
+    <input id="buy-contract" placeholder="e.g. 4321,0" />
+    <label for="offer-id">Offer id</label>
+    <input id="offer-id" value="0" />
+    <label for="buy-amount">Amount in microCCD — must equal the offer price exactly</label>
+    <input id="buy-amount" value="1000000" />
+    <button id="buy" disabled>Buy the extension</button>
+    <div class="out" id="buy-out"></div>
+    <p class="note">Use a different account than the seller's. Paying yourself proves nothing.</p>
+  </section>
+
+  <section>
+    <p class="kicker">What this page does not do</p>
+    <p class="note">It does not register the creator's agent in the registry, and it does not buy the
+    offer. Those are separate transactions with the same wallet. It also cannot mint test CCD:
+    the faucet lives inside the wallet.</p>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const show = (id, text, cls) => { const el = $(id); el.className = "out " + (cls || ""); el.textContent = text; };
+
+const hex = (bytes) => Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
+const u64 = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), true); return b; };
+const str = (s) => {
+  const body = new TextEncoder().encode(s);
+  const out = new Uint8Array(4 + body.length);
+  new DataView(out.buffer).setUint32(0, body.length, true);
+  out.set(body, 4);
+  return out;
+};
+const concat = (...parts) => {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+};
+const bytesFromHex = (h) => new Uint8Array(h.replace(/^0x/, "").match(/.{1,2}/g).map((b) => parseInt(b, 16)));
+
+let provider = null;
+let account = null;
+
+const provider_ = () => window.concordium ?? window.concordiumWallet;
+
+$("connect").addEventListener("click", async () => {
+  try {
+    provider = provider_();
+    if (!provider) throw new Error("No Concordium wallet found in this browser. Install or unlock the wallet, switch it to Testnet, then reload.");
+    account = await provider.connect();
+    $("account-out").textContent = "Connected: " + account;
+    $("deploy").disabled = false;
+    $("account-out").className = "out ok";
+  } catch (e) {
+    $("account-out").className = "out err";
+    $("account-out").textContent = String(e?.message ?? e);
+  }
+});
+
+$("deploy").addEventListener("click", async () => {
+  try {
+    show("deploy-out", "Fetching module…");
+    const buf = new Uint8Array(await (await fetch("cleared.wasm.v1")).arrayBuffer());
+    // cargo-concordium writes an 8-byte header: version (u32 BE) then length (u32 BE).
+    const version = new DataView(buf.buffer).getUint32(0, false);
+    const source = buf.slice(8);
+    show("deploy-out", `Signing deploy: ${source.length} bytes, version ${version}…`);
+    const tx = await provider.sendTransaction(account, "deployModule", { source, version });
+    show("deploy-out", "Deployed. Transaction " + tx + "\nOpen it in the wallet's activity to copy the module reference.", "ok");
+    refresh();
+  } catch (e) {
+    show("deploy-out", String(e?.message ?? e), "err");
+  }
+});
+
+$("init").addEventListener("click", async () => {
+  try {
+    const moduleRef = $("modref").value.trim();
+    if (!/^[0-9a-fA-F]{64}$/.test(moduleRef)) throw new Error("Module reference must be 64 hex characters.");
+    const index = BigInt($("registry").value.trim());
+    const param = concat(u64(index), u64(0n));
+    show("init-out", "Signing init…");
+    const tx = await provider.sendTransaction(account, "initContract", {
+      amount: "0",
+      moduleRef,
+      initName: "cleared",
+      param,
+    });
+    show("init-out", "Initialised. Transaction " + tx + "\nCopy the new contract address from the wallet's activity into step 3.", "ok");
+    refresh();
+  } catch (e) {
+    show("init-out", String(e?.message ?? e), "err");
+  }
+});
+
+$("offer").addEventListener("click", async () => {
+  try {
+    const raw = $("contract").value.trim();
+    const m = raw.match(/^(\d+)\s*,\s*(\d+)$/);
+    if (!m) throw new Error("Contract address must look like 4321,0");
+    const param = concat(
+      u64($("token").value.trim()),
+      u64($("nonce").value.trim()),
+      new Uint8Array(32).fill(0x11),
+      str("paid-social:EU:30d"),
+      u64($("price").value.trim()),
+      u64(Date.parse($("expiry").value.trim())),
+    );
+    show("offer-out", "Signing offer…");
+    const tx = await provider.sendTransaction(account, "updateContract", {
+      amount: "0",
+      contractAddress: { index: BigInt(m[1]), subindex: BigInt(m[2]) },
+      receiveName: "cleared.createOffer",
+      maxContractExecutionEnergy: 10000n,
+      message: param,
+    });
+    show("offer-out", "Offer published. Transaction " + tx, "ok");
+    refresh();
+  } catch (e) {
+    show("offer-out", String(e?.message ?? e), "err");
+  }
+});
+
+$("register").addEventListener("click", async () => {
+  try {
+    const raw = $("registry-reg").value.trim();
+    const m = raw.match(/^(\d+)\s*,\s*(\d+)$/);
+    if (!m) throw new Error("Registry address must look like 12802,0");
+    // RegisterParam: agent_uri=0, metadata_hash=0, external_reference=0, m=0
+    const param = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0]);
+    show("register-out", "Signing register…");
+    const tx = await provider.sendTransaction(account, "updateContract", {
+      amount: "0",
+      contractAddress: { index: BigInt(m[1]), subindex: BigInt(m[2]) },
+      receiveName: "CIS-8004.register",
+      maxContractExecutionEnergy: 10000n,
+      message: param,
+    });
+    show("register-out", "Registered. Transaction " + tx + "\nCopy the token id from the wallet's activity.", "ok");
+  } catch (e) {
+    show("register-out", String(e?.message ?? e), "err");
+  }
+});
+
+$("buy").addEventListener("click", async () => {
+  try {
+    const raw = $("buy-contract").value.trim();
+    const m = raw.match(/^(\d+)\s*,\s*(\d+)$/);
+    if (!m) throw new Error("Contract address must look like 4321,0");
+    const param = u64($("offer-id").value.trim());
+    show("buy-out", "Signing purchase…");
+    const tx = await provider.sendTransaction(account, "updateContract", {
+      amount: $("buy-amount").value.trim(),
+      contractAddress: { index: BigInt(m[1]), subindex: BigInt(m[2]) },
+      receiveName: "cleared.purchase",
+      maxContractExecutionEnergy: 10000n,
+      message: param,
+    });
+    show("buy-out", "Purchased. Transaction " + tx + "\nThe grant is now readable on chain.", "ok");
+  } catch (e) {
+    show("buy-out", String(e?.message ?? e), "err");
+  }
+});
+
+function refresh() {
+  $("init").disabled = !account;
+  $("offer").disabled = !account;
+  $("register").disabled = !account;
+  $("buy").disabled = !account;
+}
+</script>
+</body>
+</html>
