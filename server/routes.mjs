@@ -460,7 +460,16 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
  */
 export async function handleOffer(store, { sessionId }, deps = DEPS) {
   const session = sessionId ? await store.getSession(sessionId) : null;
-  if (!session) return json(401, { error: "no valid session; start one with POST /api/session" });
+  if (!session || !sessionIsUsable(session)) {
+    return json(401, { error: "no valid session; start one with POST /api/session" });
+  }
+
+  // A session that already bought its licence holds no further allocation: the
+  // page reloads into its grant, and scarce offers stay available to new judges.
+  if ((session.purchases ?? []).length > 0) {
+    const bought = session.purchases[0];
+    return json(409, { alreadyPurchased: true, offerId: bought.offerId ?? session.offerId ?? null, transaction: bought.transaction ?? null });
+  }
 
   const pool = (await store.get("pool:offers"))?.offers ?? [];
   const allocated = session.offerId;
@@ -520,9 +529,19 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
         const holderAlive = claim?.sessionId ? await store.getSession(claim.sessionId) : null;
         const reclaimable = !claim || !claimFresh(claim) || !holderAlive;
         if (!reclaimable) continue;
-        await store.del(claimKey);
-        claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
-        if (!claimed) continue;
+        // Takeover is a compare-and-set on the claim itself, so two instances
+        // cannot both decide it is stale and then overwrite each other's claim.
+        const seenAt = claim?.at ?? null;
+        const seenHolder = claim?.sessionId ?? null;
+        const taken = await store.update(claimKey, (doc) => {
+          if (!doc) return { sessionId, at: new Date().toISOString() };
+          // Only take over the exact claim we judged stale; if another instance
+          // replaced it in the meantime, this write must lose.
+          if ((doc.sessionId ?? null) !== seenHolder || (doc.at ?? null) !== seenAt) return undefined;
+          return { sessionId, at: new Date().toISOString() };
+        });
+        if (!taken?.ok) continue;
+        claimed = true;
       }
     }
 
@@ -550,9 +569,13 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
   const unsold = [];
   for (const id of pool) {
     const offer = await deps.readOffer(id);
-    if (offer && !offer.purchasedBy && Number(offer.expiryMs) > Date.now()) {
-      unsold.push({ id: Number(id), expiry: new Date(Number(offer.expiryMs)).toISOString() });
-    }
+    if (!offer) continue;
+    // Count only what handleOffer would actually hand out: a revoked or
+    // otherwise invalid offer must not make the refiller think the pool is full.
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: id, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) continue;
+    const claim = await store.get(`offer-claim:${id}`);
+    unsold.push({ id: Number(id), expiry: new Date(Number(offer.expiryMs)).toISOString(), claimedBy: claim?.sessionId ?? null });
   }
   return json(200, { pool, unsold, target: Number(process.env.CLEARED_POOL_TARGET ?? 3) });
 }
@@ -566,7 +589,15 @@ export async function handlePoolAdmin(store, { token, offers, release }, deps = 
   if (Array.isArray(release) && release.length) {
     const released = [];
     for (const id of release) {
+      const claim = await store.get(`offer-claim:${id}`);
       await store.del(`offer-claim:${id}`);
+      // Clear the holder's cached copy too, or that session can still present it
+      // as its allocation after someone else has claimed it.
+      if (claim?.sessionId) {
+        await store.update(`session:${claim.sessionId}`, (doc) =>
+          doc && Number(doc.offerId) === Number(id) ? { ...doc, offerId: null, allocatedAt: null } : undefined,
+        );
+      }
       released.push(Number(id));
     }
     return json(200, { released });
