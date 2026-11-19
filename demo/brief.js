@@ -19,7 +19,9 @@ export const ASSET_RULES = {
     title: "Hands, kettle, steam (synthetic placeholder)",
     kind: "video",
     licence: { use: "organic", markets: ["EU", "GB", "US"], maxTermDays: 365, expires: null },
-    offer: { offerId: 0, scope: "paid-social:EU:30d", use: "paid", markets: ["EU"], maxTermDays: 30 },
+    // Offer 8 is the campaign creator's live, unsold testnet offer for this
+    // exact clip and scope. The purchase service allowlists it separately.
+    offer: { offerId: 8, scope: "paid-social:EU:30d", use: "paid", markets: ["EU"], maxTermDays: 30 },
   },
   music: {
     title: "Original bed (owned outright)",

@@ -1,4 +1,4 @@
-import { buildManifest, buildAdDocument, briefDecision, grantIsActive } from "./manifest.js";
+import { buildManifest, buildAdDocument, briefDecision, grantIsActive, scopeCoversBrief } from "./manifest.js";
 import { planForBrief, BRIEF_DEFAULTS } from "./brief.js";
 
 // Deployment state is read from config.js so the page never invents a contract
@@ -23,8 +23,10 @@ const assets = [
     kind: "video",
     title: "Demo clip (synthetic placeholder)",
     source: "Creator-supplied",
-    state: "expired",
-    licence: { scope: "organic only", expired: "2026-10-31" },
+    state: "covered",
+    // Organic use is already licensed; paid social is the missing right, and the
+    // only thing this campaign ever pays for.
+    licence: { scope: "organic", expires: null },
   },
   {
     id: "music",
@@ -46,10 +48,10 @@ const assets = [
 
 const grants = config.grants ?? {};
 const offer = {
-  offerId: 0,
+  offerId: 8,
   scope: "paid-social:EU:30d",
-  priceMicroCcd: 5_000_000,
-  expiry: "2026-12-19T23:59:00Z",
+  priceMicroCcd: 1_000_000,
+  expiry: "2026-12-17T18:17:06.939Z",
   active: true,
   purchasedBy: null,
 };
@@ -82,6 +84,16 @@ let clipGrant = grants.clip;
 // clip is verified and again at export, because the page can sit open past it.
 const grantCoversMedia = () => Boolean(clipGrant) && grantIsActive(clipGrant);
 
+// A grant is one asset, one market, one term. Playback is authorised only while
+// the grant is live *and* the brief on screen is inside that exact scope: a
+// grant for paid-social:EU:30d says nothing about GB or 60 days.
+function grantCoversSelectedBrief() {
+  if (!clipGrant) return false;
+  return scopeCoversBrief(clipGrant.scope, readBrief());
+}
+
+const mediaVerified = () => Boolean(clipMedia) && clipMedia.sha256 === clipGrant?.assetHash;
+const playbackAuthorised = () => mediaVerified() && grantCoversMedia() && grantCoversSelectedBrief();
 /** Turn a service grant into what this page renders, keeping the term honest. */
 function adoptGrant(grant, transaction) {
   if (!grant) return null;
@@ -104,22 +116,20 @@ function adoptGrant(grant, transaction) {
 
 // The export may only embed media the page has verified, so exporting waits for
 // this promise and the button stays disabled until it settles.
-let mediaVerified = false;
 async function verifyClip() {
-  mediaVerified = false;
   const el = document.getElementById("clip-hash");
-  if (!clipGrant?.assetHash) {
-    // No purchase on record: there is no permitted media to publish, so the ad
-    // export stays closed. The manifest still records what is covered.
-    if (el) el.textContent = "No purchased clip on record, so there is no ad to export.";
-    return;
-  }
-  if (!grantCoversMedia()) {
-    if (el) el.textContent = `The grant expired on ${clipGrant.expiry}, so it does not authorise this media.`;
-    return;
-  }
-  if (!window.crypto?.subtle) return;
   try {
+    if (!clipGrant?.assetHash) {
+      // No purchase on record: there is no permitted media to publish, so the ad
+      // export stays closed. The manifest still records what is covered.
+      if (el) el.textContent = "No purchased clip on record, so there is no ad to export.";
+      return;
+    }
+    if (!grantCoversMedia()) {
+      if (el) el.textContent = `The grant expired on ${clipGrant.expiry}, so it does not authorise this media.`;
+      return;
+    }
+    if (!window.crypto?.subtle) return;
     const response = await fetch("assets/clip.mp4");
     const buffer = await response.arrayBuffer();
     const digest = await window.crypto.subtle.digest("SHA-256", buffer);
@@ -137,17 +147,18 @@ async function verifyClip() {
       let binary = "";
       for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
       clipMedia = { dataUri: `data:video/mp4;base64,${btoa(binary)}`, sha256: hex };
-      mediaVerified = true;
     }
   } catch (e) {
     if (el) el.textContent = `Could not verify the clip in this browser: ${e.message}`;
+  } finally {
+    syncExportButton();
   }
-  syncExportButton();
 }
 
 function syncExportButton() {
-  $("export-ad").disabled = !mediaVerified;
-  if (mediaVerified) {
+  const allowed = playbackAuthorised();
+  $("export-ad").disabled = !allowed;
+  if (allowed) {
     $("export-fine").textContent = "Both files are generated here, in your browser.";
   } else if (!clipGrant?.assetHash) {
     $("export-fine").textContent =
@@ -155,6 +166,8 @@ function syncExportButton() {
   } else if (!grantCoversMedia()) {
     $("export-fine").textContent =
       "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
+  } else if (!grantCoversSelectedBrief()) {
+    $("export-fine").textContent = `Export is disabled: the grant covers ${clipGrant.scope} only, so it does not authorise this brief. The manifest is still available.`;
   } else {
     $("export-fine").textContent =
       "Export is disabled: the served clip could not be verified against the grant, so no ad is produced.";
@@ -173,13 +186,10 @@ mediaReady.finally(syncExportButton);
 
 $("export-ad").addEventListener("click", async () => {
   await mediaReady;
-  if (!mediaVerified) return;
-  // Re-check at click time: a page left open past the expiry must not export.
-  if (clipGrant && !grantCoversMedia()) {
-    // The grant lapsed while the page was open: close the door, not just the download.
-    $("export-ad").disabled = true;
-    $("export-fine").textContent =
-      "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
+  // Re-check at click time: a page left open past the expiry, or a brief edited
+  // after the purchase, must not export media the grant no longer authorises.
+  if (!playbackAuthorised()) {
+    syncExportButton();
     return;
   }
   download("everyday-weather-ad.html", buildAdDocument(manifest(), clipMedia), "text/html");
@@ -200,9 +210,6 @@ if (clipGrant) {
 }
 
 const decisionEl = document.getElementById("brief-decision");
-if (decisionEl) {
-  decisionEl.textContent = briefDecision(clipGrant);
-}
 
 if (config.contract) {
   // The contract is known; whether it is still *buyable* is decided by the grant
@@ -277,15 +284,22 @@ function renderPlan(plan) {
 
 function currentPlan() {
   const held = {};
-  if (clipGrant?.scope) held.clip = clipGrant.scope;
+  if (clipGrant?.scope && grantIsActive(clipGrant)) held.clip = clipGrant.scope;
   return planForBrief(readBrief(), { heldScopes: held });
 }
 
 for (const id of ["brief-use", "brief-market", "brief-term"]) {
   const el = document.getElementById(id);
-  if (el) el.addEventListener("change", () => renderPlan(currentPlan()));
+  if (el) el.addEventListener("change", () => {
+    renderPlan(currentPlan());
+    // Changing the brief changes what the held grant authorises, so the
+    // playable export follows the brief, not just the purchase.
+    if (decisionEl) decisionEl.textContent = briefDecision(clipGrant, Date.now(), readBrief());
+    syncExportButton();
+  });
 }
 renderPlan(currentPlan());
+if (decisionEl) decisionEl.textContent = briefDecision(clipGrant, Date.now(), readBrief());
 
 const buyButton = document.getElementById("buy-missing");
 if (buyButton) {
@@ -346,6 +360,8 @@ function refreshGrantUI() {
   if (scope) scope.textContent = `Extended — ${clipGrant.scope}, paid ${(clipGrant.paidMicroCcd / 1_000_000).toFixed(2)} test CCD`;
   const note = $("clip-note");
   if (note) note.textContent = `Grant recorded on chain${clipGrant.transaction ? ` in ${clipGrant.transaction}` : ""}. The manifest carries it.`;
+  const decision = $("brief-decision");
+  if (decision) decision.textContent = briefDecision(clipGrant, Date.now(), readBrief());
   const buy = $("buy");
   if (buy) {
     buy.disabled = true;

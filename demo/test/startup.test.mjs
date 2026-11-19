@@ -9,9 +9,10 @@ import { pathToFileURL } from "node:url";
 
 const HERE = new URL("../", import.meta.url);
 
-function makeDom({ clipBytes, failFetch = false }) {
+function makeDom({ clipBytes, failFetch = false, grant = null, tx = null }) {
   const elements = new Map();
   const downloads = [];
+  const calls = [];
 
   const el = (id) => {
     if (!elements.has(id)) {
@@ -48,22 +49,52 @@ function makeDom({ clipBytes, failFetch = false }) {
   const window = {
     CLEARED_CONFIG: null,
     crypto: globalThis.crypto,
+    // A real URL, so a page opened from a receipt link recovers its grant the
+    // same way a reload does.
+    location: { search: tx ? `?tx=${tx}` : "" },
+    localStorage: {
+      store: new Map(),
+      getItem(key) {
+        return this.store.has(key) ? this.store.get(key) : null;
+      },
+      setItem(key, value) {
+        this.store.set(key, String(value));
+      },
+    },
   };
 
+  // The page talks to two endpoints besides the clip: session issuance and grant
+  // recovery. Anything else is a bug in the page, not something to ignore.
   const fetch = async (url) => {
-    assert.equal(url, "assets/clip.mp4");
-    if (failFetch) throw new Error("network down");
-    return {
-      arrayBuffer: async () =>
-        clipBytes.buffer.slice(clipBytes.byteOffset, clipBytes.byteOffset + clipBytes.byteLength),
-    };
+    calls.push(url);
+    if (url === "assets/clip.mp4") {
+      if (failFetch) throw new Error("network down");
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () =>
+          clipBytes.buffer.slice(clipBytes.byteOffset, clipBytes.byteOffset + clipBytes.byteLength),
+      };
+    }
+    if (url === "/api/session") {
+      return { ok: true, status: 200, json: async () => ({ sessionId: "session-under-test" }) };
+    }
+    if (url.startsWith("/api/grant?tx=")) {
+      if (!grant) return { ok: false, status: 404, json: async () => ({ error: "no grant for that transaction" }) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ transaction: tx, finality: "finalized", grant }),
+      };
+    }
+    throw new Error(`unexpected fetch: ${url}`);
   };
 
-  return { document, window, fetch, elements, downloads, el };
+  return { document, window, fetch, elements, downloads, el, calls };
 }
 
-async function start({ clipBytes, failFetch, config }) {
-  const dom = makeDom({ clipBytes, failFetch });
+async function start({ clipBytes, failFetch, config, grant, tx }) {
+  const dom = makeDom({ clipBytes, failFetch, grant, tx });
   globalThis.window = dom.window;
   globalThis.document = dom.document;
   globalThis.fetch = dom.fetch;
@@ -115,7 +146,7 @@ test("the configured page starts, verifies the clip and renders the brief", asyn
   assert.equal(dom.el("net").textContent, "testnet · contract set", "header reflects the configured contract");
   assert.equal(dom.el("build").textContent, "contract: <13087,0>");
   assert.match(dom.el("clip-hash").textContent, /verified against the on-chain grant/);
-  assert.match(dom.el("brief-decision").textContent, /second, separate purchase/);
+  assert.match(dom.el("brief-decision").textContent, /needs no extension/, "an organic brief needs no extension");
   assert.equal(dom.el("buy").disabled, true, "a bought offer cannot be bought again");
   assert.equal(dom.el("buy").textContent, "Already purchased");
 });
@@ -123,8 +154,12 @@ test("the configured page starts, verifies the clip and renders the brief", asyn
 test("exporting produces an ad with the verified clip embedded", async () => {
   const { dom, urls } = await start({ clipBytes, config });
   await new Promise((r) => setTimeout(r, 20));
+  // The export is a paid-social ad, so it follows the brief on screen: only the
+  // brief the grant actually covers may be exported.
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
 
-  assert.equal(dom.el("export-ad").disabled, false, "export unlocks once media is verified");
+  assert.equal(dom.el("export-ad").disabled, false, "export unlocks once media is verified and the brief is covered");
   await dom.el("export-ad").fire("click");
 
   const download = dom.downloads.find((d) => d.name === "everyday-weather-ad.html");
@@ -213,7 +248,9 @@ test("a grant that lapses while the page is open closes the button, not just the
     Date.now = () => fixed;
     ({ dom, urls } = await start({ clipBytes, config: { ...config, grants: { clip: grant } } }));
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(dom.el("export-ad").disabled, false, "export opens while the grant is live");
+    setBrief(dom, { use: "paid", market: "EU", term: 30 });
+    await dom.el("brief-use").fire("change");
+    assert.equal(dom.el("export-ad").disabled, false, "export opens while the grant is live and the brief covered");
 
     // Advance past the expiry, then click. Wall-clock time is irrelevant here.
     Date.now = () => fixed + 2 * 60 * 60 * 1000;
@@ -288,4 +325,95 @@ test("a configured grant for the same scope counts as coverage, not a second buy
   await dom.el("brief-use").fire("change");
   assert.match(dom.el("spend").textContent, /0\.00 test CCD/);
   assert.equal(dom.el("buy-missing").disabled, true);
+});
+
+// --- the shipped preview, and the grant recovered through the real entry point --
+
+test("the shipped preview starts with nothing bought", () => {
+  const source = readFileSync(new URL("config.js", HERE), "utf8");
+  assert.match(source, /grants:\s*\{\s*\}/, "the preview ships empty grants");
+  assert.doesNotMatch(source, /5a7a744b/, "no earlier transaction is carried over");
+  assert.doesNotMatch(source, /offerId/, "no earlier offer is carried over");
+});
+
+const recoveredTx = "5a7a744b80085412514f5cc23eb29d116d7baa11a0fa24a410a67d85c18c6e2f";
+const recoveredGrant = {
+  offerId: 8,
+  buyer: "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
+  paid: 1_000_000,
+  scope: "paid-social:EU:30d",
+  assetHash: clipHash,
+  grantedAtMs: Date.parse("2026-11-19T18:00:00Z"),
+};
+
+test("a grant recovered on load authorises playback only for the brief it covers", async () => {
+  // Nothing is configured as bought: the only grant on the page is the one this
+  // session recovers from its own finalized transaction.
+  const { dom, urls } = await start({
+    clipBytes,
+    config: { ...config, grants: {} },
+    grant: recoveredGrant,
+    tx: recoveredTx,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.match(dom.el("clip-hash").textContent, /verified against the on-chain grant/);
+  assert.match(dom.el("clip-status").textContent, /Extended — paid-social:EU:30d/);
+
+  // The default brief is organic; the paid grant says nothing about it.
+  assert.equal(dom.el("export-ad").disabled, true, "an organic brief is not the paid one the grant covers");
+
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+  assert.equal(dom.el("export-ad").disabled, false, "the covered brief opens the export");
+  assert.match(dom.el("brief-decision").textContent, /covers paid-social:EU:30d/);
+
+  // Changing to a brief the creator and the grant do not cover closes the ad
+  // again — the purchase refusal and the playable export must agree.
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-market").fire("change");
+  assert.equal(dom.el("export-ad").disabled, true, "an unsupported brief cannot export");
+  assert.match(dom.el("export-fine").textContent, /does not authorise this brief/);
+  assert.match(dom.el("buy-missing").textContent, /Cannot buy this brief/);
+
+  await dom.el("export-ad").fire("click");
+  assert.equal(
+    [...urls.values()].filter((t) => t.includes("<!doctype html>")).length,
+    0,
+    "no playable ad for a brief the grant does not cover",
+  );
+
+  // A longer term is outside the grant too.
+  setBrief(dom, { use: "paid", market: "EU", term: 60 });
+  await dom.el("brief-term").fire("change");
+  assert.equal(dom.el("export-ad").disabled, true, "days 31-60 need their own purchase");
+
+  // Back to the covered brief and the ad returns, without a second purchase.
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-term").fire("change");
+  assert.equal(dom.el("export-ad").disabled, false, "the covered brief reopens the export");
+  await dom.el("export-ad").fire("click");
+  const ad = [...urls.values()].find((t) => t.includes("<!doctype html>"));
+  assert.ok(ad, "the covered brief exports again");
+  assert.match(ad, /data:video\/mp4;base64,/);
+});
+
+test("an unsupported brief after recovery still cannot buy or play the clip", async () => {
+  const { dom, urls } = await start({
+    clipBytes,
+    config: { ...config, grants: {} },
+    grant: recoveredGrant,
+    tx: recoveredTx,
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-market").fire("change");
+
+  assert.equal(dom.el("buy-missing").disabled, true);
+  assert.equal(dom.el("export-ad").disabled, true);
+  assert.match(dom.el("brief-decision").textContent, /separate purchase would be needed/);
+
+  await dom.el("export-ad").fire("click");
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
 });
