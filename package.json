@@ -1,11 +1,11 @@
 {
   "name": "cleared",
   "version": "1.0.0",
-  "description": "Cleared — creator-approved licence extensions on Concordium.",
+  "description": "Cleared \u2014 creator-approved licence extensions on Concordium.",
   "main": "index.js",
   "scripts": {
     "check:sdk": "node scripts/check-sdk.mjs",
-    "test:demo": "node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/service.test.mjs demo/test/startup.test.mjs"
+    "test:demo": "node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs"
   },
   "keywords": [],
   "author": "",

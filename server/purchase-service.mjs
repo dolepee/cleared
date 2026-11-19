@@ -48,7 +48,10 @@ function readJson(req) {
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
   try {
-    if (req.method === "POST" && url.pathname === "/api/session") return send(res, await issueSession(store));
+    if (req.method === "POST" && url.pathname === "/api/session") {
+      const ip = req.socket.remoteAddress ?? "local";
+      return send(res, await issueSession(store, { ip }));
+    }
     if (req.method === "POST" && url.pathname === "/api/purchase") {
       const body = (await readJson(req)) ?? {};
       return send(res, await handlePurchase(store, { ...body, sessionId: cookie(req, "cleared_session") ?? body.sessionId }));

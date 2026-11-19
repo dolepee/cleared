@@ -43,6 +43,14 @@ export const CONFIG = {
   proxy: process.env.CLEARED_PROXY ?? "https://wallet-proxy.testnet.concordium.com",
   net: process.env.CLEARED_NET ?? "Testnet",
   sessionTtlMs: Number(process.env.CLEARED_SESSION_TTL_MS ?? 6 * 60 * 60 * 1000),
+  // Only offers from the campaign's own creator/token can be bought, and the
+  // creator must be one this service was configured with. A request cannot add
+  // an offer by naming it.
+  creator: (process.env.CLEARED_CREATOR ?? "").toLowerCase() || null,
+  tokenId: process.env.CLEARED_TOKEN_ID ? Number(process.env.CLEARED_TOKEN_ID) : null,
+  offerAllowlist: (process.env.CLEARED_OFFER_ALLOWLIST ?? "").split(",").filter(Boolean).map(Number),
+  globalCapMicroCcd: BigInt(process.env.CLEARED_GLOBAL_CAP ?? "5000000"),
+  sessionsPerHour: Number(process.env.CLEARED_SESSIONS_PER_HOUR ?? "6"),
 };
 
 export function sha256File(path) {
@@ -67,19 +75,27 @@ export function requiredScope(brief) {
   return `paid-social:${brief.market}:${brief.termDays}d`;
 }
 
-export function planFor(brief, offerId) {
-  const assets = { ...ASSET_RULES, clip: { ...ASSET_RULES.clip, offer: { ...ASSET_RULES.clip.offer, offerId } } };
-  return planForBrief(brief, { assets, priceMicroCcd: Number(CONFIG.priceMicroCcd) });
+export function planFor(brief) {
+  return planForBrief(brief, { assets: ASSET_RULES, priceMicroCcd: Number(CONFIG.priceMicroCcd) });
 }
 
 /** Pure gate: everything except chain reads, sessions and signing. */
 export function checkPurchase({ brief, offerId, offer, config = CONFIG, clipHash = CONFIG.clipHash }) {
-  const plan = planFor(brief, offerId);
+  const plan = planFor(brief);
   if (plan.blocked) return { ok: false, reason: "brief cannot be cleared; no payment is authorised" };
   if (plan.purchases.length !== 1) return { ok: false, reason: "brief does not need exactly one purchase" };
-  if (plan.purchases[0].offerId !== offerId) return { ok: false, reason: "offer does not match the missing permission" };
+  if (plan.purchases[0].id !== "clip") return { ok: false, reason: "offer does not match the missing permission" };
+  if (Array.isArray(config.offerAllowlist) && config.offerAllowlist.length && !config.offerAllowlist.includes(Number(offerId))) {
+    return { ok: false, reason: "offer is not on this service's approved list" };
+  }
 
   if (!offer) return { ok: false, reason: "offer not found on chain" };
+  if (config.creator && String(offer.creator).toLowerCase() !== config.creator) {
+    return { ok: false, reason: "offer was not published by this campaign's creator" };
+  }
+  if (config.tokenId !== null && config.tokenId !== undefined && Number(offer.tokenId) !== Number(config.tokenId)) {
+    return { ok: false, reason: "offer is for a different agent token" };
+  }
   if (!offer.active) return { ok: false, reason: "offer is not active" };
   if (offer.purchasedBy) return { ok: false, reason: "offer has already been sold" };
   if (Number(offer.expiryMs) <= Date.now()) return { ok: false, reason: "offer has expired" };

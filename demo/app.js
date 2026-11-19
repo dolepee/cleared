@@ -296,8 +296,22 @@ if (buyButton) {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ offerId: plan.purchases[0].offerId, brief: plan.brief }),
       });
-      if (!response.ok) throw new Error(`purchase service answered ${response.status}`);
       const result = await response.json();
+      if (response.status === 202 || result.pending) {
+        if (state) state.textContent = `Submitted in ${result.transaction}. Waiting for finality…`;
+        const settled = await pollGrant(result.transaction);
+        if (!settled) {
+          if (state) state.textContent = `Still not finalized: ${result.transaction}. Reload later and the grant is recovered from the transaction.`;
+          buyButton.disabled = true;
+          return;
+        }
+        adoptGrant(settled.grant, settled.transaction);
+        refreshGrantUI();
+        if (state) state.textContent = `Finalized in ${settled.transaction}. Grant recovered for offer ${settled.grant.offerId}.`;
+        await verifyClip();
+        return;
+      }
+      if (!response.ok) throw new Error(result.error ?? `purchase service answered ${response.status}`);
       if (state) {
         state.textContent = `Finalized in ${result.transaction}. Grant recovered for offer ${result.offerId ?? result.grant?.offerId}.`;
       }
@@ -357,3 +371,20 @@ async function recoverGrant() {
 
 void startSession();
 void recoverGrant();
+
+async function pollGrant(transaction) {
+  for (let i = 0; i < 20; i += 1) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const res = await fetch(`/api/grant?tx=${encodeURIComponent(transaction)}`);
+      if (res.status === 200) {
+        const body = await res.json();
+        if (body.grant) return body;
+      }
+      if (res.status === 409) return null;
+    } catch {
+      // keep waiting
+    }
+  }
+  return null;
+}
