@@ -350,7 +350,12 @@ if (buyButton) {
       renderPlan(currentPlan());
       await verifyClip();
     } catch (e) {
-      if (state) state.textContent = `No payment was attempted: ${e.message}`;
+      // A lost reply is not the same as a refused one: the service may have sent
+      // it. Keep the intent and say so, so a reload recovers instead of re-paying.
+      if (state) {
+        state.textContent =
+          "The reply was lost, so the outcome is unknown. Retrying the same brief recovers the existing transaction instead of paying again.";
+      }
       buyButton.disabled = false;
     }
   });

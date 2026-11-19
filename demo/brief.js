@@ -41,8 +41,14 @@ export const ASSET_RULES = {
 
 const USE_RANK = { organic: 0, paid: 1 };
 
-function licenceCovers(licence, brief) {
+function licenceCovers(licence, brief, now = Date.now()) {
   if (!licence) return false;
+  // A licence that has passed its own expiry covers nothing, whatever its terms.
+  if (licence.expires) {
+    const until = Date.parse(licence.expires);
+    if (Number.isNaN(until)) return false;
+    if (until <= now) return false;
+  }
   if ((USE_RANK[brief.use] ?? 99) > (USE_RANK[licence.use] ?? -1)) return false;
   if (!licence.markets.includes(brief.market)) return false;
   if (brief.termDays > licence.maxTermDays) return false;
@@ -66,12 +72,12 @@ function scopeFor(brief) {
   return `paid-social:${brief.market}:${brief.termDays}d`;
 }
 
-export function planForBrief(brief, { assets = ASSET_RULES, priceMicroCcd = 1_000_000, heldScopes = {} } = {}) {
+export function planForBrief(brief, { assets = ASSET_RULES, priceMicroCcd = 1_000_000, heldScopes = {}, now = Date.now() } = {}) {
   const decisions = Object.entries(assets).map(([id, asset]) => {
     if (asset.excluded) {
       return { id, title: asset.title, kind: asset.kind, status: "excluded", reason: "not part of this cut", offerId: null, priceMicroCcd: 0 };
     }
-    if (licenceCovers(asset.licence, brief)) {
+    if (licenceCovers(asset.licence, brief, now)) {
       return { id, title: asset.title, kind: asset.kind, status: "covered", reason: "current licence already allows this use", offerId: null, priceMicroCcd: 0 };
     }
     // A grant already bought for exactly this scope is coverage, not a second
