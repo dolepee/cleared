@@ -400,12 +400,44 @@ fn read_wallet_nonce(
     token_id: u64,
 ) -> Result<u64, PurchaseError> {
     let mut response = invoke_call(host, registry, "getAgentWalletNonce", token_param(token_id))?;
-    // The registry frames its answers with one leading byte.
+    // The deployed registry frames its answer with one version byte. If the frame
+    // is there, its tag decides: a 9-byte answer is never re-read as a bare u64,
+    // because that would silently drop the last byte.
     let framed: Result<[u8; 9], _> = response.get();
     if let Ok(bytes) = framed {
-        return Ok(u64::from_le_bytes(bytes[1..9].try_into().unwrap()));
+        return decode_wallet_nonce_response(&bytes);
     }
+    // Older registry builds answered with a bare u64 and are still understood.
     let mut again = invoke_call(host, registry, "getAgentWalletNonce", token_param(token_id))?;
     let bytes: [u8; 8] = again.get().map_err(|_| PurchaseError::AgentDecodeFailed)?;
-    Ok(u64::from_le_bytes(bytes))
+    decode_wallet_nonce_response(&bytes)
+}
+
+/// The version byte the deployed registry puts before its nonce.
+const NONCE_FRAME_VERSION: u8 = 1;
+
+/// The registry's nonce answer, decoded strictly.
+///
+/// The deployed registry answers `01` followed by a little-endian u64. A `00`
+/// frame means the agent has no wallet set, and any other tag is a shape we
+/// cannot interpret; both are refused rather than guessed, because a wrong nonce
+/// either buys against a stale pin or rejects a purchase that should go through.
+/// A bare 8-byte u64 is still accepted: that is the pre-framing shape older
+/// registry builds answer with.
+///
+/// Exported so the tests can pin every shape without a chain that can emit them.
+pub fn decode_wallet_nonce_response(bytes: &[u8]) -> Result<u64, PurchaseError> {
+    match bytes.len() {
+        9 if bytes[0] == NONCE_FRAME_VERSION => {
+            let mut nonce = [0u8; 8];
+            nonce.copy_from_slice(&bytes[1..9]);
+            Ok(u64::from_le_bytes(nonce))
+        }
+        8 => {
+            let mut nonce = [0u8; 8];
+            nonce.copy_from_slice(bytes);
+            Ok(u64::from_le_bytes(nonce))
+        }
+        _ => Err(PurchaseError::AgentDecodeFailed),
+    }
 }

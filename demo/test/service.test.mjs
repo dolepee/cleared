@@ -696,7 +696,13 @@ test("an uncertain broadcast is not resubmitted", async () => {
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "not-landed", nonce: "4" } },
   });
   let signs = 0;
-  const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; } });
+  const d = deps({
+    // The not-landed branch reconciles rather than signs: stub the reconciliation
+    // so this test never reaches a real node (it proved nothing about resubmission
+    // and turned the suite red whenever the registry was unreachable).
+    reconcileUnknown: async () => ({ state: "not-landed" }),
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; },
+  });
   const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second payment while the first may be in flight");
   assert.equal(out.status, 409);
@@ -1420,5 +1426,100 @@ test("registration refuses an offer pinned to a stale nonce", async () => {
     assert.match(body.rejected[0].reason, /stale wallet nonce/);
   } finally {
     delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("the nonce decoder refuses trailing junk instead of truncating it", async () => {
+  const { decodeWalletNonce } = await import("../../server/core.mjs");
+  const good = "01" + Buffer.from([2, 0, 0, 0, 0, 0, 0, 0]).toString("hex");
+  assert.equal(decodeWalletNonce(good).ok, true);
+  // Buffer.from("…zz", "hex") would quietly stop at the bad digits and read as a
+  // perfectly good nonce, so these have to be refused before decoding.
+  assert.equal(decodeWalletNonce(good + "zz").ok, false, "junk after nine bytes is refused");
+  assert.equal(decodeWalletNonce(good + "f").ok, false, "a half-written ninth byte is refused");
+  assert.equal(decodeWalletNonce(good.slice(0, -1)).ok, false, "an odd number of hex digits is refused");
+  assert.equal(decodeWalletNonce("0200000000000000").ok, false, "a bare u64 without the framing byte is refused");
+  assert.equal(decodeWalletNonce("zz" + good.slice(2)).ok, false, "a non-hex tag is refused");
+});
+
+test("an unreachable registry on allocation is a refusal, not a crash", async () => {
+  const store = withSessions(["q".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+    readWalletNonce: async () => { throw new Error("node unreachable"); },
+  });
+  const out = await handleOffer(store, { sessionId: "q".repeat(32) }, d);
+  assert.equal(out.status, 409, "a failing nonce read refuses honestly instead of 500");
+  const body = JSON.parse(out.body);
+  assert.equal(body.depleted, true);
+  assert.match(JSON.stringify(body.tried), /wallet nonce unavailable/);
+  assert.equal(await store.get("offer-claim:9"), null, "an unread nonce claims nothing");
+});
+
+test("a pin that went stale frees pool capacity without a browser visiting", async () => {
+  // Codex P2 on 4ac8681: allocation marks the stale offer dead, but the operator's
+  // scan still called it unsold and reported no free slot, so a refill could not
+  // add a replacement until a browser happened to run the allocation branch.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294, expectedNonce: 2 }),
+      readWalletNonce: async () => ({ ok: true, nonce: 3n }),
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unsold, [], "a stale pin is not unsold");
+    assert.deepEqual(status.dead, [9, 10]);
+    assert.equal(status.slots, 2, "the scan itself returns the capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["dead", "dead"]);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a nonce the status scan cannot read is neither dead nor unsold", async () => {
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+      readWalletNonce: async () => { throw new Error("registry unreachable"); },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.dead, [], "an unread nonce never marks an offer dead");
+    assert.deepEqual(status.unsold, []);
+    assert.deepEqual(status.unreadable, [9, 10]);
+    assert.equal(status.slots, 0, "the offers keep their capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["live", "live"]);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("one unreadable nonce does not abort a registration batch", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: Number(id) === 9 ? 1294 : 1295 }),
+      readWalletNonce: async (tokenId) => {
+        if (Number(tokenId) === 1294) throw new Error("registry unreachable");
+        return { ok: true, nonce: 2n };
+      },
+    });
+    const out = await handlePoolAdmin(store, { token: "t", offers: [9, 10] }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.accepted, [10], "the readable offer is still registered");
+    assert.equal(body.rejected.length, 1);
+    assert.match(body.rejected[0].reason, /wallet nonce unavailable/);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
   }
 });

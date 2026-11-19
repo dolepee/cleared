@@ -490,3 +490,51 @@ fn an_offer_id_too_large_to_index_is_refused() {
     let err = res.expect_err("getOffer must refuse the same id");
     assert_eq!(reject_code(&err), 0, "UnknownOffer");
 }
+
+/// The decoded nonce shapes, pinned without a chain that could emit them.
+///
+/// `01` + u64 is what the deployed registry answers; a bare u64 is what older
+/// builds answered. `00` means the agent has no wallet set, and any other tag is
+/// unreadable — both are refusals, never guesses.
+#[test]
+fn the_nonce_decoder_accepts_the_deployed_frame_and_the_bare_shape() {
+    let mut framed = [0u8; 9];
+    framed[0] = 1;
+    framed[1..9].copy_from_slice(&7u64.to_le_bytes());
+    assert_eq!(cleared::decode_wallet_nonce_response(&framed), Ok(7));
+
+    assert_eq!(
+        cleared::decode_wallet_nonce_response(&5u64.to_le_bytes()),
+        Ok(5),
+        "a bare u64 from an older registry build is still understood"
+    );
+}
+
+#[test]
+fn the_nonce_decoder_refuses_a_missing_wallet_and_unknown_shapes() {
+    let tagged = |tag: u8| {
+        let mut bytes = [0u8; 9];
+        bytes[0] = tag;
+        bytes[1..9].copy_from_slice(&7u64.to_le_bytes());
+        bytes
+    };
+    assert_eq!(
+        cleared::decode_wallet_nonce_response(&tagged(0)),
+        Err(cleared::PurchaseError::AgentDecodeFailed),
+        "00 is no wallet, not nonce zero"
+    );
+    assert_eq!(
+        cleared::decode_wallet_nonce_response(&tagged(2)),
+        Err(cleared::PurchaseError::AgentDecodeFailed),
+        "an unknown version byte is unreadable"
+    );
+    assert_eq!(
+        cleared::decode_wallet_nonce_response(&[]),
+        Err(cleared::PurchaseError::AgentDecodeFailed)
+    );
+    assert_eq!(
+        cleared::decode_wallet_nonce_response(&[1u8; 10]),
+        Err(cleared::PurchaseError::AgentDecodeFailed),
+        "ten bytes is neither shape"
+    );
+}
