@@ -1216,7 +1216,12 @@ test("a read that failed is neither dead nor unsold", async () => {
   try {
     const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
     const d = deps({
-      readOffer: async (id) => (Number(id) === 10 ? null : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+      // A transport failure throws; a definitive "no such offer" returns null and
+      // is handled as dead elsewhere.
+      readOffer: async (id) => {
+        if (Number(id) === 10) throw new Error("node timeout");
+        return { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 };
+      },
     });
     const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
     assert.deepEqual(status.unreadable, [10]);
@@ -1243,6 +1248,32 @@ test("a compare-and-set that runs out of retries reports no registration", async
     assert.deepEqual(out.accepted, [], "nothing was written, so nothing was admitted");
     assert.deepEqual(out.pool, []);
     assert.equal(out.slots, 3);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("a claim held by an expired session is reclaimed", async () => {
+  const expired = { ...session(1_000_000), id: "v".repeat(32), createdAt: Date.now() - 7 * 60 * 60 * 1000 };
+  const store = memStore({ intents: { "pool:offers": { offers: [9] } }, sessions: { [expired.id]: expired } });
+  await store.create("offer-claim:9", { sessionId: expired.id, at: new Date().toISOString() });
+  const fresh = { ...session(1_000_000), id: "w".repeat(32) };
+  await store.setSession(fresh.id, fresh);
+  const out = await handleOffer(store, { sessionId: fresh.id }, allocDeps([9]));
+  assert.equal(out.status, 200, "an expired holder does not keep the offer");
+  assert.equal(JSON.parse(out.body).offerId, 9);
+});
+
+test("a pool entry for an offer that does not exist is marked dead", async () => {
+  const { handlePoolStatus } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 99, state: "live" }] } } });
+    const d = deps({ readOffer: async (id) => (Number(id) === 99 ? null : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    const out = await handlePoolStatus(store, { token: "t" }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.dead, [99]);
+    assert.equal(body.live, 1, "a missing offer stops holding capacity");
   } finally {
     delete process.env.CLEARED_ADMIN_TOKEN;
   }
