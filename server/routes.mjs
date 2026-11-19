@@ -3,15 +3,15 @@ import { randomBytes } from "node:crypto";
 import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
   CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
-  newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
+  newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent, sameToken,
   reconcileUnknown, intentKey, intentAddress, UncertainOutcome,
 } from "./core.mjs";
 
 /** Chain and signing dependencies, injectable so the state machine is testable. */
 export const DEPS = {
+  readOffer,
   clipHash: CONFIG.clipHash,
   checkPurchase,
-  readOffer,
   readGrant,
   submitPurchase,
   finalizeIntent,
@@ -108,6 +108,14 @@ function attemptExpired(intent, now = Date.now()) {
 // signed identity, the claim goes stale and the purchase may proceed again.
 const CLAIM_TTL_MS = 120_000;
 const RECLAIMABLE = new Set(["rejected", "rejected-request", "expired-attempt"]);
+
+/** The offer this session currently holds a claim on, if any. */
+async function claimHeldOffer(store, sessionId, hint = null) {
+  if (hint !== undefined && hint !== null && (await store.get(`offer-claim:${hint}`))?.sessionId === sessionId) {
+    return Number(hint);
+  }
+  return null;
+}
 
 const claimExpired = (doc, now = Date.now()) => {
   if (doc?.state !== "signing") return false;
@@ -212,6 +220,18 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
       }
     }
     return json(409, { error: "a previous attempt finalized but no matching grant exists; not buying again", state: existing.state });
+  }
+
+  // The claim is the only authority for an allocation; `session.offerId` is a
+  // cache the page reads, not a grant. A cached copy can outlive the claim that
+  // justified it (a failed write, an abandoned allocation recovered elsewhere),
+  // and honouring it would let two sessions be handed the same one-offer purchase.
+  const offerClaim = await store.get(`offer-claim:${offerId}`);
+  if (!offerClaim || offerClaim.sessionId !== sessionId) {
+    return json(409, {
+      error: "this session was allocated a different offer",
+      allocatedOfferId: await claimHeldOffer(store, sessionId, session.offerId),
+    });
   }
 
   const offer = await deps.readOffer(offerId);
@@ -443,6 +463,271 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
   }
 
   return settleGrant(store, deps, { entry, key, sessionId, tx, knownHash });
+}
+
+/**
+ * The pool is one row: its offers and their state. Capacity is derived from that
+ * row, never from a separate counter, so a crash can neither strand a slot nor
+ * hand out more offers than the target: registration is a single atomic update
+ * of this row, and marking an offer dead is a single atomic update of this row.
+ */
+const POOL_KEY = "pool:offers";
+
+function poolRow(doc, target) {
+  const offers = (doc?.offers ?? []).map((e) =>
+    typeof e === "number" ? { id: Number(e), state: "live", at: null } : e,
+  );
+  return { target: Number(doc?.target ?? target), offers };
+}
+
+const liveOffers = (row) => row.offers.filter((o) => o.state === "live");
+
+/** Mark an offer dead in the pool row: one write, idempotent, no counter. */
+async function markOffersDead(store, ids) {
+  const wanted = new Set(ids.map(Number));
+  if (!wanted.size) return;
+  await store.update(POOL_KEY, (doc) => {
+    const row = poolRow(doc, Number(process.env.CLEARED_POOL_TARGET ?? 3));
+    let changed = false;
+    const offers = row.offers.map((o) => {
+      if (wanted.has(Number(o.id)) && o.state !== "dead") {
+        changed = true;
+        return { ...o, state: "dead", at: new Date().toISOString() };
+      }
+      return o;
+    });
+    return changed ? { ...row, offers } : undefined;
+  });
+}
+
+export async function handleOffer(store, { sessionId }, deps = DEPS) {
+  const session = sessionId ? await store.getSession(sessionId) : null;
+  if (!session || !sessionIsUsable(session)) {
+    return json(401, { error: "no valid session; start one with POST /api/session" });
+  }
+
+  // A session that already bought its licence holds no further allocation: the
+  // page reloads into its grant, and scarce offers stay available to new judges.
+  if ((session.purchases ?? []).length > 0) {
+    const bought = session.purchases[0];
+    return json(409, { alreadyPurchased: true, offerId: bought.offerId ?? session.offerId ?? null, transaction: bought.transaction ?? null });
+  }
+
+  const poolDoc = poolRow(await store.get(POOL_KEY), Number(process.env.CLEARED_POOL_TARGET ?? 3));
+  const pool = liveOffers(poolDoc).map((o) => Number(o.id));
+  const allocated = session.offerId;
+
+  /** A claim is the authority for who holds an offer; the session copy is a cache. */
+  const claimHeldBy = async (candidate) => (await store.get(`offer-claim:${candidate}`))?.sessionId ?? null;
+  const claimFresh = (claim) => Boolean(claim?.at) && Date.now() - Date.parse(claim.at) < CONFIG.sessionTtlMs;
+
+  const describe = (offerId, offer) => ({
+    offerId: Number(offerId),
+    priceMicroCcd: String(offer.price),
+    scope: offer.scope,
+    expiry: new Date(Number(offer.expiryMs)).toISOString(),
+  });
+
+  const tried = [];
+  const usable = async (offerId) => {
+    let offer;
+    try {
+      offer = await deps.readOffer(offerId);
+    } catch {
+      // An ambiguous read says nothing about the offer: skip it, never bury it.
+      tried.push({ id: Number(offerId), why: "not readable right now" });
+      return null;
+    }
+    if (!offer) {
+      // The contract itself answered that this offer does not exist, so it stops
+      // occupying capacity in the row that bounds the pool.
+      tried.push({ id: Number(offerId), why: "not on chain" });
+      await markOffersDead(store, [offerId]);
+      return null;
+    }
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) {
+      tried.push({ id: Number(offerId), why: verdict.reason });
+      // Sold, expired or revoked: mark it dead in the same row that bounds the pool.
+      await markOffersDead(store, [offerId]);
+    }
+    return verdict.ok ? { offer, verdict } : null;
+  };
+
+  // Reuse the cached allocation only while this session still actually holds
+  // it: the cache alone never hands an offer back after its claim has moved on.
+  if (allocated !== undefined && allocated !== null && (await claimHeldBy(allocated)) === sessionId) {
+    const again = await usable(allocated);
+    if (again) return json(200, { ...describe(allocated, again.offer), reused: true });
+  }
+
+  // Reuse an offer this session already claimed, even if the session write never
+  // landed. This is what makes a half-finished allocation recoverable.
+  for (const candidate of pool) {
+    if ((await claimHeldBy(candidate)) !== sessionId) continue;
+    const found = await usable(candidate);
+    if (found) return json(200, { ...describe(candidate, found.offer), reused: true });
+  }
+
+  for (const candidate of pool) {
+    // Validate first: a claim must never outlive a candidate that could not be
+    // handed out, or the offer is stranded for every later session.
+    const found = await usable(candidate);
+    if (!found) continue;
+
+    const claimKey = `offer-claim:${candidate}`;
+    let claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
+
+    if (!claimed) {
+      const claim = await store.get(claimKey);
+      if (claim?.sessionId === sessionId) {
+        claimed = true;
+      } else {
+        // Only a claim that is expired, orphaned, or held by a session that no
+        // longer exists may be taken over. "The holder has not written its
+        // session yet" is a live allocation in progress, not a stale claim: that
+        // distinction is the whole point, because the session write happens after
+        // the claim and another session can arrive in between.
+        const holderDoc = claim?.sessionId ? await store.getSession(claim.sessionId) : null;
+        // "Alive" means usable, not merely present: a session past its TTL keeps
+        // its document, and its claim must not hold an offer hostage for a
+        // second TTL on top of the first.
+        const holderAlive = Boolean(holderDoc) && sessionIsUsable(holderDoc);
+        const reclaimable = !claim || !claimFresh(claim) || !holderAlive;
+        if (!reclaimable) continue;
+        // Takeover is a compare-and-set on the claim itself, so two instances
+        // cannot both decide it is stale and then overwrite each other's claim.
+        const seenAt = claim?.at ?? null;
+        const seenHolder = claim?.sessionId ?? null;
+        const taken = await store.update(claimKey, (doc) => {
+          if (!doc) return { sessionId, at: new Date().toISOString() };
+          // Only take over the exact claim we judged stale; if another instance
+          // replaced it in the meantime, this write must lose.
+          if ((doc.sessionId ?? null) !== seenHolder || (doc.at ?? null) !== seenAt) return undefined;
+          return { sessionId, at: new Date().toISOString() };
+        });
+        if (!taken?.ok) continue;
+        claimed = true;
+      }
+    }
+
+    // Best-effort cache; correctness never depends on this write succeeding.
+    await store.update(`session:${sessionId}`, (doc) =>
+      doc ? { ...doc, offerId: Number(candidate), allocatedAt: new Date().toISOString() } : undefined,
+    );
+    return json(200, { ...describe(candidate, found.offer), allocated: true });
+  }
+
+  return json(409, {
+    depleted: true,
+    pool: pool.length,
+    tried,
+    error: "no unsold creator-approved offer is available right now; nothing will be charged",
+  });
+}
+
+/** Pool status for the refill script: what is registered and what is still unsold. */
+export async function handlePoolStatus(store, { token }, deps = DEPS) {
+  if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
+  if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
+
+  const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
+  const row = poolRow(await store.get(POOL_KEY), target);
+  const unsold = [];
+  const dead = [];
+  const unreadable = [];
+  for (const entry of row.offers) {
+    if (entry.state === "dead") { dead.push(Number(entry.id)); continue; }
+    let offer = null;
+    try {
+      offer = await deps.readOffer(entry.id);
+    } catch {
+      // A transport failure tells us nothing: neither dead nor sellable.
+      unreadable.push(Number(entry.id));
+      continue;
+    }
+    // A definitive "no such offer" is dead: keeping it live would hold capacity
+    // for a licence that can never be sold.
+    if (!offer) { dead.push(Number(entry.id)); continue; }
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: entry.id, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) { dead.push(Number(entry.id)); continue; }
+    const claim = await store.get(`offer-claim:${entry.id}`);
+    unsold.push({ id: Number(entry.id), expiry: new Date(Number(offer.expiryMs)).toISOString(), claimedBy: claim?.sessionId ?? null });
+  }
+
+  // Mark what this scan found dead in the same row that bounds the pool, then
+  // report capacity from the row as it now stands: a full pool of sold or
+  // expired offers refills from this call alone, with no browser traffic.
+  if (dead.length) await markOffersDead(store, dead);
+  const after = poolRow(await store.get(POOL_KEY), target);
+  const live = liveOffers(after).length;
+  return json(200, {
+    pool: after.offers.map((o) => Number(o.id)),
+    unsold, dead, unreadable, target, live,
+    slots: Math.max(0, target - live),
+  });
+}
+
+/** Register freshly created offers. Operator-only, bounded by the refill script. */
+export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
+  if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
+  if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
+  if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
+
+  const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
+  const wanted = [...new Set(offers.map(Number))];
+
+  const accepted = [];
+  const rejected = [];
+  for (const id of wanted) {
+    let offer;
+    try {
+      offer = await deps.readOffer(id);
+    } catch (e) {
+      rejected.push({ id, reason: `could not be read: ${e.message}` });
+      continue;
+    }
+    if (!offer) { rejected.push({ id, reason: "not found on chain" }); continue; }
+    // The same gate a browser allocation uses. Registering an offer that
+    // allocation would refuse would spend live capacity on something no judge can
+    // be handed, and the pool would read as full while the page said depleted.
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: id, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) { rejected.push({ id, reason: verdict.reason }); continue; }
+    accepted.push(Number(id));
+  }
+
+  // Registration is ONE update of the pool row: the bound and the write cannot
+  // disagree, and a crash leaves either the old row or the new one. What was
+  // admitted is only ever what that update actually wrote: a compare-and-set
+  // that ran out of retries admits nothing, whatever the last attempt computed.
+  let admitted = [];
+  const written = await store.update(POOL_KEY, (doc) => {
+    const row = poolRow(doc, target);
+    const known = new Set(row.offers.map((o) => Number(o.id)));
+    const room = Math.max(0, target - liveOffers(row).length);
+    const take = accepted.filter((id) => !known.has(id)).slice(0, room);
+    admitted = take;
+    if (!take.length) return undefined;
+    return {
+      ...row,
+      target,
+      offers: [...row.offers, ...take.map((id) => ({ id, state: "live", at: new Date().toISOString() }))],
+    };
+  });
+  if (!written?.ok) admitted = [];
+
+  for (const id of accepted) {
+    if (!admitted.includes(id)) rejected.push({ id, reason: "pool is at its target size" });
+  }
+
+  const row = poolRow(await store.get(POOL_KEY), target);
+  return json(200, {
+    accepted: admitted,
+    rejected,
+    pool: row.offers.map((o) => Number(o.id)),
+    live: liveOffers(row).length,
+    slots: Math.max(0, target - liveOffers(row).length),
+  });
 }
 
 export async function handleHealth() {

@@ -64,6 +64,15 @@ export function fileStore(path) {
         return { ok: false, value: load().values[key] ?? null };
       });
     },
+    async del(key) {
+      return exclusive(async () => {
+        const data = load();
+        delete data.values[key];
+        delete data.revs[key];
+        save(data);
+        return true;
+      });
+    },
     async create(key, value) {
       return exclusive(async () => {
         const data = load();

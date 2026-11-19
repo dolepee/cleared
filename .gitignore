@@ -27,3 +27,4 @@ evidence/
 .vercel
 .env*
 supabase/.temp/
+pool/offers*/
