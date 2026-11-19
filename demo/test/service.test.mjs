@@ -1578,3 +1578,17 @@ test("a nonce one above a rounded match is still a stale pin", async () => {
   assert.equal(out.status, 409);
   assert.match(JSON.stringify(JSON.parse(out.body).tried), /stale wallet nonce/);
 });
+
+test("the campaign token gate compares exact u64 values, not rounded ones", async () => {
+  const { parseTokenId } = await import("../../server/core.mjs");
+  const big = 9007199254740993n; // 2^53 + 1
+  assert.equal(parseTokenId(String(big)), big, "the env value keeps its exact value");
+  assert.throws(() => parseTokenId("1294abc"), /decimal u64/);
+
+  const campaign = { ...config, tokenId: big };
+  const exact = checkPurchase({ brief: paidBrief, offerId: 5, offer: { ...liveOffer, offerId: 5, tokenId: big }, config: campaign, clipHash });
+  assert.equal(exact.ok, true, "the configured token is accepted");
+  // The two differ by one and are the same Number, so a rounded gate would pass this.
+  const nearMiss = checkPurchase({ brief: paidBrief, offerId: 5, offer: { ...liveOffer, offerId: 5, tokenId: 9007199254740992n }, config: campaign, clipHash });
+  assert.match(nearMiss.reason, /different agent token/);
+});

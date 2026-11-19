@@ -47,11 +47,27 @@ export const CONFIG = {
   // creator must be one this service was configured with. A request cannot add
   // an offer by naming it.
   creator: (process.env.CLEARED_CREATOR ?? "").toLowerCase() || null,
-  tokenId: process.env.CLEARED_TOKEN_ID ? Number(process.env.CLEARED_TOKEN_ID) : null,
+  // u64 on chain, so never through Number: a large campaign token would round
+  // before the offer's own token is compared against it.
+  tokenId: process.env.CLEARED_TOKEN_ID ? parseTokenId(process.env.CLEARED_TOKEN_ID) : null,
   offerAllowlist: (process.env.CLEARED_OFFER_ALLOWLIST ?? "").split(",").filter(Boolean).map(Number),
   globalCapMicroCcd: BigInt(process.env.CLEARED_GLOBAL_CAP ?? "5000000"),
   sessionsPerHour: Number(process.env.CLEARED_SESSIONS_PER_HOUR ?? "6"),
 };
+
+/**
+ * The campaign's agent token id, exactly.
+ *
+ * `CLEARED_TOKEN_ID` is a u64: parsing it through `Number` rounds anything above
+ * 2^53, and the offer gate would then reject the token it was set to accept. A
+ * value that is not a decimal u64 is a configuration error, and says so instead
+ * of quietly disabling or blocking the gate.
+ */
+export function parseTokenId(raw) {
+  const text = String(raw ?? "").trim();
+  if (!/^\d+$/.test(text)) throw new Error(`CLEARED_TOKEN_ID must be a decimal u64, got ${JSON.stringify(raw)}`);
+  return BigInt(text);
+}
 
 export function sha256File(path) {
   try {
