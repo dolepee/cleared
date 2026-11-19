@@ -1,5 +1,5 @@
 import { buildManifest, buildAdDocument, briefDecision, grantIsActive, scopeCoversBrief } from "./manifest.js";
-import { planForBrief, BRIEF_DEFAULTS } from "./brief.js";
+import { planForBrief, BRIEF_DEFAULTS, ASSET_RULES } from "./brief.js";
 
 // Deployment state is read from config.js so the page never invents a contract
 // that does not exist. Empty contract = purchase disabled, export still honest.
@@ -47,14 +47,11 @@ const assets = [
 ];
 
 const grants = config.grants ?? {};
-const offer = {
-  offerId: 8,
-  scope: "paid-social:EU:30d",
-  priceMicroCcd: 1_000_000,
-  expiry: "2026-12-17T18:17:06.939Z",
-  active: true,
-  purchasedBy: null,
-};
+// No offer is baked in: the service allocates one to this session from a small
+// pool of creator-approved, unsold offers. Until then there is nothing to buy.
+let allocatedOffer = null;
+let offerAttempted = false;
+const OFFER_DEFAULT_PRICE = 1_000_000;
 
 
 const $ = (id) => document.getElementById(id);
@@ -227,7 +224,9 @@ if (config.contract) {
     $("buy").disabled = true;
     $("buy").textContent = "Choose the brief above";
     $("buy-fine").textContent = `Contract ${config.contract} on ${config.network}. Purchases start from the brief editor.`;
-    $("clip-status").textContent = `Extension offered — ${(offer.priceMicroCcd / 1_000_000).toFixed(2)} test CCD, ${offer.scope}`;
+    $("clip-status").textContent = allocatedOffer
+      ? `Extension offered — offer ${allocatedOffer.offerId}, ${(allocatedOffer.priceMicroCcd / 1_000_000).toFixed(2)} test CCD, ${allocatedOffer.scope}, expires ${new Date(allocatedOffer.expiry).toISOString().slice(0, 10)}`
+      : "Checking for an available offer…";
   } else {
     $("buy").disabled = true;
     $("buy").textContent = "Already purchased";
@@ -271,6 +270,18 @@ function renderPlan(plan) {
   const fine = document.getElementById("buy-missing-fine");
   if (!buy) return;
 
+  if (!allocatedOffer && plan.purchases.length > 0 && !plan.blocked) {
+    buy.disabled = true;
+    if (offerAttempted) {
+      buy.textContent = "No offer available";
+      if (fine) fine.textContent = "No unsold creator-approved offer is available right now, so nothing is charged. Try again shortly.";
+    } else {
+      buy.textContent = "Waiting for an available offer";
+      if (fine) fine.textContent = "The preview has not been allocated an unsold creator offer yet.";
+    }
+    return;
+  }
+
   if (plan.blocked) {
     buy.disabled = true;
     buy.textContent = "Cannot buy this brief";
@@ -293,7 +304,14 @@ function renderPlan(plan) {
 function currentPlan() {
   const held = {};
   if (sessionGrant() && clipGrant?.scope && grantIsActive(clipGrant)) held.clip = clipGrant.scope;
-  return planForBrief(readBrief(), { heldScopes: held });
+  const assets = allocatedOffer
+    ? { ...ASSET_RULES, clip: { ...ASSET_RULES.clip, offer: { ...ASSET_RULES.clip.offer, offerId: allocatedOffer.offerId } } }
+    : ASSET_RULES;
+  return planForBrief(readBrief(), {
+    assets,
+    heldScopes: held,
+    priceMicroCcd: allocatedOffer ? allocatedOffer.priceMicroCcd : OFFER_DEFAULT_PRICE,
+  });
 }
 
 for (const id of ["brief-use", "brief-market", "brief-term"]) {
@@ -313,6 +331,7 @@ const buyButton = document.getElementById("buy-missing");
 if (buyButton) {
   buyButton.addEventListener("click", async () => {
     const plan = currentPlan();
+    if (!allocatedOffer) return;
     if (plan.blocked || plan.purchases.length !== 1) return;
     const state = document.getElementById("purchase-state");
     const offerId = plan.purchases[0].offerId;
@@ -325,7 +344,7 @@ if (buyButton) {
       const response = await fetch("/api/purchase", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ offerId: plan.purchases[0].offerId, brief: plan.brief }),
+        body: JSON.stringify({ offerId: allocatedOffer.offerId, brief: plan.brief }),
       });
       const result = await response.json();
       if (!response.ok && response.status !== 202) {
@@ -517,3 +536,38 @@ async function pollGrant(transaction, intent = {}) {
   }
   return null;
 }
+
+async function loadOffer() {
+  const state = document.getElementById("purchase-state");
+  offerAttempted = true;
+  try {
+    const res = await fetch("/api/offer");
+    const body = await res.json();
+    if (res.status === 409 || body.depleted) {
+      allocatedOffer = null;
+      const fine = document.getElementById("buy-missing-fine");
+      if (fine) fine.textContent = "No unsold creator-approved offer is available right now, so nothing is charged. Try again shortly.";
+      const buy = document.getElementById("buy-missing");
+      if (buy) {
+        buy.disabled = true;
+        buy.textContent = "No offer available";
+      }
+      const status = document.getElementById("clip-status");
+      if (status && !sessionGrant()) status.textContent = "No offer available right now";
+      return null;
+    }
+    if (!res.ok) throw new Error(body.error ?? `offer lookup answered ${res.status}`);
+    allocatedOffer = body;
+    renderPlan(currentPlan());
+    const status = document.getElementById("clip-status");
+    if (status && !sessionGrant()) {
+      status.textContent = `Extension offered — offer ${body.offerId}, ${(body.priceMicroCcd / 1_000_000).toFixed(2)} test CCD, ${body.scope}, expires ${new Date(body.expiry).toISOString().slice(0, 10)}`;
+    }
+    return body;
+  } catch (e) {
+    if (state) state.textContent = `Could not load an offer: ${e.message}`;
+    return null;
+  }
+}
+
+void startSession().then(() => loadOffer());

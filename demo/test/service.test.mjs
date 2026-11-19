@@ -6,7 +6,7 @@ import {
   checkPurchase, grantIsOurs, requiredScope, intentKey, sessionAllows, sessionIsUsable, buyerHex, CONFIG,
   claimNonce, returnNonce,
 } from "../../server/core.mjs";
-import { handlePurchase, handleGrant, DEPS } from "../../server/routes.mjs";
+import { handlePurchase, handleGrant, handleOffer, handlePoolAdmin, DEPS } from "../../server/routes.mjs";
 
 const clipHash = createHash("sha256").update("clip").digest("hex");
 const config = { priceMicroCcd: 1_000_000n, maxSpendPerSession: 1_000_000n, clipHash, contract: 13087n };
@@ -882,4 +882,66 @@ test("a reservation is held while pending and committed once on finality", async
   const second = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
   assert.equal(signs, 1, "the held reservation blocks a second signature");
   assert.equal(second.status, 429);
+});
+
+function allocDeps(unsold = [9, 10, 11]) {
+  return deps({
+    readOffer: async (id) => (unsold.includes(Number(id)) ? { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 } : null),
+  });
+}
+
+function withSessions(ids) {
+  const sessions = {};
+  for (const id of ids) sessions[id] = { ...session(1_000_000), id };
+  return memStore({ sessions, intents: { "pool:offers": { offers: [9, 10, 11] } } });
+}
+
+test("two fresh sessions are allocated distinct unsold offers", async () => {
+  const store = withSessions(["a".repeat(32), "b".repeat(32)]);
+  const d = allocDeps();
+  const a = await handleOffer(store, { sessionId: "a".repeat(32) }, d);
+  const b = await handleOffer(store, { sessionId: "b".repeat(32) }, d);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.notEqual(JSON.parse(a.body).offerId, JSON.parse(b.body).offerId);
+});
+
+test("the same session keeps its offer across reloads and retries", async () => {
+  const store = withSessions(["c".repeat(32)]);
+  const d = allocDeps();
+  const first = JSON.parse((await handleOffer(store, { sessionId: "c".repeat(32) }, d)).body);
+  const second = JSON.parse((await handleOffer(store, { sessionId: "c".repeat(32) }, d)).body);
+  assert.equal(first.offerId, second.offerId);
+  assert.equal(second.reused, true);
+});
+
+test("a depleted pool refuses honestly instead of inventing an offer", async () => {
+  const store = withSessions(["d".repeat(32)]);
+  const d = allocDeps([]);
+  const out = await handleOffer(store, { sessionId: "d".repeat(32) }, d);
+  assert.equal(out.status, 409);
+  assert.equal(JSON.parse(out.body).depleted, true);
+});
+
+test("a sold offer is skipped and the next unsold one is allocated", async () => {
+  const store = withSessions(["e".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => {
+      const n = Number(id);
+      if (n === 9) return { ...liveOffer, offerId: 9, creator: "cd".repeat(32), tokenId: 1294, purchasedBy: "ab".repeat(32) };
+      return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+    },
+  });
+  const out = await handleOffer(store, { sessionId: "e".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 10, "the sold offer is not handed out");
+});
+
+test("a purchase for an offer this session was not allocated is refused", async () => {
+  const s1 = { ...session(1_000_000), id: "f".repeat(32), offerId: 9 };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 10 }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /different offer/);
 });

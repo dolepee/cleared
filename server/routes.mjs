@@ -3,15 +3,15 @@ import { randomBytes } from "node:crypto";
 import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
   CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
-  newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
+  newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent, sameToken,
   reconcileUnknown, intentKey, intentAddress, UncertainOutcome,
 } from "./core.mjs";
 
 /** Chain and signing dependencies, injectable so the state machine is testable. */
 export const DEPS = {
+  readOffer,
   clipHash: CONFIG.clipHash,
   checkPurchase,
-  readOffer,
   readGrant,
   submitPurchase,
   finalizeIntent,
@@ -212,6 +212,10 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
       }
     }
     return json(409, { error: "a previous attempt finalized but no matching grant exists; not buying again", state: existing.state });
+  }
+
+  if (session.offerId !== undefined && session.offerId !== null && Number(session.offerId) !== Number(offerId)) {
+    return json(409, { error: "this session was allocated a different offer", allocatedOfferId: session.offerId });
   }
 
   const offer = await deps.readOffer(offerId);
@@ -443,6 +447,100 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
   }
 
   return settleGrant(store, deps, { entry, key, sessionId, tx, knownHash });
+}
+
+/**
+ * Allocate one unsold, creator-approved offer to this session. The claim is a
+ * store `create`, so two sessions cannot be handed the same offer, and the same
+ * session keeps its offer across retries and reloads.
+ */
+export async function handleOffer(store, { sessionId }, deps = DEPS) {
+  const session = sessionId ? await store.getSession(sessionId) : null;
+  if (!session) return json(401, { error: "no valid session; start one with POST /api/session" });
+
+  const pool = (await store.get("pool:offers"))?.offers ?? [];
+  const allocated = session.offerId;
+
+  const describe = (offerId, offer) => ({
+    offerId: Number(offerId),
+    priceMicroCcd: String(offer.price),
+    scope: offer.scope,
+    expiry: new Date(Number(offer.expiryMs)).toISOString(),
+  });
+
+  const usable = async (offerId) => {
+    const offer = await deps.readOffer(offerId);
+    if (!offer) return null;
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
+    return verdict.ok ? { offer, verdict } : null;
+  };
+
+  if (allocated !== undefined && allocated !== null) {
+    const again = await usable(allocated);
+    if (again) return json(200, { ...describe(allocated, again.offer), reused: true });
+  }
+
+  for (const candidate of pool) {
+    const claimed = await store.create(`offer-claim:${candidate}`, { sessionId, at: new Date().toISOString() });
+    if (!claimed) {
+      const holder = (await store.get(`offer-claim:${candidate}`))?.sessionId;
+      if (holder !== sessionId) continue; // someone else has it
+    }
+    const found = await usable(candidate);
+    if (!found) continue;
+    await store.update(`session:${sessionId}`, (doc) => (doc ? { ...doc, offerId: Number(candidate), allocatedAt: new Date().toISOString() } : undefined));
+    return json(200, { ...describe(candidate, found.offer), allocated: true });
+  }
+
+  return json(409, {
+    depleted: true,
+    error: "no unsold creator-approved offer is available right now; nothing will be charged",
+  });
+}
+
+/** Pool status for the refill script: what is registered and what is still unsold. */
+export async function handlePoolStatus(store, { token }, deps = DEPS) {
+  if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
+  if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
+
+  const pool = (await store.get("pool:offers"))?.offers ?? [];
+  const unsold = [];
+  for (const id of pool) {
+    const offer = await deps.readOffer(id);
+    if (offer && !offer.purchasedBy && Number(offer.expiryMs) > Date.now()) {
+      unsold.push({ id: Number(id), expiry: new Date(Number(offer.expiryMs)).toISOString() });
+    }
+  }
+  return json(200, { pool, unsold, target: Number(process.env.CLEARED_POOL_TARGET ?? 3) });
+}
+
+/** Register freshly created offers. Operator-only, bounded by the refill script. */
+export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
+  if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
+  if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
+  if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
+
+  const accepted = [];
+  const rejected = [];
+  for (const id of offers) {
+    const offer = await deps.readOffer(id);
+    if (!offer) { rejected.push({ id, reason: "not found on chain" }); continue; }
+    if (offer.purchasedBy) { rejected.push({ id, reason: "already sold" }); continue; }
+    if (Number(offer.expiryMs) <= Date.now()) { rejected.push({ id, reason: "expired" }); continue; }
+    if (offer.scope !== "paid-social:EU:30d") { rejected.push({ id, reason: `unexpected scope ${offer.scope}` }); continue; }
+    if (String(offer.assetHash).toLowerCase() !== String(deps.clipHash).toLowerCase()) { rejected.push({ id, reason: "different clip" }); continue; }
+    if (BigInt(offer.price) !== BigInt(CONFIG.priceMicroCcd)) { rejected.push({ id, reason: "price is not the approved amount" }); continue; }
+    accepted.push(Number(id));
+  }
+
+  if (accepted.length) {
+    await store.update("pool:offers", (doc) => {
+      const existing = doc?.offers ?? [];
+      return { offers: [...new Set([...existing, ...accepted])] };
+    });
+  }
+  const pool = (await store.get("pool:offers"))?.offers ?? [];
+  return json(200, { accepted, rejected, pool });
 }
 
 export async function handleHealth() {
