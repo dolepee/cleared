@@ -16,8 +16,10 @@ When the pool is empty the page says so and charges nothing.
   its capacity comes back exactly once and the offers and the capacity can never
   drift apart. `/api/admin/pool` does this in its own scan, so a full pool of
   dead offers refills without waiting for browser traffic.
-- A read that fails is not a verdict: an offer the node could not answer for is
-  reported as `unreadable`, keeps its capacity, and is never handed out.
+- An offer the contract itself rejects as unknown is `dead` too: that is the one
+  answer that proves it does not exist. A read that fails any other way (no
+  answer, wrong contract, energy exhausted) is not a verdict: it is reported as
+  `unreadable`, keeps its capacity, and is never handed out.
 - A pool row from before this shape (a bare list of ids) is read as all live.
 - At most **2 offers created per invocation**, and only when the pool is below target.
 - Price is fixed at **1.00 test CCD**; scope is fixed at `paid-social:EU:30d`;

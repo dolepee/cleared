@@ -530,10 +530,21 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
 
   const tried = [];
   const usable = async (offerId) => {
-    const offer = await deps.readOffer(offerId);
-    // A failed read is not a verdict: the node may have timed out on an offer
-    // that is perfectly alive, so it is skipped, never marked dead.
-    if (!offer) { tried.push({ id: Number(offerId), why: "not readable on chain" }); return null; }
+    let offer;
+    try {
+      offer = await deps.readOffer(offerId);
+    } catch {
+      // An ambiguous read says nothing about the offer: skip it, never bury it.
+      tried.push({ id: Number(offerId), why: "not readable right now" });
+      return null;
+    }
+    if (!offer) {
+      // The contract itself answered that this offer does not exist, so it stops
+      // occupying capacity in the row that bounds the pool.
+      tried.push({ id: Number(offerId), why: "not on chain" });
+      await markOffersDead(store, [offerId]);
+      return null;
+    }
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
     if (!verdict.ok) {
       tried.push({ id: Number(offerId), why: verdict.reason });

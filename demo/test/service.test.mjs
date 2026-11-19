@@ -1278,3 +1278,45 @@ test("a pool entry for an offer that does not exist is marked dead", async () =>
     delete process.env.CLEARED_ADMIN_TOKEN;
   }
 });
+
+test("only the contract's own rejection counts as an absent offer", async () => {
+  const { offerIsMissing } = await import("../../server/core.mjs");
+  const receive = (name) => ({ tag: "RejectedReceive", contractAddress: { index: 13087n, subindex: 0n }, receiveName: name, rejectReason: -1 });
+  assert.equal(offerIsMissing({ tag: "success", returnValue: "00", usedEnergy: 1n }), false);
+  assert.equal(offerIsMissing({ tag: "failure", reason: receive("cleared.getOffer") }), true, "UnknownOffer is a definite absence");
+  assert.equal(offerIsMissing({ tag: "failure", reason: receive("cleared.purchase") }), false, "a rejection of another entrypoint says nothing");
+  assert.equal(offerIsMissing({ tag: "failure", reason: { tag: "MissingEntrypoint" } }), false, "wrong contract or old module is ambiguous");
+  assert.equal(offerIsMissing({ tag: "failure", reason: { tag: "OutOfEnergy" } }), false);
+  assert.equal(offerIsMissing({ tag: "failure", reason: null }), false, "an undecodable reject is ambiguous");
+});
+
+test("a definitively absent offer frees its capacity; an ambiguous read does not", async () => {
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 9) return null;               // the contract says it is gone
+        if (n === 10) throw new Error("timeout"); // nobody knows
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.dead, [9]);
+    assert.deepEqual(status.unreadable, [10]);
+    assert.deepEqual(status.unsold.map((u) => u.id), [11]);
+    assert.equal(status.slots, 1, "only the absent offer returns capacity");
+
+    // Allocation follows the same rule: skip the unknown, bury the absent.
+    const sid = "s".repeat(32);
+    store.sessions.set(sid, { ...session(1_000_000), id: sid });
+    const out = await handleOffer(store, { sessionId: sid }, d);
+    assert.equal(JSON.parse(out.body).offerId, 11, "the live offer is still the one handed out");
+    assert.equal((await store.get("pool:offers")).offers.find((o) => Number(o.id) === 10).state, "live", "the ambiguous one survives");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
