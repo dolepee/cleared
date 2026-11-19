@@ -24,3 +24,5 @@ CHECKPOINT.md
 *.recording.md
 var/
 evidence/
+.vercel
+.env*
