@@ -161,3 +161,27 @@ test("a mismatched clip is refused, not exported", async () => {
   await dom.el("export-ad").fire("click");
   assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
 });
+
+test("an expired grant cannot supply media to the export, even with a matching hash", async () => {
+  const expired = {
+    ...config,
+    grants: {
+      clip: { ...config.grants.clip, expiry: "2026-01-01T00:00:00.000Z" }, // already past
+    },
+  };
+  const { dom, urls } = await start({ clipBytes, config: expired });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.match(dom.el("clip-hash").textContent, /expired/, "expiry is stated at verification");
+  assert.equal(dom.el("export-ad").disabled, true, "no ad export from an expired grant");
+  assert.match(dom.el("export-fine").textContent, /grant has expired/i);
+
+  await dom.el("export-ad").fire("click");
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0, "nothing exported");
+
+  // The manifest stays available: it records the grant, expired or not.
+  await dom.el("export-manifest").fire("click");
+  const manifest = [...urls.values()].find((t) => t.includes("cleared.manifest/1"));
+  assert.ok(manifest, "the archive manifest is still downloadable");
+  assert.match(manifest, /2026-01-01T00:00:00.000Z/);
+});

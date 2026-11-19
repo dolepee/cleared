@@ -11,9 +11,17 @@ export const BRIEF = {
  * What the licence we hold means for the brief in front of us. Expiry is part of
  * the answer: a grant that has run out authorises nothing, whatever its scope says.
  */
+/** A grant authorises nothing once its expiry has passed. */
+export function grantIsActive(grant, now = Date.now()) {
+  if (!grant) return false;
+  if (!grant.expiry) return true;
+  const expiry = Date.parse(grant.expiry);
+  return Number.isFinite(expiry) ? expiry > now : false;
+}
+
 export function briefDecision(grant, now = Date.now()) {
   if (!grant) return "No grant on record. The agent would request an offer before any paid use.";
-  if (grant.expiry && Date.parse(grant.expiry) <= now) {
+  if (!grantIsActive(grant, now)) {
     return `The grant expired on ${grant.expiry}. It no longer authorises this use, so a new purchase is required before any paid use.`;
   }
   const covered = grant.scope === "paid-social:EU:30d";
