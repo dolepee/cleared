@@ -58,6 +58,11 @@ export function supabaseStore() {
       }
       return { ok: false, value: (await read(rowKey)).value };
     },
+    async del(rowKey) {
+      const { error } = await db.from(TABLE).delete().eq("key", rowKey);
+      if (error) throw new Error(error.message);
+      return true;
+    },
     async create(rowKey, value) {
       const { error } = await db.from(TABLE).insert({ key: rowKey, value, rev: 1, updated_at: new Date().toISOString() });
       if (!error) return true;
