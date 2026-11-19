@@ -468,10 +468,12 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
     expiry: new Date(Number(offer.expiryMs)).toISOString(),
   });
 
+  const tried = [];
   const usable = async (offerId) => {
     const offer = await deps.readOffer(offerId);
-    if (!offer) return null;
+    if (!offer) { tried.push({ id: Number(offerId), why: "not on chain" }); return null; }
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) tried.push({ id: Number(offerId), why: verdict.reason });
     return verdict.ok ? { offer, verdict } : null;
   };
 
@@ -494,6 +496,8 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
 
   return json(409, {
     depleted: true,
+    pool: pool.length,
+    tried,
     error: "no unsold creator-approved offer is available right now; nothing will be charged",
   });
 }
