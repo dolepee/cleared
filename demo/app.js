@@ -1,4 +1,4 @@
-import { buildManifest, buildAdDocument, briefDecision } from "./manifest.js";
+import { buildManifest, buildAdDocument, briefDecision, grantIsActive } from "./manifest.js";
 
 // Deployment state is read from config.js so the page never invents a contract
 // that does not exist. Empty contract = purchase disabled, export still honest.
@@ -77,16 +77,24 @@ function manifest() {
 
 const clipGrant = grants.clip;
 
+// Expiry decides whether this grant can authorise media at all. Checked when the
+// clip is verified and again at export, because the page can sit open past it.
+const grantCoversMedia = () => Boolean(clipGrant) && grantIsActive(clipGrant);
+
 // The export may only embed media the page has verified, so exporting waits for
 // this promise and the button stays disabled until it settles.
 let mediaVerified = false;
 const mediaReady = (async () => {
+  const el = document.getElementById("clip-hash");
   if (!clipGrant?.assetHash) {
     mediaVerified = true; // nothing to verify, nothing to gate
     return;
   }
+  if (!grantCoversMedia()) {
+    if (el) el.textContent = `The grant expired on ${clipGrant.expiry}, so it does not authorise this media.`;
+    return;
+  }
   if (!window.crypto?.subtle) return;
-  const el = document.getElementById("clip-hash");
   try {
     const response = await fetch("assets/clip.mp4");
     const buffer = await response.arrayBuffer();
@@ -122,6 +130,9 @@ mediaReady.finally(() => {
   $("export-ad").disabled = !mediaVerified;
   if (mediaVerified) {
     $("export-fine").textContent = "Both files are generated here, in your browser.";
+  } else if (clipGrant && !grantCoversMedia()) {
+    $("export-fine").textContent =
+      "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
   } else {
     $("export-fine").textContent =
       "Export is disabled: the served clip could not be verified against the grant, so no ad is produced.";
@@ -131,6 +142,12 @@ mediaReady.finally(() => {
 $("export-ad").addEventListener("click", async () => {
   await mediaReady;
   if (!mediaVerified) return;
+  // Re-check at click time: a page left open past the expiry must not export.
+  if (clipGrant && !grantCoversMedia()) {
+    $("export-fine").textContent =
+      "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
+    return;
+  }
   download("everyday-weather-ad.html", buildAdDocument(manifest(), clipMedia), "text/html");
   $("export-fine").textContent = "Ad exported. It plays on its own and carries its credits.";
 });

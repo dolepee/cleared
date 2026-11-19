@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildManifest, buildAdDocument, escapeHtml, offerIsOpen, briefDecision } from "../manifest.js";
+import { buildManifest, buildAdDocument, escapeHtml, offerIsOpen, briefDecision, grantIsActive } from "../manifest.js";
 
 const assets = [
   { id: "photo", kind: "photograph", title: "Kitchen window", source: "Creator", state: "covered" },
@@ -124,4 +124,13 @@ test("the changed-brief example uses a market outside the grant's EU scope", () 
   const text = briefDecision(grant, Date.parse("2026-12-01T00:00:00Z"));
   assert.match(text, /GB/, "the added market is GB, which is outside the EU");
   assert.equal(/\bDE\b/.test(text), false, "Germany is inside the EU, so it cannot be the extension example");
+});
+
+test("grantIsActive treats a missing expiry as active and a past one as dead", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  assert.equal(grantIsActive({ scope: "s" }, now), true);
+  assert.equal(grantIsActive({ scope: "s", expiry: "2027-01-01T00:00:00Z" }, now), true);
+  assert.equal(grantIsActive({ scope: "s", expiry: "2026-11-01T00:00:00Z" }, now), false);
+  assert.equal(grantIsActive(null, now), false);
+  assert.equal(grantIsActive({ scope: "s", expiry: "not a date" }, now), false, "unparseable expiry fails closed");
 });
