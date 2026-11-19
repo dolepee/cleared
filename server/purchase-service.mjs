@@ -31,6 +31,16 @@ function cookie(req, name) {
   return null;
 }
 
+function briefParam(raw) {
+  if (!raw) return null;
+  try {
+    const brief = JSON.parse(raw);
+    return brief && typeof brief === "object" ? brief : null;
+  } catch {
+    return null;
+  }
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let data = "";
@@ -50,14 +60,19 @@ const server = createServer(async (req, res) => {
   try {
     if (req.method === "POST" && url.pathname === "/api/session") {
       const ip = req.socket.remoteAddress ?? "local";
-      return send(res, await issueSession(store, { ip }));
+      return send(res, await issueSession(store, { ip, sessionId: cookie(req, "cleared_session") }));
     }
     if (req.method === "POST" && url.pathname === "/api/purchase") {
       const body = (await readJson(req)) ?? {};
       return send(res, await handlePurchase(store, { ...body, sessionId: cookie(req, "cleared_session") ?? body.sessionId }));
     }
     if (req.method === "GET" && url.pathname === "/api/grant") {
-      return send(res, await handleGrant(store, { tx: url.searchParams.get("tx"), offerId: url.searchParams.get("offer"), sessionId: cookie(req, "cleared_session") }));
+      return send(res, await handleGrant(store, {
+        tx: url.searchParams.get("tx"),
+        offerId: url.searchParams.get("offer"),
+        brief: briefParam(url.searchParams.get("brief")),
+        sessionId: cookie(req, "cleared_session"),
+      }));
     }
     if (url.pathname === "/api/health") return send(res, await handleHealth());
 

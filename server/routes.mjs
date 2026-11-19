@@ -4,7 +4,7 @@ import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
   CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
   newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
-  reconcileUnknown, intentKey, UncertainOutcome,
+  reconcileUnknown, intentKey, intentAddress, UncertainOutcome,
 } from "./core.mjs";
 
 /** Chain and signing dependencies, injectable so the state machine is testable. */
@@ -27,7 +27,22 @@ function json(status, body, headers = {}) {
   return { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers }, body: JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) };
 }
 
-export async function issueSession(store, { ip = "unknown", now = Date.now() } = {}) {
+export async function issueSession(store, { ip = "unknown", now = Date.now(), sessionId = null } = {}) {
+  // A browser that already holds a server-issued session keeps it: the intent a
+  // purchase is recorded under is keyed by that session, so replacing the cookie
+  // on reload would strand a payment that is still being reconciled.
+  if (sessionId) {
+    const existing = await store.getSession(sessionId);
+    if (sessionIsUsable(existing, now)) {
+      return json(200, {
+        sessionId: existing.id, capMicroCcd: existing.capMicroCcd, resumed: true,
+        contract: CONFIG.contract.toString(), priceMicroCcd: String(CONFIG.priceMicroCcd),
+      }, {
+        "set-cookie": `${BUYER_SESSION_COOKIE}=${existing.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=21600`,
+      });
+    }
+  }
+
   // Session issuance is budgeted and rate-limited, not free: a fresh session
   // must not reset the service's overall ability to spend.
   const bucket = Math.floor(now / 3_600_000);
@@ -192,6 +207,9 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     priceMicroCcd: String(offer.price), clipHash: CONFIG.clipHash,
     state: "signing", at: new Date().toISOString(),
   };
+  await store.set(intentAddress({ sessionId: session.id, offerId }), {
+    key, offerId: Number(offerId), sessionId: session.id, brief, at: intent.at,
+  });
   await store.set(key, intent);
 
   let submitted;
@@ -235,54 +253,114 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   return json(202, { pending: true, transaction: submitted.transaction, message: "submitted; not finalized yet" });
 }
 
-export async function handleGrant(store, { tx, offerId, sessionId }, deps = DEPS) {
-  if (!tx) return json(400, { error: "tx is required" });
-  // The intent knows which session authorised it; a polling tab may hold a
-  // different cookie, so never charge the caller's session instead.
-  let session = null;
+/**
+ * One place that turns an intent into an answer: finality commits the price to
+ * the intent's own session exactly once, rejection releases it exactly once.
+ */
+async function settleGrant(store, deps, { entry, key, sessionId, tx }) {
+  const price = Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd);
+  const hashless = !entry.transaction;
+  const reconcilable = hashless && (entry.state === "signed" || entry.state === "unknown" || entry.state === "not-landed");
 
+  const result = reconcilable
+    ? await deps.reconcileUnknown({ store, key, offerId: entry.offerId, price })
+    : entry.transaction
+      ? await deps.finalizeIntent({ store, key, offerId: entry.offerId })
+      : { state: entry.state };
+
+  const transaction = result.transaction ?? entry.transaction ?? tx ?? null;
+
+  if (result.state === "finalized") {
+    await commit(store, {
+      sessionId: entry.sessionId ?? sessionId,
+      intentKey: key,
+      price,
+      offerId: entry.offerId,
+      transaction,
+    });
+    return json(200, { transaction, finality: "finalized", grant: result.grant, recovered: true });
+  }
+  if (result.state === "rejected") {
+    // Polling can be the first place rejection is learned; the reservation is
+    // still owed back, and the intent's own session is the one to credit.
+    await release(store, { sessionId: entry.sessionId ?? null, intentKey: key, price });
+    return json(409, { error: "that transaction was rejected; nothing was bought", transaction, reject: result.reject });
+  }
+  if (result.state === "consumed-no-grant" || result.state === "finalized-unlinked" || result.state === "unlinked") {
+    // Something was submitted but no grant links it to this purchase. Never
+    // present it as bought, and never sign again on top of it.
+    return json(409, { error: "a transaction was submitted but no matching grant exists; nothing new will be sent", transaction, state: result.state });
+  }
+  return json(202, { pending: true, transaction, state: result.state });
+}
+
+export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps = DEPS) {
+  if (!tx && (offerId === undefined || offerId === null)) {
+    return json(400, { error: "tx, or offer, is required" });
+  }
   let entry = null;
   let key = null;
+
   if (tx) {
     const found = await store.findByTransaction(tx);
     entry = found?.value ?? null;
     key = found?.key ?? null;
+    if (!entry) {
+      // The hash got its own marker before the fuller record failed, so a hash
+      // lookup still reaches the intent that authorised the payment.
+      const marker = await store.get(`tx:${tx}`);
+      if (marker?.intentKey) {
+        entry = await store.get(marker.intentKey);
+        key = entry ? marker.intentKey : null;
+      }
+    }
   }
-  if (!entry) return json(404, { error: "no intent recorded for that transaction" });
 
-  if (entry.state === "rejected" || entry.state === "finalized-reject") {
-    return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx });
-  }
-  if (entry.state === "sent" || entry.state === "pending" || entry.state === "signed" || entry.state === "finalized-unlinked") {
-    const result = await deps.finalizeIntent({ store, key, offerId: entry.offerId });
-    if (result.state === "finalized") {
-      await commit(store, {
-        sessionId: entry.sessionId ?? sessionId,
-        intentKey: key,
-        price: Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd),
-        offerId: entry.offerId,
-        transaction: result.transaction,
-      });
-      return json(200, { transaction: tx, finality: "finalized", grant: result.grant });
+  // An accepted submission whose hash never reached the store is still findable
+  // through the server-issued session and offer that authorised it. This is the
+  // route the page polls, so a lost record is recoverable without re-signing.
+  if (!entry && offerId !== undefined && offerId !== null) {
+    if (sessionId) {
+      const marker = await store.get(intentAddress({ sessionId, offerId }));
+      if (marker?.key) {
+        entry = await store.get(marker.key);
+        key = entry ? marker.key : null;
+      }
+      if (!entry && brief) {
+        const candidate = intentKey({ sessionId, offerId, brief });
+        const stored = await store.get(candidate);
+        if (stored) {
+          entry = stored;
+          key = candidate;
+        }
+      }
     }
-    if (result.state === "rejected") {
-      // Polling can be the first place rejection is learned; the reservation is
-      // still owed back, and the intent's own session is the one to credit.
-      await release(store, {
-        sessionId: entry.sessionId ?? null, intentKey: key,
-        price: Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd),
-      });
-      return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx, reject: result.reject });
-    }
-    return json(202, { pending: true, transaction: tx });
   }
-  if (entry.state !== "finalized" || !deps.grantIsOurs(entry.grant, { offerId: entry.offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
-    return json(409, { error: "that transaction is not a finalized purchase of this offer by this buyer", state: entry.state });
-  }
+
+  if (!entry) return json(404, { error: "no intent recorded for that transaction, or for this session and offer" });
   if (offerId !== undefined && offerId !== null && Number(offerId) !== Number(entry.offerId)) {
     return json(409, { error: "that transaction bought a different offer" });
   }
-  return json(200, { transaction: tx, finality: "finalized", grant: entry.grant, recovered: true });
+
+  if (entry.state === "rejected" || entry.state === "finalized-reject") {
+    return json(409, { error: "that transaction was rejected; nothing was bought", transaction: entry.transaction ?? tx ?? null });
+  }
+  if (entry.state === "rejected-request") {
+    return json(409, { error: "no purchase was authorised for this intent", reason: entry.reason ?? null });
+  }
+  if (entry.state === "expired-attempt") {
+    // Its signed transaction can no longer land, so nothing is owed and nothing
+    // was bought: the budget went back and a fresh purchase is allowed.
+    return json(409, { error: "the previous attempt expired without landing; nothing was bought", state: entry.state });
+  }
+  if (entry.state === "finalized") {
+    if (!deps.grantIsOurs(entry.grant, { offerId: entry.offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
+      return json(409, { error: "that transaction is not a finalized purchase of this offer by this buyer", state: entry.state });
+    }
+    return json(200, { transaction: entry.transaction ?? tx ?? null, finality: "finalized", grant: entry.grant, recovered: true });
+  }
+
+  return settleGrant(store, deps, { entry, key, sessionId, tx });
 }
 
 export async function handleHealth() {
