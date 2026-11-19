@@ -1,0 +1,35 @@
+name: Request Codex review
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, ready_for_review, synchronize]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  request:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    concurrency:
+      group: codex-request-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # Uses the trusted base workflow. Never check out or execute PR code here.
+      - name: Request review for the current commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          pr_api="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          comments_api="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          current=$(gh api "$pr_api")
+          jq -e --arg sha "$EVENT_HEAD" '.state == "open" and .draft == false and .head.sha == $sha' <<< "$current" >/dev/null || exit 0
+          marker="<!-- cleared-codex-review:$EVENT_HEAD -->"
+          requested=$(gh api --paginate "$comments_api?per_page=100" |
+            jq -s --arg marker "$marker" 'any(.[][]; .user.login == "github-actions[bot]" and (.body | contains($marker)))')
+          if [[ "$requested" == "false" ]]; then
+            gh api "$comments_api" -f body="@codex review Please review commit $EVENT_HEAD and report any actionable findings for that commit. $marker" --silent
+          fi
