@@ -74,7 +74,9 @@ function manifest() {
     campaign: "Everyday Weather",
     creator: "R. Adeyemi (test agent)",
     assets,
-    grants,
+    grants: sessionGrant() ? { clip: clipGrant } : {},
+    plan: currentPlan(),
+    deployment: { network: config.network, contract: config.contract, registry: config.registry },
   });
 }
 
