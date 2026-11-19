@@ -69,5 +69,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Manifest tests
-        run: node --test demo/test/manifest.test.mjs
+      - name: Manifest and page-startup tests
+        run: node --test demo/test/manifest.test.mjs demo/test/startup.test.mjs
