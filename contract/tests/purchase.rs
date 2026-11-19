@@ -460,3 +460,33 @@ fn revoked_agent_blocks_new_offers_but_not_existing_grants() {
     let bytes: [u8; 8] = slice[0..8].try_into().unwrap();
     assert_eq!(u64::from_le_bytes(bytes), 0);
 }
+
+/// Offer ids arrive as u64 and index a vector. An id that does not fit must be
+/// refused, not truncated onto an existing offer.
+#[test]
+fn an_offer_id_too_large_to_index_is_refused() {
+    let mut f = setup();
+    set_agent(&mut f, 1, CREATOR, 0, 0);
+    create_offer(&mut f, 1, 0, PRICE);
+    purchase(&mut f, 0, PRICE).expect("offer 0 is bought normally");
+
+    let too_big = u64::from(u32::MAX) + 1; // 4_294_967_296
+    let err = purchase(&mut f, too_big, PRICE).expect_err("must not truncate to index 0");
+    assert_eq!(reject_code(&err), 0, "UnknownOffer");
+
+    let res = f
+        .chain
+        .contract_invoke(
+            BUYER,
+            Address::Account(BUYER),
+            Energy::from(50_000),
+            UpdateContractPayload {
+                address: f.cleared,
+                receive_name: OwnedReceiveName::new_unchecked("cleared.getOffer".into()),
+                message: OwnedParameter::from_serial(&too_big).unwrap(),
+                amount: Amount::zero(),
+            },
+        );
+    let err = res.expect_err("getOffer must refuse the same id");
+    assert_eq!(reject_code(&err), 0, "UnknownOffer");
+}

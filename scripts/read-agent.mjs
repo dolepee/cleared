@@ -3,8 +3,10 @@ import { credentials } from '@grpc/grpc-js';
 const c = createConcordiumClient('grpc.testnet.concordium.com', 20000, credentials.createSsl());
 const cs = await c.getConsensusStatus();
 const contract = { index: 12802n, subindex: 0n };
-for (const id of [0n, 1n]) {
-  const p = Buffer.alloc(8); p.writeBigUInt64LE(id);
+const ids = process.argv.slice(2).map((v) => BigInt(v));
+for (const id of (ids.length ? ids : [0n])) {
+  // AgentTokenId: one tag byte 0x08, then the u64.
+  const p = Buffer.alloc(9); p[0] = 8; p.writeBigUInt64LE(id, 1);
   for (const method of ['CIS-8004.agentOf', 'CIS-8004.getAgentWalletNonce']) {
     try {
       const r = await c.invokeContract({ contract, method, parameter: p }, cs.bestBlock);

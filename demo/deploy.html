@@ -161,7 +161,10 @@ $("init").addEventListener("click", async () => {
     const moduleRef = $("modref").value.trim();
     if (!/^[0-9a-fA-F]{64}$/.test(moduleRef)) throw new Error("Module reference must be 64 hex characters.");
     const index = BigInt($("registry").value.trim());
-    const param = concat(u64(index), u64(0n));
+    const name = new TextEncoder().encode("CIS-8004");
+    const nameLen = new Uint8Array(4);
+    new DataView(nameLen.buffer).setUint32(0, name.length, true);
+    const param = concat(u64(index), u64(0n), nameLen, name);
     show("init-out", "Signing init…");
     const tx = await provider.sendTransaction(account, "initContract", {
       amount: "0",

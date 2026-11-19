@@ -4,6 +4,9 @@ import { buildManifest, buildAdDocument } from "./manifest.js";
 // that does not exist. Empty contract = purchase disabled, export still honest.
 const config = window.CLEARED_CONFIG ?? { contract: "", network: "testnet" };
 
+// Filled once the served clip has been verified against the on-chain grant.
+let clipMedia = null;
+
 const assets = [
   {
     id: "photo",
@@ -72,7 +75,7 @@ function manifest() {
 }
 
 $("export-ad").addEventListener("click", () => {
-  download("everyday-weather-ad.html", buildAdDocument(manifest()), "text/html");
+  download("everyday-weather-ad.html", buildAdDocument(manifest(), clipMedia), "text/html");
   $("export-fine").textContent = "Ad exported. It plays on its own and carries its credits.";
 });
 
@@ -83,7 +86,7 @@ $("export-manifest").addEventListener("click", () => {
 
 const clipGrant = grants.clip;
 
-// Verify the served clip really is the file the grant names.
+// Verify the served clip really is the file the grant names, and keep it for the export.
 if (clipGrant?.assetHash && window.crypto?.subtle) {
   fetch("assets/clip.mp4")
     .then((r) => r.arrayBuffer())
@@ -98,6 +101,12 @@ if (clipGrant?.assetHash && window.crypto?.subtle) {
         hex === clipGrant.assetHash
           ? "Clip hash verified against the on-chain grant."
           : "Clip hash does NOT match the grant.";
+      if (hex === clipGrant.assetHash) {
+        const bytes = new Uint8Array(buf);
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+        clipMedia = { dataUri: `data:video/mp4;base64,${btoa(binary)}`, sha256: hex };
+      }
     })
     .catch(() => {});
 }

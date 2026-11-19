@@ -179,10 +179,11 @@ fn purchase(ctx: &ReceiveContext, host: &mut Host<State>, amount: Amount) -> Res
     let now = ctx.metadata().slot_time();
 
     let (creator, token_id, expected_nonce, price, scope, asset_hash) = {
+        let index = offer_index(offer_id)?;
         let offer = host
             .state()
             .offers
-            .get(offer_id as usize)
+            .get(index)
             .ok_or(PurchaseError::UnknownOffer)?;
         if offer.purchased_by.is_some() {
             return Err(PurchaseError::AlreadyPurchased);
@@ -235,9 +236,11 @@ fn purchase(ctx: &ReceiveContext, host: &mut Host<State>, amount: Amount) -> Res
         paid: price,
         granted_at: now,
     });
-    if let Some(offer) = host.state_mut().offers.get_mut(offer_id as usize) {
-        offer.purchased_by = Some(buyer);
-        offer.active = false;
+    if let Ok(index) = offer_index(offer_id) {
+        if let Some(offer) = host.state_mut().offers.get_mut(index) {
+            offer.purchased_by = Some(buyer);
+            offer.active = false;
+        }
     }
     host.invoke_transfer(&creator, price)
         .map_err(|_| PurchaseError::TransferFailed)?;
@@ -254,10 +257,11 @@ fn revoke_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Purc
         Address::Account(a) => a,
         Address::Contract(_) => return Err(PurchaseError::ContractSender),
     };
+    let index = offer_index(offer_id)?;
     let offer = host
         .state_mut()
         .offers
-        .get_mut(offer_id as usize)
+        .get_mut(index)
         .ok_or(PurchaseError::UnknownOffer)?;
     if offer.creator != sender {
         return Err(PurchaseError::OwnerMismatch);
@@ -291,9 +295,10 @@ fn get_offer(ctx: &ReceiveContext, host: &Host<State>) -> Result<Offer, Purchase
         .parameter_cursor()
         .get()
         .map_err(|_| PurchaseError::UnknownOffer)?;
+    let index = offer_index(offer_id)?;
     host.state()
         .offers
-        .get(offer_id as usize)
+        .get(index)
         .cloned()
         .ok_or(PurchaseError::UnknownOffer)
 }
@@ -335,6 +340,12 @@ fn probe(ctx: &ReceiveContext, host: &Host<State>) -> ReceiveResult<u8> {
 }
 
 // --- registry reads -------------------------------------------------------
+
+/// Offer ids are u64 on the wire but index a vector, so reject anything that
+/// does not fit rather than truncating and addressing a different offer.
+fn offer_index(offer_id: u64) -> Result<usize, PurchaseError> {
+    usize::try_from(offer_id).map_err(|_| PurchaseError::UnknownOffer)
+}
 
 /// AgentTokenId wire form: 1 byte with value 8, then the id as a u64.
 fn token_param(token_id: u64) -> Vec<u8> {
