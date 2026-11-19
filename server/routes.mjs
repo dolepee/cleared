@@ -481,6 +481,19 @@ async function reclaimSlot(store, offerId) {
   });
 }
 
+/**
+ * The slot counter is the pool's real bound, so it must exist before anyone reads
+ * it: a store that already holds offers from an earlier version has no counter,
+ * and reading that absence as zero would refuse the very refill that would fix
+ * it. Bootstrap from the registered pool, counting every registered id as
+ * occupying a slot; the status scan then returns the slots of dead ones.
+ */
+async function ensureSlots(store, target) {
+  const registered = ((await store.get("pool:offers"))?.offers ?? []).length;
+  await store.update("pool:slots", (doc) => (doc ? undefined : { available: Math.max(0, Math.min(target, target - registered)) }));
+  return Number((await store.get("pool:slots"))?.available ?? 0);
+}
+
 export async function handleOffer(store, { sessionId }, deps = DEPS) {
   const session = sessionId ? await store.getSession(sessionId) : null;
   if (!session || !sessionIsUsable(session)) {
@@ -594,20 +607,25 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
   if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
   if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
 
+  const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
+  await ensureSlots(store, target);
   const pool = (await store.get("pool:offers"))?.offers ?? [];
   const unsold = [];
   for (const id of pool) {
     const offer = await deps.readOffer(id);
-    if (!offer) continue;
+    // A registered offer that is gone from the chain, sold or invalid no longer
+    // occupies a slot. Return it here, during the authoritative scan the operator
+    // already runs, instead of waiting for a browser to touch it.
+    if (!offer) { await reclaimSlot(store, id); continue; }
     // Count only what handleOffer would actually hand out: a revoked or
     // otherwise invalid offer must not make the refiller think the pool is full.
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: id, offer, clipHash: deps.clipHash });
-    if (!verdict.ok) continue;
+    if (!verdict.ok) { await reclaimSlot(store, id); continue; }
     const claim = await store.get(`offer-claim:${id}`);
     unsold.push({ id: Number(id), expiry: new Date(Number(offer.expiryMs)).toISOString(), claimedBy: claim?.sessionId ?? null });
   }
   const slots = (await store.get("pool:slots"))?.available ?? null;
-  return json(200, { pool, unsold, target: Number(process.env.CLEARED_POOL_TARGET ?? 3), slots });
+  return json(200, { pool, unsold, target, slots });
 }
 
 /** Register freshly created offers. Operator-only, bounded by the refill script. */
@@ -623,11 +641,17 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
   if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
 
   const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
-  await store.update("pool:slots", (doc) => (doc ? undefined : { available: target }));
+  await ensureSlots(store, target);
+
+  // A retried or duplicated registration must not spend a second slot: the offer
+  // is already in the pool, so the request adds nothing and costs nothing.
+  const registered = new Set(((await store.get("pool:offers"))?.offers ?? []).map(Number));
+  const wanted = [...new Set(offers.map(Number))];
 
   const accepted = [];
   const rejected = [];
-  for (const id of offers) {
+  for (const id of wanted) {
+    if (registered.has(Number(id))) { rejected.push({ id, reason: "already registered" }); continue; }
     const offer = await deps.readOffer(id);
     if (!offer) { rejected.push({ id, reason: "not found on chain" }); continue; }
     if (offer.purchasedBy) { rejected.push({ id, reason: "already sold" }); continue; }
