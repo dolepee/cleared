@@ -470,6 +470,17 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
  * store `create`, so two sessions cannot be handed the same offer, and the same
  * session keeps its offer across retries and reloads.
  */
+/** A registered offer stops occupying a slot once it is sold, dead or expired. */
+async function reclaimSlot(store, offerId) {
+  const first = await store.create(`pool:slot-returned:${offerId}`, { at: new Date().toISOString() });
+  if (!first) return;
+  const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
+  await store.update("pool:slots", (doc) => {
+    const available = Number(doc?.available ?? 0);
+    return { available: Math.min(target, available + 1) };
+  });
+}
+
 export async function handleOffer(store, { sessionId }, deps = DEPS) {
   const session = sessionId ? await store.getSession(sessionId) : null;
   if (!session || !sessionIsUsable(session)) {
@@ -502,7 +513,11 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
     const offer = await deps.readOffer(offerId);
     if (!offer) { tried.push({ id: Number(offerId), why: "not on chain" }); return null; }
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
-    if (!verdict.ok) tried.push({ id: Number(offerId), why: verdict.reason });
+    if (!verdict.ok) {
+      tried.push({ id: Number(offerId), why: verdict.reason });
+      // Sold, expired or revoked: it no longer occupies a pool slot.
+      await reclaimSlot(store, offerId);
+    }
     return verdict.ok ? { offer, verdict } : null;
   };
 
@@ -591,7 +606,8 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
     const claim = await store.get(`offer-claim:${id}`);
     unsold.push({ id: Number(id), expiry: new Date(Number(offer.expiryMs)).toISOString(), claimedBy: claim?.sessionId ?? null });
   }
-  return json(200, { pool, unsold, target: Number(process.env.CLEARED_POOL_TARGET ?? 3) });
+  const slots = (await store.get("pool:slots"))?.available ?? null;
+  return json(200, { pool, unsold, target: Number(process.env.CLEARED_POOL_TARGET ?? 3), slots });
 }
 
 /** Register freshly created offers. Operator-only, bounded by the refill script. */
@@ -606,6 +622,9 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
   // exact claim it judged stale.
   if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
 
+  const target = Number(process.env.CLEARED_POOL_TARGET ?? 3);
+  await store.update("pool:slots", (doc) => (doc ? undefined : { available: target }));
+
   const accepted = [];
   const rejected = [];
   for (const id of offers) {
@@ -619,14 +638,28 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
     accepted.push(Number(id));
   }
 
-  if (accepted.length) {
+  // Consume a slot per admitted offer, atomically, so overlapping refill runs
+  // cannot push the live pool past its target.
+  const admitted = [];
+  for (const id of accepted) {
+    const taken = await store.update("pool:slots", (doc) => {
+      const available = Number(doc?.available ?? 0);
+      if (available <= 0) return undefined;
+      return { available: available - 1 };
+    });
+    if (taken?.ok) admitted.push(id);
+    else rejected.push({ id: Number(id), reason: "pool is at its target size" });
+  }
+
+  if (admitted.length) {
     await store.update("pool:offers", (doc) => {
       const existing = doc?.offers ?? [];
-      return { offers: [...new Set([...existing, ...accepted])] };
+      return { offers: [...new Set([...existing, ...admitted])] };
     });
   }
   const pool = (await store.get("pool:offers"))?.offers ?? [];
-  return json(200, { accepted, rejected, pool });
+  const slots = (await store.get("pool:slots"))?.available ?? null;
+  return json(200, { accepted: admitted, rejected, pool, slots });
 }
 
 export async function handleHealth() {

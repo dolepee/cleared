@@ -27,7 +27,12 @@ const SERVICE = process.env.CLEARED_SERVICE_URL ?? "http://localhost:8787";
 const TOKEN = process.env.CLEARED_ADMIN_TOKEN;
 const CONTRACT = BigInt(process.env.CLEARED_CONTRACT ?? "13087");
 const AGENT_TOKEN = Number(process.env.CLEARED_TOKEN_ID ?? "1294");
-const CREATOR = process.env.CLEARED_BUYER ?? "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy";
+// The account that publishes offers is not necessarily the account that buys
+// them: in the two-account deployment they differ, and signing with the wrong
+// credential would publish nothing or publish as the wrong creator.
+const CREATOR = process.env.CLEARED_CREATOR_ADDRESS ?? process.env.CLEARED_BUYER ?? "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy";
+const CREATOR_CRED = Number(process.env.CLEARED_CREATOR_CRED ?? "1");
+const REGISTRY = BigInt(process.env.CLEARED_REGISTRY ?? "12802");
 const SEED_FILE = process.env.CLEARED_SEED_FILE;
 const PRICE = BigInt(process.env.CLEARED_OFFER_PRICE ?? "1000000");
 const TERM_DAYS = Number(process.env.CLEARED_TERM_DAYS ?? "30");
@@ -95,7 +100,7 @@ async function walletNonce() {
   tokenArg.writeBigUInt64LE(BigInt(AGENT_TOKEN), 1);
   const param = tokenArg;
   const res = await client.invokeContract(
-    { contract: { index: 12802n, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
+    { contract: { index: REGISTRY, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
     bestBlock,
   );
   if (res.tag !== "success") fail("could not read the agent wallet nonce");
@@ -114,7 +119,7 @@ async function createOffer(walletPin) {
   const seed = readFileSync(SEED_FILE, "utf8").trim();
   const wallet = ConcordiumHdWallet.fromHex(seed, "Testnet");
   const creator = AccountAddress.fromBase58(CREATOR);
-  const signingKey = wallet.getAccountSigningKey(0, 0, 1).toString("hex");
+  const signingKey = wallet.getAccountSigningKey(0, 0, CREATOR_CRED).toString("hex");
 
   const parts = [];
   const tid = Buffer.alloc(8); tid.writeBigUInt64LE(BigInt(AGENT_TOKEN)); parts.push(tid);
@@ -173,15 +178,20 @@ async function main() {
   if (poolRes.status === 403) fail("admin token refused");
   const pool = await poolRes.json();
   const unsold = pool.unsold ?? [];
-  if (unsold.length >= POOL_TARGET) {
+  const slots = Number(pool.slots ?? 0);
+  if (unsold.length >= POOL_TARGET || slots <= 0) {
     console.log(`refill: pool already holds ${unsold.length} unsold offers (target ${POOL_TARGET}); nothing to do`);
     return;
   }
 
-  const remaining = Math.min(wanted, POOL_TARGET - unsold.length);
+  const remaining = Math.max(0, Math.min(wanted, POOL_TARGET - unsold.length, slots));
   const pin = await walletNonce();
   const first = await nextOfferId();
-  console.log(`refill: ${unsold.length}/${POOL_TARGET} unsold; creating ${remaining} from offer ${first}`);
+  if (remaining === 0) {
+    console.log(`refill: no free pool slots (${unsold.length}/${POOL_TARGET} unsold, ${slots} slots); nothing to do`);
+    return;
+  }
+  console.log(`refill: ${unsold.length}/${POOL_TARGET} unsold, ${slots} slots; creating ${remaining} from offer ${first}`);
 
   if (dryRun) {
     console.log(`refill: would create offers ${first}..${first + remaining - 1}, wallet nonce ${pin}, ${PRICE} microCCD, paid-social:EU:${TERM_DAYS}d`);
