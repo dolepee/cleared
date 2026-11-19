@@ -173,39 +173,56 @@ export function offerIsMissing(res) {
 }
 
 /**
- * Reads one offer. Returns null only when the contract itself says the offer does
- * not exist, and throws when the answer is ambiguous, so a caller can never turn
- * a node hiccup into a dead offer.
- */
-/**
  * The registry's nonce response, decoded strictly. The deployed registry answers
- * `01` followed by a little-endian u64; `00` and anything else is not a nonce we
- * are willing to use, because guessing here spends a licence on a stale pin.
+ * `01` followed by a little-endian u64; `00` (no wallet) and any other tag is not
+ * a nonce we are willing to use, because guessing here spends a licence on a
+ * stale pin.
  */
 export function decodeWalletNonce(hex) {
-  const bytes = Buffer.from(String(hex ?? ""), "hex");
-  if (bytes.length !== 9) return { ok: false, reason: `nonce response is ${bytes.length} bytes, expected 9` };
+  const text = String(hex ?? "");
+  // Buffer.from stops at the first bad digit: "010200000000000000zz" would read
+  // as a valid nine bytes. Demand exactly nine bytes of hex before decoding.
+  if (!/^[0-9a-fA-F]{18}$/.test(text)) {
+    return { ok: false, reason: `nonce response is not 9 bytes of hex: ${JSON.stringify(text)}` };
+  }
+  const bytes = Buffer.from(text, "hex");
   if (bytes[0] === 0x00) return { ok: false, reason: "nonce response is tagged 00 (no wallet)" };
   if (bytes[0] !== 0x01) return { ok: false, reason: `nonce response has unknown tag ${bytes[0]}` };
   return { ok: true, nonce: bytes.readBigUInt64LE(1) };
 }
 
-/** Live agent wallet nonce for a token, or a refusal. */
+/**
+ * Live agent wallet nonce for a token, or a refusal.
+ *
+ * Never throws: a node or transport failure during the query is a reason we
+ * cannot confirm the nonce, not an exception. Callers would otherwise turn one
+ * unreachable registry into a 500 on allocation or an aborted registration.
+ */
 export async function readWalletNonce(tokenId) {
-  const c = client();
-  const { bestBlock } = await c.getConsensusStatus();
-  const param = Buffer.alloc(9);
-  param[0] = 0x08;
-  param.writeBigUInt64LE(BigInt(tokenId), 1);
-  const res = await c.invokeContract(
-    { contract: { index: CONFIG.registry, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
-    bestBlock,
-  );
-  if (res.tag !== "success") return { ok: false, reason: "registry refused the nonce query" };
-  const hex = typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue).toString("hex");
+  let res;
+  try {
+    const c = client();
+    const { bestBlock } = await c.getConsensusStatus();
+    const param = Buffer.alloc(9);
+    param[0] = 0x08;
+    param.writeBigUInt64LE(BigInt(tokenId), 1);
+    res = await c.invokeContract(
+      { contract: { index: CONFIG.registry, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
+      bestBlock,
+    );
+  } catch (e) {
+    return { ok: false, reason: `nonce query failed: ${e?.message ?? e}` };
+  }
+  if (res?.tag !== "success") return { ok: false, reason: "registry refused the nonce query" };
+  const hex = typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue ?? "").toString("hex");
   return decodeWalletNonce(hex);
 }
 
+/**
+ * Reads one offer. Returns null only when the contract itself says the offer does
+ * not exist, and throws when the answer is ambiguous, so a caller can never turn
+ * a node hiccup into a dead offer.
+ */
 export async function readOffer(offerId) {
   const c = client();
   const { bestBlock } = await c.getConsensusStatus();
