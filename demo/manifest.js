@@ -2,6 +2,29 @@
 
 export const AD_TITLE = "Everyday Weather — 30s paid social";
 
+export const BRIEF = {
+  previous: { markets: "EU", termDays: 30 },
+  current: { markets: "EU + DE", termDays: 60 },
+};
+
+/**
+ * What the licence we hold means for the brief in front of us. Expiry is part of
+ * the answer: a grant that has run out authorises nothing, whatever its scope says.
+ */
+export function briefDecision(grant, now = Date.now()) {
+  if (!grant) return "No grant on record. The agent would request an offer before any paid use.";
+  if (grant.expiry && Date.parse(grant.expiry) <= now) {
+    return `The grant expired on ${grant.expiry}. It no longer authorises this use, so a new purchase is required before any paid use.`;
+  }
+  const covered = grant.scope === "paid-social:EU:30d";
+  const changed =
+    BRIEF.current.markets !== BRIEF.previous.markets ||
+    BRIEF.current.termDays !== BRIEF.previous.termDays;
+  if (!changed) return `Brief unchanged. Grant ${grant.scope} covers this use until ${grant.expiry}.`;
+  if (!covered) return "Grant does not cover the changed brief. The agent would ask for a new offer.";
+  return `Brief changed to ${BRIEF.current.markets}, ${BRIEF.current.termDays} days. The grant covers ${grant.scope} only, so a second, separate purchase is needed for DE and for days 31-60 — it does not silently extend.`;
+}
+
 export function assetStatusLabel(asset, now) {
   switch (asset.state) {
     case "covered":
