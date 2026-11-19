@@ -1320,3 +1320,36 @@ test("a definitively absent offer frees its capacity; an ambiguous read does not
     delete process.env.CLEARED_POOL_TARGET;
   }
 });
+
+test("registration uses the same eligibility gate as allocation", async () => {
+  // A revoked offer, or one from another creator, must never be registered: it
+  // would spend live capacity on something no judge can be handed, and the pool
+  // would read as full while the page said depleted.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  const { CONFIG } = await import("../../server/core.mjs");
+  const savedCreator = CONFIG.creator;
+  try {
+    CONFIG.creator = "cd".repeat(32);
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 40) return { ...liveOffer, offerId: 40, active: false, creator: "cd".repeat(32), tokenId: 1294 };
+        if (n === 41) return { ...liveOffer, offerId: 41, creator: "ee".repeat(32), tokenId: 1294 };
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const out = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [40, 41, 42] }, d)).body);
+    assert.deepEqual(out.accepted, [42], "only the eligible offer is admitted");
+    assert.deepEqual(out.rejected.map((r) => r.id).sort((a, b) => a - b), [40, 41]);
+    assert.match(out.rejected.find((r) => r.id === 40).reason, /not active/);
+    assert.match(out.rejected.find((r) => r.id === 41).reason, /creator/);
+    assert.equal(out.live, 1, "a refused offer never holds capacity");
+    assert.equal(out.slots, 2);
+  } finally {
+    CONFIG.creator = savedCreator;
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
