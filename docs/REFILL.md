@@ -35,6 +35,20 @@ node scripts/refill-offer.mjs --count 2
 anything. The script refuses when the pool is already at target, when the price
 or clip do not match the service, and when the admin token is refused.
 
+## Releasing an abandoned allocation
+
+If a session claims an offer and is abandoned, hand it back:
+
+```bash
+curl -s -X POST -H "content-type: application/json" \
+  -H "x-cleared-admin: $CLEARED_ADMIN_TOKEN" \
+  -d '{"release":[11,12]}' \
+  https://cleared-preview.vercel.app/api/admin/pool
+```
+
+Released offers return to the pool for the next session. A claim that is not
+released is honoured, which is what stops two sessions sharing one offer.
+
 ## Where the credentials live
 
 - The creator seed stays in a file on the operator's machine
