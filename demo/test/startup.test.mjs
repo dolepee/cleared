@@ -417,3 +417,28 @@ test("an unsupported brief after recovery still cannot buy or play the clip", as
   await dom.el("export-ad").fire("click");
   assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
 });
+
+test("a grant for one scope never enables export for a different brief", async () => {
+  const { dom } = await start({ clipBytes, config });
+  await new Promise((r) => setTimeout(r, 30));
+  // Default config grant is paid-social:EU:30d; the brief is organic, then GB.
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-market").fire("change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dom.el("export-ad").disabled, true, "EU/30d grant cannot authorise a GB brief");
+  assert.match(dom.el("export-fine").textContent, /does not authorise this brief|no purchased clip|expired/i);
+});
+
+test("export follows the brief: EU/30d opens it, switching to 60 days closes it", async () => {
+  const { dom } = await start({ clipBytes, config });
+  await new Promise((r) => setTimeout(r, 30));
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-term").fire("change");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(dom.el("export-ad").disabled, false, "the held EU/30d grant authorises this brief");
+
+  setBrief(dom, { use: "paid", market: "EU", term: 60 });
+  await dom.el("brief-term").fire("change");
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(dom.el("export-ad").disabled, true, "60 days is outside the held grant");
+});
