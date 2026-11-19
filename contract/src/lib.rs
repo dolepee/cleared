@@ -405,11 +405,23 @@ fn read_wallet_nonce(
     // because that would silently drop the last byte.
     let framed: Result<[u8; 9], _> = response.get();
     if let Ok(bytes) = framed {
+        // The frame must be the whole answer. A fixed-size read would happily
+        // take the first nine bytes of a longer response and drop the rest, so
+        // ask for one more byte: any byte at all means the shape is not ours.
+        let trailing: Result<u8, _> = response.get();
+        if trailing.is_ok() {
+            return Err(PurchaseError::AgentDecodeFailed);
+        }
         return decode_wallet_nonce_response(&bytes);
     }
-    // Older registry builds answered with a bare u64 and are still understood.
+    // Older registry builds answered with a bare u64 and are still understood,
+    // but only when the answer is exactly that long.
     let mut again = invoke_call(host, registry, "getAgentWalletNonce", token_param(token_id))?;
     let bytes: [u8; 8] = again.get().map_err(|_| PurchaseError::AgentDecodeFailed)?;
+    let trailing: Result<u8, _> = again.get();
+    if trailing.is_ok() {
+        return Err(PurchaseError::AgentDecodeFailed);
+    }
     decode_wallet_nonce_response(&bytes)
 }
 
