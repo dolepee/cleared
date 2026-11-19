@@ -6,7 +6,7 @@ import {
   checkPurchase, grantIsOurs, requiredScope, intentKey, sessionAllows, sessionIsUsable, buyerHex, CONFIG,
   claimNonce, returnNonce,
 } from "../../server/core.mjs";
-import { handlePurchase, handleGrant, DEPS } from "../../server/routes.mjs";
+import { handlePurchase, handleGrant, handleOffer, handlePoolAdmin, handlePoolStatus, DEPS } from "../../server/routes.mjs";
 
 const clipHash = createHash("sha256").update("clip").digest("hex");
 const config = { priceMicroCcd: 1_000_000n, maxSpendPerSession: 1_000_000n, clipHash, contract: 13087n };
@@ -45,6 +45,12 @@ function memStore(seed = {}) {
       map.set(key, v);
       return true;
     },
+    async del(k) {
+      const map = k.startsWith("session:") ? sessions : intents;
+      const key = k.startsWith("session:") ? k.slice(8) : k;
+      map.delete(key);
+      return true;
+    },
     async getSession(id) { return sessions.get(id) ?? null; },
     async setSession(id, v) { sessions.set(id, v); },
     async findByTransaction(tx) {
@@ -52,6 +58,20 @@ function memStore(seed = {}) {
       return null;
     },
   };
+}
+
+
+/**
+ * Purchase as a session that was actually allocated the offer: the claim is the
+ * authority, so the test seeds it the way /api/offer would.
+ */
+async function purchase(store, args, d) {
+  const key = `offer-claim:${args.offerId}`;
+  const existing = await store.get(key);
+  if (!existing || existing.sessionId !== args.sessionId) {
+    if (!existing) await store.create(key, { sessionId: args.sessionId, at: new Date().toISOString() });
+  }
+  return handlePurchase(store, args, d);
 }
 
 const grant = (over = {}) => ({
@@ -123,8 +143,8 @@ test("duplicate requests recover the same finalized transaction without signing 
     finalizeIntent: async () => ({ state: "finalized", transaction: "tx-1", grant: grant() }),
   });
 
-  const first = await handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
-  const second = await handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
+  const first = await purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
+  const second = await purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
 
   assert.equal(first.status ?? 200, 200);
   assert.equal(JSON.parse(second.body).recovered, true);
@@ -149,8 +169,8 @@ test("two concurrent requests share one intent and one signing", async () => {
   });
 
   const [a, b] = await Promise.all([
-    handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
-    handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
   ]);
   assert.equal(signs, 1, "one signature for two racing requests");
   assert.ok([a.body, b.body].every((x) => JSON.parse(x).transaction === "tx-2" || JSON.parse(x).pending === true));
@@ -172,7 +192,7 @@ test("after a restart, a sent intent is finalized and recovered, not re-signed",
       return { state: "finalized", transaction: "tx-3", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const body = JSON.parse(out.body);
   assert.equal(signs, 0, "no second signature after restart");
   assert.equal(out.status ?? 200, 200);
@@ -187,7 +207,7 @@ test("a rejected attempt is never presented as a recovered purchase", async () =
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-4" } },
   });
   const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-4", reject: "Failed" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 409);
   assert.match(JSON.parse(out.body).error, /rejected/);
   assert.equal(JSON.parse(out.body).grant, undefined);
@@ -201,7 +221,7 @@ test("a pending attempt is reported as pending, with no grant", async () => {
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-5" } },
   });
   const d = deps({ finalizeIntent: async () => ({ state: "pending", transaction: "tx-5" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 202);
   assert.equal(JSON.parse(out.body).grant, undefined);
 });
@@ -222,7 +242,7 @@ test("a lost broadcast reply is reconciled, not re-sent", async () => {
       return { state: "finalized", transaction: "tx-6", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1);
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -301,8 +321,8 @@ test("a session cannot spend its cap twice across two different offers", async (
   });
 
   const [a, b] = await Promise.all([
-    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
-    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d),
+    purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d),
   ]);
   const outcomes = [a, b].map((r) => r.status);
   assert.equal(signs, 1, "the second purchase must not sign once the cap is spent");
@@ -324,11 +344,11 @@ test("a finalized purchase is charged to its session exactly once", async () => 
     },
   });
 
-  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const afterFirst = await store.getSession(s1.id);
   assert.equal(afterFirst.spent, 1_000_000);
 
-  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const afterSecond = await store.getSession(s1.id);
   assert.equal(afterSecond.spent, 1_000_000, "recovered finality is not charged twice");
   assert.equal(afterSecond.purchases.length, 1);
@@ -350,7 +370,7 @@ test("a signed intent with no recorded hash is reconciled, not left pending for 
       return { state: "finalized", transaction: "tx-rec", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second signature");
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -385,7 +405,7 @@ test("a submitted purchase whose hash was never recorded is recovered through th
     },
   });
 
-  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, purchaseDeps);
+  const first = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, purchaseDeps);
   const submitted = JSON.parse(first.body);
   assert.equal(first.status, 202);
   assert.equal(submitted.transaction, "tx-accepted", "the caller is told the hash that may have been accepted");
@@ -586,7 +606,7 @@ test("a second request cannot sign an intent another instance is already submitt
   });
   let signs = 0;
   const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-dup" }; } });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "only the claim holder may sign");
   assert.equal(out.status, 202);
   assert.equal(JSON.parse(out.body).state, "signing");
@@ -614,7 +634,7 @@ test("a claim left by a process that never signed is taken again and signs once"
     },
     finalizeIntent: async () => ({ state: "finalized", transaction: "tx-taken", grant: grant() }),
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1, "a stale claim that never recorded an identity may be retaken");
   assert.equal(out.status ?? 200, 200);
 });
@@ -641,7 +661,7 @@ test("a stale claim that recorded a signed identity reconciles instead of signin
       return { state: "finalized", transaction: "tx-rec", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "a recorded identity is never re-signed");
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -671,7 +691,7 @@ test("an uncertain broadcast is not resubmitted", async () => {
   });
   let signs = 0;
   const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; } });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second payment while the first may be in flight");
   assert.equal(out.status, 409);
 });
@@ -706,8 +726,8 @@ test("two sessions cannot both take the last of the global budget", async () => 
       },
     });
     const [a, b] = await Promise.all([
-      handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
-      handlePurchase(store, { sessionId: s2.id, brief: paidBrief, offerId: 6 }, d),
+      purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+      purchase(store, { sessionId: s2.id, brief: paidBrief, offerId: 6 }, d),
     ]);
     assert.equal(signs, 1, "only one purchase may be signed from the last of the budget");
     assert.ok([a.status, b.status].includes(429));
@@ -722,7 +742,7 @@ test("a submission that fails before broadcast returns the global reservation", 
   const d = deps({
     submitPurchase: async () => { throw new Error("nonce lookup failed"); },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 502);
   const global = await store.get("global:budget");
   assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "no transaction was sent, so nothing is reserved");
@@ -738,7 +758,7 @@ test("a write failure after broadcast keeps the reservation and never claims not
       throw new UncertainOutcome("the purchase was submitted but its record could not be written: disk", "tx-accepted");
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const body = JSON.parse(out.body);
   assert.equal(out.status, 202, "an accepted submission is not a 502 refusal");
   assert.doesNotMatch(String(body.error ?? ""), /no transaction was sent/);
@@ -761,7 +781,7 @@ test("a rejection discovered on retry releases the held reservation once", async
   });
   await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
   const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-r", reject: "Failed" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 409);
   const global = await store.get("global:budget");
   assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "a rejected purchase must not consume the service budget");
@@ -815,7 +835,7 @@ test("an uncertain attempt becomes retryable once its signed expiry has passed",
       return { state: "finalized", transaction: "tx-fresh", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1, "an expired attempt may be retried");
   assert.equal(out.status ?? 200, 200);
 });
@@ -873,13 +893,463 @@ test("a reservation is held while pending and committed once on finality", async
     },
   });
 
-  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const first = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1);
   const globalWhilePending = await store.get("global:budget");
   assert.equal(globalWhilePending.reservedMicroCcd, 1_000_000, "spend is held while pending, not unbooked");
 
   // A different offer in the same session cannot spend the held money.
-  const second = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  const second = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
   assert.equal(signs, 1, "the held reservation blocks a second signature");
   assert.equal(second.status, 429);
+});
+
+function allocDeps(unsold = [9, 10, 11]) {
+  return deps({
+    readOffer: async (id) => (unsold.includes(Number(id)) ? { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 } : null),
+  });
+}
+
+function withSessions(ids) {
+  const sessions = {};
+  for (const id of ids) sessions[id] = { ...session(1_000_000), id };
+  return memStore({ sessions, intents: { "pool:offers": { offers: [9, 10, 11] } } });
+}
+
+test("two fresh sessions are allocated distinct unsold offers", async () => {
+  const store = withSessions(["a".repeat(32), "b".repeat(32)]);
+  const d = allocDeps();
+  const a = await handleOffer(store, { sessionId: "a".repeat(32) }, d);
+  const b = await handleOffer(store, { sessionId: "b".repeat(32) }, d);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.notEqual(JSON.parse(a.body).offerId, JSON.parse(b.body).offerId);
+});
+
+test("the same session keeps its offer across reloads and retries", async () => {
+  const store = withSessions(["c".repeat(32)]);
+  const d = allocDeps();
+  const first = JSON.parse((await handleOffer(store, { sessionId: "c".repeat(32) }, d)).body);
+  const second = JSON.parse((await handleOffer(store, { sessionId: "c".repeat(32) }, d)).body);
+  assert.equal(first.offerId, second.offerId);
+  assert.equal(second.reused, true);
+});
+
+test("a depleted pool refuses honestly instead of inventing an offer", async () => {
+  const store = withSessions(["d".repeat(32)]);
+  const d = allocDeps([]);
+  const out = await handleOffer(store, { sessionId: "d".repeat(32) }, d);
+  assert.equal(out.status, 409);
+  assert.equal(JSON.parse(out.body).depleted, true);
+});
+
+test("a sold offer is skipped and the next unsold one is allocated", async () => {
+  const store = withSessions(["e".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => {
+      const n = Number(id);
+      if (n === 9) return { ...liveOffer, offerId: 9, creator: "cd".repeat(32), tokenId: 1294, purchasedBy: "ab".repeat(32) };
+      return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+    },
+  });
+  const out = await handleOffer(store, { sessionId: "e".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 10, "the sold offer is not handed out");
+});
+
+test("a purchase for an offer this session was not allocated is refused", async () => {
+  const s1 = { ...session(1_000_000), id: "f".repeat(32), offerId: 9 };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 10 }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /different offer/);
+});
+
+test("a claim whose holder session is gone is released", async () => {
+  const store = withSessions(["g".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "z".repeat(32), at: new Date().toISOString() });
+  const d = allocDeps();
+  const out = await handleOffer(store, { sessionId: "g".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 9, "an orphaned claim does not strand the offer");
+});
+
+test("forced overlap: a session mid-allocation keeps its offer, and nobody else gets it", async () => {
+  const store = withSessions(["a".repeat(32), "b".repeat(32)]);
+  const d = allocDeps();
+
+  // A writes its claim, then stalls before writing its session (this is the race).
+  await store.create("offer-claim:9", { sessionId: "a".repeat(32), at: new Date().toISOString() });
+  const aSession = await store.getSession("a".repeat(32));
+  assert.equal(aSession.offerId, undefined, "the session copy has not been written yet");
+
+  // B arrives inside that window. It must not be handed A's offer.
+  const b = await handleOffer(store, { sessionId: "b".repeat(32) }, d);
+  assert.equal(b.status, 200);
+  assert.notEqual(JSON.parse(b.body).offerId, 9, "B cannot take an offer A already claimed");
+
+  // A comes back: it still gets its own offer, claimed but not yet recorded.
+  const a = await handleOffer(store, { sessionId: "a".repeat(32) }, d);
+  assert.equal(JSON.parse(a.body).offerId, 9, "A keeps the offer it claimed");
+  assert.equal(JSON.parse(a.body).reused, true);
+});
+
+test("a claim held by a session that really holds the offer is respected", async () => {
+  const store = withSessions(["i".repeat(32), "j".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "j".repeat(32), at: new Date().toISOString() });
+  await store.update(`session:${"j".repeat(32)}`, (doc) => (doc ? { ...doc, offerId: 9 } : undefined));
+  const d = allocDeps();
+  const out = await handleOffer(store, { sessionId: "i".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 10, "a genuinely held offer is not stolen");
+});
+
+test("the operator cannot release a live claim", async () => {
+  // There is no release path: deleting a claim and clearing the holder's cache is
+  // two writes with a window between them. An abandoned claim recovers on its own.
+  const store = withSessions(["k".repeat(32), "l".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "k".repeat(32), at: new Date().toISOString() });
+  process.env.CLEARED_ADMIN_TOKEN = "test-token";
+  try {
+    const out = await handlePoolAdmin(store, { token: "test-token", release: [9] });
+    assert.equal(out.status, 400, "a release-only request is not a pool operation");
+    assert.equal((await store.get("offer-claim:9"))?.sessionId, "k".repeat(32), "the claim survives");
+    const other = await handleOffer(store, { sessionId: "l".repeat(32) }, allocDeps());
+    assert.notEqual(JSON.parse(other.body).offerId, 9, "nobody else is handed the held offer");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("registration validates the offer shape before it is admitted", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 40) return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294, scope: "paid-social:GB:30d" };
+        if (n === 41) return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294, price: 5_000_000 };
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const out = await handlePoolAdmin(store, { token: "t", offers: [40, 41, 42] }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.accepted, [42]);
+    assert.equal(body.rejected.length, 2);
+    assert.equal(body.live, 1);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("capacity is derived from the pool row, so overlapping registrations cannot overshoot", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    await Promise.all([
+      handlePoolAdmin(store, { token: "t", offers: [20, 21] }, d),
+      handlePoolAdmin(store, { token: "t", offers: [22, 23] }, d),
+    ]);
+    const row = await store.get("pool:offers");
+    const live = row.offers.filter((o) => o.state === "live");
+    assert.equal(live.length, 2, "the target holds across concurrent registrations");
+    assert.equal((await store.get("pool:slots")), null, "no separate counter exists to drift");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a sold offer is marked dead in the same row and frees capacity", async () => {
+  const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+  const sid = "s".repeat(32);
+  store.sessions.set(sid, { ...session(1_000_000), id: sid });
+  const d = deps({
+    readOffer: async (id) => (Number(id) === 9
+      ? { ...liveOffer, offerId: 9, purchasedBy: "ab".repeat(32) }
+      : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+  });
+  await handleOffer(store, { sessionId: sid }, d);
+  const row = await store.get("pool:offers");
+  assert.equal(row.offers.find((o) => Number(o.id) === 9).state, "dead");
+  assert.equal(row.offers.filter((o) => o.state === "live").length, 1, "one live offer remains");
+});
+
+test("a pool row from before the rewrite still works", async () => {
+  const store = memStore({ intents: { "pool:offers": { offers: [9, 10] } } });
+  const sid = "u".repeat(32);
+  store.sessions.set(sid, { ...session(1_000_000), id: sid });
+  const out = await handleOffer(store, { sessionId: sid }, allocDeps([9, 10]));
+  assert.equal(out.status, 200, "a bare id list is read as live offers");
+});
+
+test("a session that already bought gets no second allocation", async () => {
+  const s1 = { ...session(1_000_000), id: "m".repeat(32), offerId: 9, purchases: [{ offerId: 9, transaction: "tx-bought" }] };
+  const store = memStore({ intents: { "pool:offers": { offers: [10, 11] } }, sessions: { [s1.id]: s1 } });
+  const d = allocDeps([10, 11]);
+  const out = await handleOffer(store, { sessionId: s1.id }, d);
+  assert.equal(out.status, 409);
+  assert.equal(JSON.parse(out.body).alreadyPurchased, true);
+  assert.equal(await store.get("offer-claim:10"), null, "no scarce offer is claimed after a purchase");
+});
+
+test("an expired session cannot claim an offer", async () => {
+  const old = { ...session(1_000_000), id: "n".repeat(32), createdAt: Date.now() - 7 * 60 * 60 * 1000 };
+  const store = memStore({ intents: { "pool:offers": { offers: [9] } }, sessions: { [old.id]: old } });
+  const out = await handleOffer(store, { sessionId: old.id }, allocDeps([9]));
+  assert.equal(out.status, 401);
+  assert.equal(await store.get("offer-claim:9"), null);
+});
+
+test("two instances cannot both take over the same stale claim", async () => {
+  const store = withSessions(["p".repeat(32), "q".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "z".repeat(32), at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString() });
+  const d = allocDeps([9, 10]);
+  const [a, b] = await Promise.all([
+    handleOffer(store, { sessionId: "p".repeat(32) }, d),
+    handleOffer(store, { sessionId: "q".repeat(32) }, d),
+  ]);
+  const ids = [a, b].map((r) => (r.status === 200 ? JSON.parse(r.body).offerId : null));
+  assert.notDeepEqual(ids, [9, 9], "one offer is never handed to both");
+});
+
+test("a cached offer id is not reused once another session holds the claim", async () => {
+  // The session copy is a cache. Only the live claim may hand an offer back.
+  const s = { ...session(1_000_000), id: "u".repeat(32), offerId: 9 };
+  const other = { ...session(1_000_000), id: "v".repeat(32) };
+  const store = memStore({ sessions: { [s.id]: s, [other.id]: other }, intents: { "pool:offers": { offers: [9, 10, 11] } } });
+  await store.create("offer-claim:9", { sessionId: "v".repeat(32), at: new Date().toISOString() });
+  const out = await handleOffer(store, { sessionId: s.id }, allocDeps());
+  assert.equal(out.status, 200);
+  assert.notEqual(JSON.parse(out.body).offerId, 9, "the cached id is not handed back");
+  assert.equal(JSON.parse(out.body).offerId, 10);
+});
+
+test("a stale cached offer id cannot authorise a purchase", async () => {
+  const s1 = { ...session(1_000_000), id: "w".repeat(32), offerId: 9 };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  await store.create("offer-claim:9", { sessionId: "x".repeat(32), at: new Date().toISOString() });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async () => { signs += 1; throw new Error("must not sign"); },
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /different offer/);
+  assert.equal(signs, 0, "an offer somebody else holds is never bought from a cache");
+});
+
+test("a purchase still goes through when the session holds the live claim but lost its cache", async () => {
+  const s1 = { ...session(1_000_000), id: "y".repeat(32) };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  assert.notEqual(out.status, 409, "the claim, not the cache, authorises the purchase");
+});
+
+test("registration is bounded by pool slots across overlapping runs", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    await Promise.all([
+      handlePoolAdmin(store, { token: "t", offers: [20, 21] }, d),
+      handlePoolAdmin(store, { token: "t", offers: [22, 23] }, d),
+    ]);
+    const pool = (await store.get("pool:offers"))?.offers ?? [];
+    assert.equal(pool.length, 2, "the target holds across concurrent registrations");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+
+test("a full pool of sold or expired offers refills from the status scan alone", async () => {
+  // No browser, no judge, no /api/offer: the operator's own scan must return the
+  // capacity of offers that can never be handed out.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const live = (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 });
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 9) return { ...live(9), purchasedBy: "ab".repeat(32) };
+        if (n === 10) return { ...live(10), expiryMs: Date.now() - 1_000 };
+        if (n === 11) return { ...live(11), active: false };
+        return live(n);
+      },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unsold, [], "nothing can be handed out");
+    assert.deepEqual(status.dead, [9, 10, 11]);
+    assert.equal(status.slots, 3, "the scan itself returns the capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["dead", "dead", "dead"]);
+
+    const reg = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [12, 13, 14] }, d)).body);
+    assert.deepEqual(reg.accepted, [12, 13, 14], "a refill fits the capacity the scan reported");
+    assert.equal(reg.slots, 0);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a read that failed is neither dead nor unsold", async () => {
+  // A node hiccup must not free capacity that is really taken, nor offer a
+  // licence nobody can buy.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      // A transport failure throws; a definitive "no such offer" returns null and
+      // is handled as dead elsewhere.
+      readOffer: async (id) => {
+        if (Number(id) === 10) throw new Error("node timeout");
+        return { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unreadable, [10]);
+    assert.deepEqual(status.unsold.map((u) => u.id), [9, 11]);
+    assert.equal((await store.get("pool:offers")).offers.find((o) => Number(o.id) === 10).state, "live", "the row keeps it");
+    assert.equal(status.slots, 0, "its capacity stays taken");
+
+    const again = await handleOffer(store, { sessionId: "missing" }, d);
+    assert.equal(again.status, 401, "and a failed read never reaches an allocation");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a compare-and-set that runs out of retries reports no registration", async () => {
+  // The row was never written, so the answer must not claim it was.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const store = memStore({ intents: {} });
+    const starved = { ...store, update: async (_key, _mutate) => ({ ok: false, value: null }) };
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    const out = JSON.parse((await handlePoolAdmin(starved, { token: "t", offers: [30] }, d)).body);
+    assert.deepEqual(out.accepted, [], "nothing was written, so nothing was admitted");
+    assert.deepEqual(out.pool, []);
+    assert.equal(out.slots, 3);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("a claim held by an expired session is reclaimed", async () => {
+  const expired = { ...session(1_000_000), id: "v".repeat(32), createdAt: Date.now() - 7 * 60 * 60 * 1000 };
+  const store = memStore({ intents: { "pool:offers": { offers: [9] } }, sessions: { [expired.id]: expired } });
+  await store.create("offer-claim:9", { sessionId: expired.id, at: new Date().toISOString() });
+  const fresh = { ...session(1_000_000), id: "w".repeat(32) };
+  await store.setSession(fresh.id, fresh);
+  const out = await handleOffer(store, { sessionId: fresh.id }, allocDeps([9]));
+  assert.equal(out.status, 200, "an expired holder does not keep the offer");
+  assert.equal(JSON.parse(out.body).offerId, 9);
+});
+
+test("a pool entry for an offer that does not exist is marked dead", async () => {
+  const { handlePoolStatus } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 99, state: "live" }] } } });
+    const d = deps({ readOffer: async (id) => (Number(id) === 99 ? null : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    const out = await handlePoolStatus(store, { token: "t" }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.dead, [99]);
+    assert.equal(body.live, 1, "a missing offer stops holding capacity");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("only the contract's own rejection counts as an absent offer", async () => {
+  const { offerIsMissing } = await import("../../server/core.mjs");
+  const receive = (name) => ({ tag: "RejectedReceive", contractAddress: { index: 13087n, subindex: 0n }, receiveName: name, rejectReason: -1 });
+  assert.equal(offerIsMissing({ tag: "success", returnValue: "00", usedEnergy: 1n }), false);
+  assert.equal(offerIsMissing({ tag: "failure", reason: receive("cleared.getOffer") }), true, "UnknownOffer is a definite absence");
+  assert.equal(offerIsMissing({ tag: "failure", reason: receive("cleared.purchase") }), false, "a rejection of another entrypoint says nothing");
+  assert.equal(offerIsMissing({ tag: "failure", reason: { tag: "MissingEntrypoint" } }), false, "wrong contract or old module is ambiguous");
+  assert.equal(offerIsMissing({ tag: "failure", reason: { tag: "OutOfEnergy" } }), false);
+  assert.equal(offerIsMissing({ tag: "failure", reason: null }), false, "an undecodable reject is ambiguous");
+});
+
+test("a definitively absent offer frees its capacity; an ambiguous read does not", async () => {
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 9) return null;               // the contract says it is gone
+        if (n === 10) throw new Error("timeout"); // nobody knows
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.dead, [9]);
+    assert.deepEqual(status.unreadable, [10]);
+    assert.deepEqual(status.unsold.map((u) => u.id), [11]);
+    assert.equal(status.slots, 1, "only the absent offer returns capacity");
+
+    // Allocation follows the same rule: skip the unknown, bury the absent.
+    const sid = "s".repeat(32);
+    store.sessions.set(sid, { ...session(1_000_000), id: sid });
+    const out = await handleOffer(store, { sessionId: sid }, d);
+    assert.equal(JSON.parse(out.body).offerId, 11, "the live offer is still the one handed out");
+    assert.equal((await store.get("pool:offers")).offers.find((o) => Number(o.id) === 10).state, "live", "the ambiguous one survives");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("registration uses the same eligibility gate as allocation", async () => {
+  // A revoked offer, or one from another creator, must never be registered: it
+  // would spend live capacity on something no judge can be handed, and the pool
+  // would read as full while the page said depleted.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  const { CONFIG } = await import("../../server/core.mjs");
+  const savedCreator = CONFIG.creator;
+  try {
+    CONFIG.creator = "cd".repeat(32);
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 40) return { ...liveOffer, offerId: 40, active: false, creator: "cd".repeat(32), tokenId: 1294 };
+        if (n === 41) return { ...liveOffer, offerId: 41, creator: "ee".repeat(32), tokenId: 1294 };
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const out = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [40, 41, 42] }, d)).body);
+    assert.deepEqual(out.accepted, [42], "only the eligible offer is admitted");
+    assert.deepEqual(out.rejected.map((r) => r.id).sort((a, b) => a - b), [40, 41]);
+    assert.match(out.rejected.find((r) => r.id === 40).reason, /not active/);
+    assert.match(out.rejected.find((r) => r.id === 41).reason, /creator/);
+    assert.equal(out.live, 1, "a refused offer never holds capacity");
+    assert.equal(out.slots, 2);
+  } finally {
+    CONFIG.creator = savedCreator;
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
 });

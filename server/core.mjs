@@ -155,6 +155,28 @@ export function decodeOffer(hex) {
   return { creator, tokenId: Number(tokenId), expectedNonce: Number(expectedNonce), assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
 }
 
+/**
+ * Whether an invoke result proves the offer does not exist.
+ *
+ * `cleared.getOffer` has exactly one error variant, `UnknownOffer`: a malformed
+ * parameter, an id that cannot be an index and a missing id all reject with it.
+ * So the contract's own rejection of *this* entrypoint is a definite absence.
+ * Everything else says nothing about the offer: a transport failure throws before
+ * we get here, but a missing entrypoint (the configured contract is not the one
+ * we think), out-of-energy, or an undecodable reject are all ambiguous and must
+ * never be read as "this offer is gone".
+ */
+export function offerIsMissing(res) {
+  if (res?.tag !== "failure") return false;
+  const reason = res.reason;
+  return reason?.tag === "RejectedReceive" && String(reason.receiveName ?? "") === "cleared.getOffer";
+}
+
+/**
+ * Reads one offer. Returns null only when the contract itself says the offer does
+ * not exist, and throws when the answer is ambiguous, so a caller can never turn
+ * a node hiccup into a dead offer.
+ */
 export async function readOffer(offerId) {
   const c = client();
   const { bestBlock } = await c.getConsensusStatus();
@@ -162,8 +184,9 @@ export async function readOffer(offerId) {
     { contract: { index: CONFIG.contract, subindex: 0n }, method: "cleared.getOffer", parameter: u64(offerId) },
     bestBlock,
   );
-  if (res.tag !== "success") return null;
-  return decodeOffer(typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue).toString("hex"));
+  if (res.tag === "success") return decodeOffer(typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue).toString("hex"));
+  if (offerIsMissing(res)) return null;
+  throw new Error(`offer ${offerId} could not be read unambiguously: ${res?.reason?.tag ?? "no reject reason"}`);
 }
 
 export async function readGrant(offerId) {
