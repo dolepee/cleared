@@ -376,32 +376,36 @@ export async function submitPurchase({ store, key, intent, offerId, price }) {
   });
 }
 
-export async function finalizeIntent({ store, key, offerId }) {
+export async function finalizeIntent({ store, key, offerId, transaction: known = null }) {
   const intent = await store.get(key);
-  if (!intent?.transaction) return { state: "unknown" };
-  const result = await transactionState(intent.transaction);
+  // A hash recovered from this intent's own marker is as good as the recorded
+  // one: it names the exact accepted transaction, so finality can be read from
+  // it instead of guessing from the account nonce.
+  const transaction = intent?.transaction ?? known;
+  if (!intent || !transaction) return { state: "unknown" };
+  const result = await transactionState(transaction);
 
   if (result.state === "finalized-reject") {
-    await store.set(key, { ...intent, state: "rejected", reject: result.summary?.rejectReason ?? null, checkedAt: new Date().toISOString() });
-    return { state: "rejected", transaction: intent.transaction, reject: result.summary?.rejectReason ?? null };
+    await store.set(key, { ...intent, transaction, state: "rejected", reject: result.summary?.rejectReason ?? null, checkedAt: new Date().toISOString() });
+    return { state: "rejected", transaction, reject: result.summary?.rejectReason ?? null };
   }
   if (result.state === "pending" || result.state === "unknown") {
-    await store.set(key, { ...intent, state: "pending", checkedAt: new Date().toISOString() });
-    return { state: "pending", transaction: intent.transaction };
+    await store.set(key, { ...intent, transaction, state: "pending", checkedAt: new Date().toISOString() });
+    return { state: "pending", transaction };
   }
 
   const grant = await readGrant(offerId);
   if (!grantIsOurs(grant, { offerId })) {
     // Finalized but the grant is not ours: do not present it as a purchase.
-    await store.set(key, { ...intent, state: "finalized-unlinked", checkedAt: new Date().toISOString() });
-    return { state: "unlinked", transaction: intent.transaction };
+    await store.set(key, { ...intent, transaction, state: "finalized-unlinked", checkedAt: new Date().toISOString() });
+    return { state: "unlinked", transaction };
   }
   const finalized = {
-    ...intent, state: "finalized", grant,
+    ...intent, transaction, state: "finalized", grant,
     finality: { block: result.blockHash, checkedAt: new Date().toISOString() },
   };
   await store.set(key, finalized);
-  return { state: "finalized", transaction: intent.transaction, grant };
+  return { state: "finalized", transaction, grant };
 }
 
 /** Reconcile an intent whose broadcast reply was lost. */

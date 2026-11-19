@@ -257,18 +257,41 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
  * One place that turns an intent into an answer: finality commits the price to
  * the intent's own session exactly once, rejection releases it exactly once.
  */
-async function settleGrant(store, deps, { entry, key, sessionId, tx }) {
+async function settleGrant(store, deps, { entry, key, sessionId, tx, knownHash = null }) {
   const price = Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd);
-  const hashless = !entry.transaction;
+
+  // A hash that this intent's own marker names is the exact accepted
+  // transaction, even when the fuller record never got it. Adopt it: reading
+  // finality from the hash tells a rejection from a purchase, whereas the
+  // account-nonce scan can only report that something was consumed.
+  if (!entry.transaction && knownHash) {
+    const patched = {
+      ...entry,
+      transaction: knownHash,
+      state: entry.state === "signed" ? "sent" : entry.state,
+      at: new Date().toISOString(),
+    };
+    try {
+      await store.set(key, patched);
+    } catch {
+      // In-flight copy still carries the hash for this answer.
+    }
+    entry = patched;
+  }
+
+  const known = entry.transaction ?? tx ?? null;
+  const hashless = !known;
   const reconcilable = hashless && (entry.state === "signed" || entry.state === "unknown" || entry.state === "not-landed");
 
   const result = reconcilable
     ? await deps.reconcileUnknown({ store, key, offerId: entry.offerId, price })
-    : entry.transaction
-      ? await deps.finalizeIntent({ store, key, offerId: entry.offerId })
+    : known
+      ? await deps.finalizeIntent({ store, key, offerId: entry.offerId, transaction: known })
       : { state: entry.state };
 
-  const transaction = result.transaction ?? entry.transaction ?? tx ?? null;
+  // A reconciliation can discover the hash that was lost; a hash finalization
+  // returns the one it was given.
+  const transaction = result.transaction ?? known;
 
   if (result.state === "finalized") {
     await commit(store, {
@@ -283,7 +306,7 @@ async function settleGrant(store, deps, { entry, key, sessionId, tx }) {
   if (result.state === "rejected") {
     // Polling can be the first place rejection is learned; the reservation is
     // still owed back, and the intent's own session is the one to credit.
-    await release(store, { sessionId: entry.sessionId ?? null, intentKey: key, price });
+    await release(store, { sessionId: entry.sessionId ?? sessionId ?? null, intentKey: key, price });
     return json(409, { error: "that transaction was rejected; nothing was bought", transaction, reject: result.reject });
   }
   if (result.state === "consumed-no-grant" || result.state === "finalized-unlinked" || result.state === "unlinked") {
@@ -300,18 +323,27 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
   }
   let entry = null;
   let key = null;
+  // Set only when the hash is proven to belong to this intent: the recorded
+  // transaction, or a marker this intent itself wrote before the fuller record
+  // failed. An arbitrary caller-supplied hash never qualifies.
+  let knownHash = null;
 
   if (tx) {
     const found = await store.findByTransaction(tx);
     entry = found?.value ?? null;
     key = found?.key ?? null;
-    if (!entry) {
+    if (entry) {
+      knownHash = tx;
+    } else {
       // The hash got its own marker before the fuller record failed, so a hash
       // lookup still reaches the intent that authorised the payment.
       const marker = await store.get(`tx:${tx}`);
-      if (marker?.intentKey) {
+      // The marker is written at `tx:<hash>` pointing at the intent, so the key
+      // itself binds the hash to it; an explicit hash field must agree if present.
+      if (marker?.intentKey && (marker.hash == null || marker.hash === tx)) {
         entry = await store.get(marker.intentKey);
         key = entry ? marker.intentKey : null;
+        if (entry) knownHash = tx;
       }
     }
   }
@@ -360,7 +392,7 @@ export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps
     return json(200, { transaction: entry.transaction ?? tx ?? null, finality: "finalized", grant: entry.grant, recovered: true });
   }
 
-  return settleGrant(store, deps, { entry, key, sessionId, tx });
+  return settleGrant(store, deps, { entry, key, sessionId, tx, knownHash });
 }
 
 export async function handleHealth() {

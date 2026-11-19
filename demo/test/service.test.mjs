@@ -445,6 +445,94 @@ test("a hash recorded only as a marker still reaches its intent", async () => {
   assert.equal(JSON.parse(out.body).grant.offerId, 5);
 });
 
+test("a hash recorded only as a marker is finalized by that exact hash, and a rejection gives the budget back once", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const held = { ...s1, reservedMicroCcd: 1_000_000, reservations: { [key]: 1_000_000 } };
+  const store = memStore({ sessions: { [s1.id]: held } });
+  // Signed and accepted, then the `sent` write failed: the marker survived, the
+  // intent itself never learned its hash.
+  await store.set(key, { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signed", nonce: "4", priceMicroCcd: "1000000" });
+  await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
+  await store.set("tx:tx-marker-reject", { intentKey: key, offerId: 5, hash: "tx-marker-reject", at: new Date().toISOString() });
+
+  let scans = 0;
+  const d = deps({
+    finalizeIntent: async ({ store: st, key: k, transaction }) => {
+      assert.equal(transaction, "tx-marker-reject", "finality is read from the hash the marker names");
+      const intent = await st.get(k);
+      await st.set(k, { ...intent, transaction, state: "rejected", reject: 3 });
+      return { state: "rejected", transaction, reject: 3 };
+    },
+    reconcileUnknown: async () => { scans += 1; return { state: "consumed-no-grant" }; },
+  });
+
+  const out = await handleGrant(store, { tx: "tx-marker-reject" }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /rejected/);
+  assert.equal(scans, 0, "a known hash is never turned into an account-nonce guess");
+
+  const after = await store.getSession(s1.id);
+  assert.equal(Number(after?.reservedMicroCcd ?? 0), 0, "the hold goes back");
+  assert.deepEqual(after?.reservations, {});
+  assert.equal(Number(after?.spentMicroCcd ?? 0), 0, "no licence, no charge");
+  assert.equal(after?.purchases.length, 0);
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0);
+  assert.equal(Number(global?.spentMicroCcd ?? 0), 0);
+
+  // The intent now names the hash, so a second poll answers from the stored
+  // rejection: no second release, no second scan.
+  const again = await handleGrant(store, { tx: "tx-marker-reject" }, deps());
+  assert.equal(again.status, 409);
+  const still = await store.getSession(s1.id);
+  assert.equal(Number(still?.reservedMicroCcd ?? 0), 0);
+  assert.equal(Number(still?.spentMicroCcd ?? 0), 0);
+  assert.equal(still?.purchases.length, 0);
+});
+
+test("a marker-only hash that finalized is one grant, one accounting entry and no new signature", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const held = { ...s1, reservedMicroCcd: 1_000_000, reservations: { [key]: 1_000_000 } };
+  const store = memStore({ sessions: { [s1.id]: held } });
+  await store.set(key, { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signed", nonce: "6", priceMicroCcd: "1000000" });
+  await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
+  await store.set("tx:tx-marker-ok", { intentKey: key, offerId: 5, hash: "tx-marker-ok", at: new Date().toISOString() });
+
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-other" }; },
+    finalizeIntent: async ({ store: st, key: k, transaction }) => {
+      assert.equal(transaction, "tx-marker-ok");
+      const intent = await st.get(k);
+      await st.set(k, { ...intent, transaction, state: "finalized", grant: grant() });
+      return { state: "finalized", transaction, grant: grant() };
+    },
+  });
+
+  const out = await handleGrant(store, { tx: "tx-marker-ok", sessionId: s1.id }, d);
+  const body = JSON.parse(out.body);
+  assert.equal(out.status ?? 200, 200);
+  assert.equal(body.transaction, "tx-marker-ok");
+  assert.equal(body.grant.offerId, 5);
+  assert.equal(signs, 0, "recovery never signs again");
+
+  const after = await store.getSession(s1.id);
+  assert.equal(after.spentMicroCcd, 1_000_000, "charged to the session that authorised it");
+  assert.equal(Number(after.reservedMicroCcd ?? 0), 0);
+  assert.equal(after.purchases.length, 1);
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.spentMicroCcd ?? 0), 1_000_000);
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0);
+
+  const again = await handleGrant(store, { tx: "tx-marker-ok", sessionId: s1.id }, deps());
+  assert.equal(again.status ?? 200, 200);
+  const still = await store.getSession(s1.id);
+  assert.equal(still.spentMicroCcd, 1_000_000, "a second poll must not charge again");
+  assert.equal(still.purchases.length, 1);
+});
+
 test("recovery cannot be steered onto another session's intent", async () => {
   const mine = session(1_000_000);
   const theirs = { ...session(1_000_000), id: "z".repeat(32) };
