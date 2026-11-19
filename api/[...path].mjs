@@ -58,7 +58,7 @@ export default async function handler(req, res) {
       out = await handlePoolStatus(getStore(), { token: req.headers["x-cleared-admin"] });
     } else if (req.method === "POST" && path === "/admin/pool") {
       const payload = await body(req);
-      out = await handlePoolAdmin(getStore(), { token: req.headers["x-cleared-admin"], offers: payload.offers, release: payload.release });
+      out = await handlePoolAdmin(getStore(), { token: req.headers["x-cleared-admin"], offers: payload.offers });
     } else if (path === "/health") {
       out = await handleHealth();
     } else {
