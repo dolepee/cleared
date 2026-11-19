@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
-  CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
+  CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs, readWalletNonce,
   newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent, sameToken,
   reconcileUnknown, intentKey, intentAddress, UncertainOutcome,
 } from "./core.mjs";
@@ -10,6 +10,7 @@ import {
 /** Chain and signing dependencies, injectable so the state machine is testable. */
 export const DEPS = {
   readOffer,
+  readWalletNonce,
   clipHash: CONFIG.clipHash,
   checkPurchase,
   readGrant,
@@ -236,6 +237,19 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
 
   const offer = await deps.readOffer(offerId);
   const verdict = deps.checkPurchase({ brief, offerId, offer, clipHash: deps.clipHash });
+
+  // Refuse a stale pin here too: allocation already filters, but a stale offer
+  // must never reach signing even if it got this far.
+  if (verdict.ok && offer) {
+    const live = await deps.readWalletNonce(offer.tokenId);
+    if (!live.ok) return json(409, { error: `cannot confirm the wallet nonce: ${live.reason}` });
+    if (BigInt(live.nonce) !== BigInt(offer.expectedNonce)) {
+      return json(409, {
+        error: `offer is pinned to a stale wallet nonce: offer ${offer.expectedNonce}, registry ${live.nonce}`,
+      });
+    }
+  }
+
   if (!verdict.ok) {
     if (!existing) await store.set(key, { sessionId: session.id, offerId, brief, state: "rejected-request", reason: verdict.reason, at: new Date().toISOString() });
     return json(409, { error: verdict.reason });
@@ -550,8 +564,23 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
       tried.push({ id: Number(offerId), why: verdict.reason });
       // Sold, expired or revoked: mark it dead in the same row that bounds the pool.
       await markOffersDead(store, [offerId]);
+      return null;
     }
-    return verdict.ok ? { offer, verdict } : null;
+    // An offer pinned to a wallet nonce that has since moved can never be bought:
+    // it fails on chain with NonceMismatch after the buyer has paid gas. Refuse it
+    // before it is claimed, and hand back its capacity.
+    const live = await deps.readWalletNonce(offer.tokenId);
+    if (!live?.ok) {
+      // A nonce we cannot read says nothing about the offer itself.
+      tried.push({ id: Number(offerId), why: `wallet nonce unavailable: ${live?.reason ?? "no response"}` });
+      return null;
+    }
+    if (BigInt(live.nonce) !== BigInt(offer.expectedNonce)) {
+      tried.push({ id: Number(offerId), why: `stale wallet nonce: offer pins ${offer.expectedNonce}, registry says ${live.nonce}` });
+      await markOffersDead(store, [offerId]);
+      return null;
+    }
+    return { offer, verdict };
   };
 
   // Reuse the cached allocation only while this session still actually holds
@@ -693,6 +722,12 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
     // be handed, and the pool would read as full while the page said depleted.
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: id, offer, clipHash: deps.clipHash });
     if (!verdict.ok) { rejected.push({ id, reason: verdict.reason }); continue; }
+    const live = await deps.readWalletNonce(offer.tokenId);
+    if (!live.ok) { rejected.push({ id, reason: `wallet nonce unavailable: ${live.reason}` }); continue; }
+    if (BigInt(live.nonce) !== BigInt(offer.expectedNonce)) {
+      rejected.push({ id, reason: `stale wallet nonce: pins ${offer.expectedNonce}, registry says ${live.nonce}` });
+      continue;
+    }
     accepted.push(Number(id));
   }
 
