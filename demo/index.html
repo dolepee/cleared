@@ -22,6 +22,38 @@
       cleared at all. Cleared finishes the cut and records what each piece is doing here.</p>
   </section>
 
+
+  <section id="brief" class="brief-editor">
+    <p class="kicker">Step 1 · the brief</p>
+    <h2>What is this campaign actually doing?</h2>
+    <form id="brief-form" class="brief-form">
+      <label>Use
+        <select id="brief-use">
+          <option value="organic">Organic social</option>
+          <option value="paid">Paid social</option>
+        </select>
+      </label>
+      <label>Market
+        <select id="brief-market">
+          <option value="EU">EU</option>
+          <option value="GB">GB</option>
+          <option value="US">US</option>
+        </select>
+      </label>
+      <label>Term
+        <select id="brief-term">
+          <option value="30">30 days</option>
+          <option value="60">60 days</option>
+        </select>
+      </label>
+    </form>
+    <div id="plan" class="plan" aria-live="polite"></div>
+    <p class="spend" id="spend">Spend: 0.00 test CCD</p>
+    <button id="buy-missing" class="primary" disabled>Nothing to buy</button>
+    <p class="fine" id="buy-missing-fine">Change the brief and the decision follows it.</p>
+    <p class="fine" id="purchase-state"></p>
+  </section>
+
   <section id="assets" class="assets">
     <article class="asset" data-id="photo">
       <div class="thumb photo" aria-hidden="true"></div>

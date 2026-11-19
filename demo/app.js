@@ -1,4 +1,5 @@
 import { buildManifest, buildAdDocument, briefDecision, grantIsActive } from "./manifest.js";
+import { planForBrief, BRIEF_DEFAULTS } from "./brief.js";
 
 // Deployment state is read from config.js so the page never invents a contract
 // that does not exist. Empty contract = purchase disabled, export still honest.
@@ -194,4 +195,92 @@ if (config.contract) {
 } else {
   // No address yet: say so plainly rather than simulate a purchase.
   $("net").textContent = "testnet · not deployed";
+}
+
+// --- brief → plan → one purchase -------------------------------------------
+
+function readBrief() {
+  return {
+    use: document.getElementById("brief-use")?.value ?? BRIEF_DEFAULTS.use,
+    market: document.getElementById("brief-market")?.value ?? BRIEF_DEFAULTS.market,
+    termDays: Number(document.getElementById("brief-term")?.value ?? BRIEF_DEFAULTS.termDays),
+  };
+}
+
+function renderPlan(plan) {
+  const planEl = document.getElementById("plan");
+  if (planEl) {
+    planEl.innerHTML = plan.decisions
+      .map(
+        (d) =>
+          `<div class="plan-row ${d.status}"><strong>${d.title}</strong> <span class="badge ${d.status}">${d.status}</span><br><span class="why">${d.reason}</span></div>`,
+      )
+      .join("");
+  }
+  const spendEl = document.getElementById("spend");
+  if (spendEl) {
+    spendEl.textContent = plan.spendMicroCcd === 0
+      ? "Spend: 0.00 test CCD — this brief is already covered"
+      : `Spend: ${(plan.spendMicroCcd / 1_000_000).toFixed(2)} test CCD for ${plan.purchases.map((p) => p.title).join(", ")}`;
+  }
+
+  const buy = document.getElementById("buy-missing");
+  const fine = document.getElementById("buy-missing-fine");
+  if (!buy) return;
+
+  if (plan.blocked) {
+    buy.disabled = true;
+    buy.textContent = "Cannot buy this brief";
+    if (fine) fine.textContent = plan.unsupported.length
+      ? `No payment: ${plan.unsupported.map((u) => `${u.title} (${u.reason})`).join("; ")}.`
+      : "No payment: this brief needs more than one purchase.";
+    return;
+  }
+  if (plan.purchases.length === 0) {
+    buy.disabled = true;
+    buy.textContent = "Nothing to buy";
+    if (fine) fine.textContent = "Every asset in this brief is already covered. Nothing is spent.";
+    return;
+  }
+  buy.disabled = false;
+  buy.textContent = `Buy the missing permission (${(plan.purchases[0].priceMicroCcd / 1_000_000).toFixed(2)} test CCD)`;
+  if (fine) fine.textContent = `${plan.purchases[0].title}: ${plan.purchases[0].reason}. One purchase, one grant.`;
+}
+
+function currentPlan() {
+  return planForBrief(readBrief());
+}
+
+for (const id of ["brief-use", "brief-market", "brief-term"]) {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("change", () => renderPlan(currentPlan()));
+}
+renderPlan(currentPlan());
+
+const buyButton = document.getElementById("buy-missing");
+if (buyButton) {
+  buyButton.addEventListener("click", async () => {
+    const plan = currentPlan();
+    if (plan.blocked || plan.purchases.length !== 1) return;
+    const state = document.getElementById("purchase-state");
+    buyButton.disabled = true;
+    if (state) state.textContent = "Asking the purchase service for a signed transaction…";
+    try {
+      const response = await fetch("/api/purchase", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ offerId: plan.purchases[0].offerId, brief: plan.brief }),
+      });
+      if (!response.ok) throw new Error(`purchase service answered ${response.status}`);
+      const result = await response.json();
+      if (state) {
+        state.textContent = `Finalized in ${result.transaction}. Grant recovered for offer ${result.grant.offerId}.`;
+      }
+      window.localStorage?.setItem("cleared.lastGrant", JSON.stringify(result));
+      window.dispatchEvent(new CustomEvent("cleared:grant", { detail: result }));
+    } catch (e) {
+      if (state) state.textContent = `No payment was attempted: ${e.message}`;
+      buyButton.disabled = false;
+    }
+  });
 }

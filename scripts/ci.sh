@@ -24,7 +24,7 @@ if [ "${ran:-0}" -lt 13 ]; then
 fi
 
 echo "==> demo tests (manifest, and page startup through the real entry point)"
-node --test demo/test/manifest.test.mjs demo/test/startup.test.mjs
+node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs
 
 echo "==> script dependency check (imports only, nothing signed)"
 if [ -d node_modules ]; then
