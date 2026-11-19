@@ -127,7 +127,11 @@ const config = {
   registry: "<12802,0>",
   grants: {
     clip: {
-      offerId: 0,
+      // Fixture only: this is the shape a grant has after THIS session recovered
+      // it. The shipped config carries no grant, and a grant without
+      // source: "session" is inert by design.
+      source: "session",
+      offerId: 9,
       buyer: "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
       paidMicroCcd: 1_000_000,
       scope: "paid-social:EU:30d",
@@ -441,4 +445,22 @@ test("export follows the brief: EU/30d opens it, switching to 60 days closes it"
   await dom.el("brief-term").fire("change");
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(dom.el("export-ad").disabled, true, "60 days is outside the held grant");
+});
+
+test("a grant that did not come from this session authorises nothing", async () => {
+  const shipped = { ...config, grants: { clip: { ...config.grants.clip, source: undefined } } };
+  delete shipped.grants.clip.source;
+  const { dom, urls } = await start({ clipBytes, config: shipped });
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Paid EU/30d must still be a purchase, not "already covered".
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(dom.el("buy-missing").disabled, false, "a shipped grant cannot pre-cover the brief");
+  assert.match(dom.el("spend").textContent, /1\.00 test CCD/);
+  assert.equal(dom.el("export-ad").disabled, true, "and it cannot open export");
+
+  await dom.el("export-ad").fire("click");
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
 });
