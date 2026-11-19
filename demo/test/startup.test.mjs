@@ -136,16 +136,28 @@ test("exporting produces an ad with the verified clip embedded", async () => {
   assert.match(html, /matches the grant/);
 });
 
-test("a failed media fetch keeps the export honest rather than silent", async () => {
+test("a click before the clip is verified cannot publish an unplayable ad", async () => {
   const { dom, urls } = await start({ clipBytes, config, failFetch: true });
+
+  // The button is disabled in the markup and stays disabled while checking.
+  assert.equal(dom.el("export-ad").disabled, true, "no export while the clip is unverified");
+  await dom.el("export-ad").fire("click");
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0, "nothing was exported");
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(dom.el("clip-hash").textContent, /Could not verify the clip/);
+  assert.equal(dom.el("export-ad").disabled, true, "still disabled after a failed check");
+  assert.match(dom.el("export-fine").textContent, /export is disabled/i);
+});
+
+test("a mismatched clip is refused, not exported", async () => {
+  const wrongHash = "0".repeat(64);
+  const wrongConfig = { ...config, grants: { clip: { ...config.grants.clip, assetHash: wrongHash } } };
+  const { dom, urls } = await start({ clipBytes, config: wrongConfig });
   await new Promise((r) => setTimeout(r, 20));
 
-  assert.match(dom.el("clip-hash").textContent, /Could not verify the clip/);
-  assert.equal(dom.el("export-ad").disabled, false, "export still works, it just has no media");
-
+  assert.match(dom.el("clip-hash").textContent, /does NOT match/);
+  assert.equal(dom.el("export-ad").disabled, true);
   await dom.el("export-ad").fire("click");
-  const html = [...urls.values()].find((t) => t.includes("<!doctype html>"));
-  assert.ok(html, "the ad is still produced");
-  assert.equal(/<video/.test(html), false, "no unverified media is embedded");
-  assert.match(html, /No permitted media attached/);
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
 });

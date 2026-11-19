@@ -118,3 +118,10 @@ test("an expired grant is not presented as authorisation", () => {
 test("no grant means no paid use at all", () => {
   assert.match(briefDecision(null), /No grant on record/);
 });
+
+test("the changed-brief example uses a market outside the grant's EU scope", () => {
+  const grant = { offerId: 0, scope: "paid-social:EU:30d", expiry: "2026-12-19T00:00:00Z" };
+  const text = briefDecision(grant, Date.parse("2026-12-01T00:00:00Z"));
+  assert.match(text, /GB/, "the added market is GB, which is outside the EU");
+  assert.equal(/\bDE\b/.test(text), false, "Germany is inside the EU, so it cannot be the extension example");
+});

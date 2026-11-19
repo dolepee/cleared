@@ -4,7 +4,7 @@ export const AD_TITLE = "Everyday Weather — 30s paid social";
 
 export const BRIEF = {
   previous: { markets: "EU", termDays: 30 },
-  current: { markets: "EU + DE", termDays: 60 },
+  current: { markets: "EU + GB", termDays: 60 },
 };
 
 /**
@@ -22,7 +22,7 @@ export function briefDecision(grant, now = Date.now()) {
     BRIEF.current.termDays !== BRIEF.previous.termDays;
   if (!changed) return `Brief unchanged. Grant ${grant.scope} covers this use until ${grant.expiry}.`;
   if (!covered) return "Grant does not cover the changed brief. The agent would ask for a new offer.";
-  return `Brief changed to ${BRIEF.current.markets}, ${BRIEF.current.termDays} days. The grant covers ${grant.scope} only, so a second, separate purchase is needed for DE and for days 31-60 — it does not silently extend.`;
+  return `Brief changed to ${BRIEF.current.markets}, ${BRIEF.current.termDays} days. The grant covers ${grant.scope} only, so a second, separate purchase is needed for GB, which is outside the EU, and for days 31-60 — it does not silently extend.`;
 }
 
 export function assetStatusLabel(asset, now) {
