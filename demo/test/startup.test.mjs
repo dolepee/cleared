@@ -201,6 +201,12 @@ test("exporting produces an ad with the verified clip embedded", async () => {
   assert.equal(clip.grant.expiry, config.grants.clip.expiry);
   assert.equal(clip.briefDecision.status, "covered");
   assert.ok(html.includes(clip.grant.transaction));
+  const originalMusic = parsed.assets.find((asset) => asset.id === "music");
+  assert.equal(originalMusic.state, "replaced");
+  assert.equal(originalMusic.licence, null);
+  assert.equal(originalMusic.briefDecision, undefined);
+  assert.match(originalMusic.decision, /Removed and replaced/);
+  assert.match(html, /Removed and replaced/);
 });
 
 test("the evidence download reflects a changed brief that the held grant cannot cover", async () => {
