@@ -1005,16 +1005,34 @@ test("a claim held by a session that really holds the offer is respected", async
   assert.equal(JSON.parse(out.body).offerId, 10, "a genuinely held offer is not stolen");
 });
 
-test("an operator can release an abandoned allocation back to the pool", async () => {
-  const { handlePoolAdmin } = await import("../../server/routes.mjs");
-  const store = withSessions(["k".repeat(32)]);
+test("the operator cannot release a live claim", async () => {
+  // There is no release path: deleting a claim and clearing the holder's cache is
+  // two writes with a window between them. An abandoned claim recovers on its own.
+  const store = withSessions(["k".repeat(32), "l".repeat(32)]);
   await store.create("offer-claim:9", { sessionId: "k".repeat(32), at: new Date().toISOString() });
   process.env.CLEARED_ADMIN_TOKEN = "test-token";
   try {
     const out = await handlePoolAdmin(store, { token: "test-token", release: [9] });
+    assert.equal(out.status, 400, "a release-only request is not a pool operation");
+    assert.equal((await store.get("offer-claim:9"))?.sessionId, "k".repeat(32), "the claim survives");
+    const other = await handleOffer(store, { sessionId: "l".repeat(32) }, allocDeps());
+    assert.notEqual(JSON.parse(other.body).offerId, 9, "nobody else is handed the held offer");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("an operator registers created offers and refuses ones that are not the approved shape", async () => {
+  const store = memStore({ sessions: {}, intents: {} });
+  const d = allocDeps([9, 10]);
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const out = await handlePoolAdmin(store, { token: "t", offers: [9, 10, 11] }, d);
     assert.equal(out.status, 200);
-    assert.deepEqual(JSON.parse(out.body).released, [9]);
-    assert.equal(await store.get("offer-claim:9"), null);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.accepted, [9, 10]);
+    assert.deepEqual(body.rejected.map((r) => r.id), [11], "an offer that does not exist is not registered");
+    assert.deepEqual((await store.get("pool:offers")).offers, [9, 10]);
   } finally {
     delete process.env.CLEARED_ADMIN_TOKEN;
   }
@@ -1050,17 +1068,37 @@ test("two instances cannot both take over the same stale claim", async () => {
   assert.notDeepEqual(ids, [9, 9], "one offer is never handed to both");
 });
 
-test("releasing a claim also clears the holder's cached offer", async () => {
-  const { handlePoolAdmin } = await import("../../server/routes.mjs");
-  const s1 = { ...session(1_000_000), id: "r".repeat(32), offerId: 9 };
-  const store = memStore({ sessions: { [s1.id]: s1 }, intents: {} });
-  await store.create("offer-claim:9", { sessionId: s1.id, at: new Date().toISOString() });
-  process.env.CLEARED_ADMIN_TOKEN = "t";
-  try {
-    await handlePoolAdmin(store, { token: "t", release: [9] });
-    const after = await store.getSession(s1.id);
-    assert.equal(after.offerId, null, "the released session no longer presents the offer");
-  } finally {
-    delete process.env.CLEARED_ADMIN_TOKEN;
-  }
+test("a cached offer id is not reused once another session holds the claim", async () => {
+  // The session copy is a cache. Only the live claim may hand an offer back.
+  const s = { ...session(1_000_000), id: "u".repeat(32), offerId: 9 };
+  const other = { ...session(1_000_000), id: "v".repeat(32) };
+  const store = memStore({ sessions: { [s.id]: s, [other.id]: other }, intents: { "pool:offers": { offers: [9, 10, 11] } } });
+  await store.create("offer-claim:9", { sessionId: "v".repeat(32), at: new Date().toISOString() });
+  const out = await handleOffer(store, { sessionId: s.id }, allocDeps());
+  assert.equal(out.status, 200);
+  assert.notEqual(JSON.parse(out.body).offerId, 9, "the cached id is not handed back");
+  assert.equal(JSON.parse(out.body).offerId, 10);
+});
+
+test("a stale cached offer id cannot authorise a purchase", async () => {
+  const s1 = { ...session(1_000_000), id: "w".repeat(32), offerId: 9 };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  await store.create("offer-claim:9", { sessionId: "x".repeat(32), at: new Date().toISOString() });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async () => { signs += 1; throw new Error("must not sign"); },
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /different offer/);
+  assert.equal(signs, 0, "an offer somebody else holds is never bought from a cache");
+});
+
+test("a purchase still goes through when the session holds the live claim but lost its cache", async () => {
+  const s1 = { ...session(1_000_000), id: "y".repeat(32) };
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  assert.notEqual(out.status, 409, "the claim, not the cache, authorises the purchase");
 });

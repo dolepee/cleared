@@ -109,6 +109,14 @@ function attemptExpired(intent, now = Date.now()) {
 const CLAIM_TTL_MS = 120_000;
 const RECLAIMABLE = new Set(["rejected", "rejected-request", "expired-attempt"]);
 
+/** The offer this session currently holds a claim on, if any. */
+async function claimHeldOffer(store, sessionId, hint = null) {
+  if (hint !== undefined && hint !== null && (await store.get(`offer-claim:${hint}`))?.sessionId === sessionId) {
+    return Number(hint);
+  }
+  return null;
+}
+
 const claimExpired = (doc, now = Date.now()) => {
   if (doc?.state !== "signing") return false;
   const at = Date.parse(doc.at ?? "");
@@ -214,12 +222,16 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     return json(409, { error: "a previous attempt finalized but no matching grant exists; not buying again", state: existing.state });
   }
 
+  // The claim is the only authority for an allocation; `session.offerId` is a
+  // cache the page reads, not a grant. A cached copy can outlive the claim that
+  // justified it (a failed write, an abandoned allocation recovered elsewhere),
+  // and honouring it would let two sessions be handed the same one-offer purchase.
   const offerClaim = await store.get(`offer-claim:${offerId}`);
-  const holdsOffer =
-    (offerClaim && offerClaim.sessionId === sessionId) ||
-    (session.offerId !== undefined && session.offerId !== null && Number(session.offerId) === Number(offerId));
-  if (!holdsOffer) {
-    return json(409, { error: "this session was allocated a different offer", allocatedOfferId: session.offerId ?? null });
+  if (!offerClaim || offerClaim.sessionId !== sessionId) {
+    return json(409, {
+      error: "this session was allocated a different offer",
+      allocatedOfferId: await claimHeldOffer(store, sessionId, session.offerId),
+    });
   }
 
   const offer = await deps.readOffer(offerId);
@@ -474,6 +486,10 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
   const pool = (await store.get("pool:offers"))?.offers ?? [];
   const allocated = session.offerId;
 
+  /** A claim is the authority for who holds an offer; the session copy is a cache. */
+  const claimHeldBy = async (candidate) => (await store.get(`offer-claim:${candidate}`))?.sessionId ?? null;
+  const claimFresh = (claim) => Boolean(claim?.at) && Date.now() - Date.parse(claim.at) < CONFIG.sessionTtlMs;
+
   const describe = (offerId, offer) => ({
     offerId: Number(offerId),
     priceMicroCcd: String(offer.price),
@@ -490,14 +506,12 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
     return verdict.ok ? { offer, verdict } : null;
   };
 
-  if (allocated !== undefined && allocated !== null) {
+  // Reuse the cached allocation only while this session still actually holds
+  // it: the cache alone never hands an offer back after its claim has moved on.
+  if (allocated !== undefined && allocated !== null && (await claimHeldBy(allocated)) === sessionId) {
     const again = await usable(allocated);
     if (again) return json(200, { ...describe(allocated, again.offer), reused: true });
   }
-
-  /** A claim is the authority for who holds an offer; the session copy is a cache. */
-  const claimHeldBy = async (candidate) => (await store.get(`offer-claim:${candidate}`))?.sessionId ?? null;
-  const claimFresh = (claim) => Boolean(claim?.at) && Date.now() - Date.parse(claim.at) < CONFIG.sessionTtlMs;
 
   // Reuse an offer this session already claimed, even if the session write never
   // landed. This is what makes a half-finished allocation recoverable.
@@ -581,28 +595,15 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
 }
 
 /** Register freshly created offers. Operator-only, bounded by the refill script. */
-export async function handlePoolAdmin(store, { token, offers, release }, deps = DEPS) {
+export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
   if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
   if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
 
-  // Operator release: hand an abandoned allocation back to the pool.
-  if (Array.isArray(release) && release.length) {
-    const released = [];
-    for (const id of release) {
-      const claim = await store.get(`offer-claim:${id}`);
-      await store.del(`offer-claim:${id}`);
-      // Clear the holder's cached copy too, or that session can still present it
-      // as its allocation after someone else has claimed it.
-      if (claim?.sessionId) {
-        await store.update(`session:${claim.sessionId}`, (doc) =>
-          doc && Number(doc.offerId) === Number(id) ? { ...doc, offerId: null, allocatedAt: null } : undefined,
-        );
-      }
-      released.push(Number(id));
-    }
-    return json(200, { released });
-  }
-
+  // There is deliberately no operator release. Deleting a claim and clearing the
+  // holder's cache is two writes with a window between them, and a claim that is
+  // abandoned already recovers on its own: it expires, or its holder session is
+  // gone, so the next session takes it over through a compare-and-set on the
+  // exact claim it judged stale.
   if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
 
   const accepted = [];
