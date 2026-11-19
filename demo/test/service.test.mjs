@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import {
   checkPurchase, grantIsOurs, requiredScope, intentKey, sessionAllows, sessionIsUsable, buyerHex, CONFIG,
-  claimNonce, returnNonce,
+  claimNonce, returnNonce, decodeOffer,
 } from "../../server/core.mjs";
 import { handlePurchase, handleGrant, handleOffer, handlePoolAdmin, handlePoolStatus, DEPS } from "../../server/routes.mjs";
 
@@ -1522,4 +1522,59 @@ test("one unreadable nonce does not abort a registration batch", async () => {
     delete process.env.CLEARED_ADMIN_TOKEN;
     delete process.env.CLEARED_POOL_TARGET;
   }
+});
+
+/** The wire form of `cleared.getOffer`, so a test can pin u64 values exactly. */
+function encodeOffer(over = {}) {
+  const {
+    creator = "cd".repeat(32), tokenId = 1294n, expectedNonce = 2n, assetHash = clipHash,
+    scope = "paid-social:EU:30d", price = 1_000_000n, expiryMs = 20_000_000_000_000n,
+    active = true, purchasedBy = null,
+  } = over;
+  const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+  const scopeBytes = Buffer.from(scope, "utf8");
+  const scopeLen = Buffer.alloc(4); scopeLen.writeUInt32LE(scopeBytes.length);
+  const parts = [
+    Buffer.from(creator, "hex"), u64(tokenId), u64(expectedNonce), Buffer.from(assetHash, "hex"),
+    scopeLen, scopeBytes, u64(price), u64(expiryMs), Buffer.from([active ? 1 : 0]),
+  ];
+  parts.push(purchasedBy ? Buffer.concat([Buffer.from([1]), Buffer.from(purchasedBy, "hex")]) : Buffer.from([0]));
+  return Buffer.concat(parts).toString("hex");
+}
+
+test("a u64 offer keeps its exact token id and nonce beyond Number.MAX_SAFE_INTEGER", () => {
+  const big = 9007199254740993n; // 2^53 + 1: Number() rounds it down to 2^53
+  const offer = decodeOffer(encodeOffer({ tokenId: big, expectedNonce: big }));
+  assert.equal(offer.tokenId, big);
+  assert.equal(offer.expectedNonce, big);
+  assert.notEqual(offer.expectedNonce, BigInt(Number(big)), "a rounded value is not the same number");
+});
+
+test("allocation queries the exact token id, not a rounded one", async () => {
+  const big = 9007199254740993n;
+  const store = withSessions(["w".repeat(32)]);
+  let asked = null;
+  const d = deps({
+    readOffer: async () => decodeOffer(encodeOffer({ tokenId: big, expectedNonce: 2n })),
+    readWalletNonce: async (tokenId) => { asked = tokenId; return { ok: true, nonce: 2n }; },
+  });
+  const out = await handleOffer(store, { sessionId: "w".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(asked, big, "the registry is asked about the token the offer names");
+});
+
+test("a nonce one above a rounded match is still a stale pin", async () => {
+  // 2^53 + 1 and 2^53 are the same Number, so a rounded comparison would call
+  // this a match. The offer names one of them and the registry the other.
+  const pinned = 9007199254740993n;
+  const registry = 9007199254740992n;
+  assert.equal(Number(pinned), Number(registry), "precondition: Number loses the difference");
+  const store = withSessions(["v".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294n, expectedNonce: pinned }),
+    readWalletNonce: async () => ({ ok: true, nonce: registry }),
+  });
+  const out = await handleOffer(store, { sessionId: "v".repeat(32) }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.stringify(JSON.parse(out.body).tried), /stale wallet nonce/);
 });
