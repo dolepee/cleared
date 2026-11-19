@@ -217,8 +217,11 @@ if (config.contract) {
   $("net").textContent = `${config.network} · contract set`;
   $("build").textContent = `contract: ${config.contract}`;
   if (!clipGrant) {
-    $("buy").disabled = false;
-    $("buy-fine").textContent = `Contract ${config.contract} on ${config.network}. Payment is in test CCD.`;
+    // The brief editor is the only place that buys; this card button must not
+    // look enabled while doing nothing.
+    $("buy").disabled = true;
+    $("buy").textContent = "Choose the brief above";
+    $("buy-fine").textContent = `Contract ${config.contract} on ${config.network}. Purchases start from the brief editor.`;
     $("clip-status").textContent = `Extension offered — ${(offer.priceMicroCcd / 1_000_000).toFixed(2)} test CCD, ${offer.scope}`;
   } else {
     $("buy").disabled = true;
@@ -316,6 +319,12 @@ if (buyButton) {
         body: JSON.stringify({ offerId: plan.purchases[0].offerId, brief: plan.brief }),
       });
       const result = await response.json();
+      if (!response.ok && response.status !== 202) {
+        // A definite refusal: nothing was sent, and the reason is the service's.
+        if (state) state.textContent = `No payment was made: ${result.error ?? `service answered ${response.status}`}`;
+        buyButton.disabled = false;
+        return;
+      }
       if (response.status === 202 || result.pending) {
         if (!result.transaction) {
           if (state) {
@@ -328,6 +337,11 @@ if (buyButton) {
         window.localStorage?.setItem("cleared.lastTx", result.transaction);
         if (state) state.textContent = `Submitted in ${result.transaction}. Waiting for finality…`;
         const settled = await pollGrant(result.transaction);
+        if (settled?.rejected) {
+          if (state) state.textContent = `Transaction ${result.transaction} was rejected: ${settled.error}. No licence was bought.`;
+          buyButton.disabled = false;
+          return;
+        }
         if (!settled) {
           if (state) state.textContent = `Still not finalized: ${result.transaction}. Reload later and the grant is recovered from the transaction.`;
           buyButton.disabled = true;
@@ -419,7 +433,11 @@ async function pollGrant(transaction) {
         const body = await res.json();
         if (body.grant) return body;
       }
-      if (res.status === 409) return null;
+      if (res.status === 409) {
+        let body = {};
+        try { body = await res.json(); } catch { /* ignore */ }
+        return { rejected: true, error: body.error ?? "the purchase transaction was rejected" };
+      }
     } catch {
       // keep waiting
     }

@@ -316,10 +316,19 @@ export async function submitPurchase({ store, key, intent, offerId, price }) {
     const chainNonce = await accountNonce();
     const current = reservedNonce !== null && reservedNonce > chainNonce ? reservedNonce : chainNonce;
     reservedNonce = current + 1n;
-    const { identity, broadcast } = await signPurchase(offerId, price, current);
-    const signed = { ...intent, ...identity, state: "signed", signedAt: new Date().toISOString() };
-    await store.set(key, signed); // before the bytes leave
+    let identity;
+    let broadcast;
+    try {
+      ({ identity, broadcast } = await signPurchase(offerId, price, current));
+      await store.set(key, { ...intent, ...identity, state: "signed", signedAt: new Date().toISOString() }); // before the bytes leave
+    } catch (e) {
+      // Nothing left the process, so the nonce was never consumed: give the
+      // reservation back rather than leaving a gap that blocks later purchases.
+      reservedNonce = current;
+      throw e;
+    }
 
+    const signed = await store.get(key);
     let transaction = null;
     try {
       transaction = await broadcast();
