@@ -82,3 +82,18 @@ test("a grant already held for the requested scope is coverage, not a second pur
   const other = planForBrief({ use: "paid", market: "GB", termDays: 30 }, { heldScopes: { clip: "paid-social:EU:30d" } });
   assert.equal(other.decisions.find((d) => d.id === "clip").status, "unsupported", "a different scope is still not covered");
 });
+
+test("a licence past its own expiry covers nothing", () => {
+  const now = Date.parse("2027-04-01T00:00:00Z");
+  const assets = {
+    photo: {
+      title: "Kitchen window", kind: "still",
+      licence: { use: "paid", markets: ["EU"], maxTermDays: 30, expires: "2027-03-31" },
+      offer: null,
+    },
+  };
+  const after = planForBrief({ use: "paid", market: "EU", termDays: 30 }, { assets, now });
+  assert.notEqual(after.decisions[0].status, "covered");
+  const before = planForBrief({ use: "paid", market: "EU", termDays: 30 }, { assets, now: Date.parse("2027-03-01T00:00:00Z") });
+  assert.equal(before.decisions[0].status, "covered");
+});

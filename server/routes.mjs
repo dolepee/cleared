@@ -77,6 +77,15 @@ export async function handlePurchase(store, { sessionId, brief, offerId }, deps 
 }
 
 // Session accounting only: the global budget is reserved before signing.
+async function releaseBudget(store, price) {
+  await withKeyLock("global:budget", async () => {
+    const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
+    const remaining = BigInt(global.spentMicroCcd ?? 0) - BigInt(price);
+    await store.set("global:spend", { spentMicroCcd: String(remaining > 0n ? remaining : 0n) });
+  });
+}
+
+// Session accounting only: the global budget is reserved before signing.
 async function accountFinalized(store, session, { offerId, price, transaction }) {
   if (!transaction) return session;
   const fresh = (await store.getSession(session.id)) ?? session;
@@ -180,7 +189,15 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   session.attempts = (session.attempts ?? 0) + 1;
   await store.setSession(session.id, session);
 
-  const submitted = await deps.submitPurchase({ store, key, intent, offerId, price: offer.price });
+  let submitted;
+  try {
+    submitted = await deps.submitPurchase({ store, key, intent, offerId, price: offer.price });
+  } catch (e) {
+    // Definitively pre-broadcast: give the reservation back so transient failures
+    // cannot quietly exhaust the service's budget.
+    await releaseBudget(store, offer.price);
+    return json(502, { error: `no transaction was sent: ${e.message}` });
+  }
   if (submitted.outcome === "unknown") {
     const result = await deps.reconcileUnknown({ store, key, offerId, price: offer.price });
     if (result.state === "finalized") {
@@ -200,11 +217,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   if (result.state === "rejected") {
     // No licence was bought, so give the reserved budget back. Gas is burnt, but
     // the budget guards licences, not fees.
-    await withKeyLock("global:budget", async () => {
-      const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
-      const remaining = BigInt(global.spentMicroCcd ?? 0) - BigInt(offer.price);
-      await store.set("global:spend", { spentMicroCcd: String(remaining > 0n ? remaining : 0n) });
-    });
+    await releaseBudget(store, offer.price);
     return json(409, { error: "the purchase transaction was rejected; the licence was not bought", transaction: result.transaction, reject: result.reject });
   }
   return json(202, { pending: true, transaction: submitted.transaction, message: "submitted; not finalized yet" });

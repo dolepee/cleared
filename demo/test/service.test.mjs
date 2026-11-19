@@ -407,3 +407,15 @@ test("two sessions cannot both take the last of the global budget", async () => 
     CONFIG.globalCapMicroCcd = original;
   }
 });
+
+test("a submission that fails before broadcast returns the global reservation", async () => {
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({
+    submitPurchase: async () => { throw new Error("nonce lookup failed"); },
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(out.status, 502);
+  const global = await store.get("global:spend");
+  assert.equal(global.spentMicroCcd, "0", "no transaction was sent, so nothing is reserved");
+});
