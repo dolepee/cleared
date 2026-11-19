@@ -203,22 +203,30 @@ test("no grant means no video, so the ad export stays closed", async () => {
 });
 
 test("a grant that lapses while the page is open closes the button, not just the download", async () => {
-  // Start with a live grant, then move the clock past its expiry before clicking.
-  const grant = { ...config.grants.clip, expiry: new Date(Date.now() + 1500).toISOString() };
-  const shortLived = { ...config, grants: { clip: grant } };
-  const { dom, urls } = await start({ clipBytes, config: shortLived });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(dom.el("export-ad").disabled, false, "export opens while the grant is live");
-
+  // A fixed clock, so a slow runner cannot let the grant expire on its own.
+  const fixed = Date.parse("2026-12-01T00:00:00Z");
   const realNow = Date.now;
-  Date.now = () => realNow() + 5_000;
+  const grant = { ...config.grants.clip, expiry: new Date(fixed + 60 * 60 * 1000).toISOString() };
+  let dom;
+  let urls;
   try {
+    Date.now = () => fixed;
+    ({ dom, urls } = await start({ clipBytes, config: { ...config, grants: { clip: grant } } }));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(dom.el("export-ad").disabled, false, "export opens while the grant is live");
+
+    // Advance past the expiry, then click. Wall-clock time is irrelevant here.
+    Date.now = () => fixed + 2 * 60 * 60 * 1000;
     await dom.el("export-ad").fire("click");
+
+    assert.equal(dom.el("export-ad").disabled, true, "the button is closed once the grant has lapsed");
+    assert.match(dom.el("export-fine").textContent, /grant has expired/i);
+    assert.equal(
+      [...urls.values()].filter((t) => t.includes("<!doctype html>")).length,
+      0,
+      "nothing exported",
+    );
   } finally {
     Date.now = realNow;
   }
-
-  assert.equal(dom.el("export-ad").disabled, true, "the button is closed once the grant has lapsed");
-  assert.match(dom.el("export-fine").textContent, /grant has expired/i);
-  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0, "nothing exported");
 });
