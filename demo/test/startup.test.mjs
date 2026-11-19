@@ -185,3 +185,40 @@ test("an expired grant cannot supply media to the export, even with a matching h
   assert.ok(manifest, "the archive manifest is still downloadable");
   assert.match(manifest, /2026-01-01T00:00:00.000Z/);
 });
+
+test("no grant means no video, so the ad export stays closed", async () => {
+  const noGrant = { ...config, grants: {} };
+  const { dom, urls } = await start({ clipBytes, config: noGrant });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(dom.el("export-ad").disabled, true, "nothing purchased, nothing to export");
+  assert.match(dom.el("export-fine").textContent, /no purchased clip/i);
+  assert.match(dom.el("clip-hash").textContent, /No purchased clip on record/);
+
+  await dom.el("export-ad").fire("click");
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0, "no ad written");
+
+  await dom.el("export-manifest").fire("click");
+  assert.ok([...urls.values()].some((t) => t.includes("cleared.manifest/1")), "manifest still available");
+});
+
+test("a grant that lapses while the page is open closes the button, not just the download", async () => {
+  // Start with a live grant, then move the clock past its expiry before clicking.
+  const grant = { ...config.grants.clip, expiry: new Date(Date.now() + 1500).toISOString() };
+  const shortLived = { ...config, grants: { clip: grant } };
+  const { dom, urls } = await start({ clipBytes, config: shortLived });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dom.el("export-ad").disabled, false, "export opens while the grant is live");
+
+  const realNow = Date.now;
+  Date.now = () => realNow() + 5_000;
+  try {
+    await dom.el("export-ad").fire("click");
+  } finally {
+    Date.now = realNow;
+  }
+
+  assert.equal(dom.el("export-ad").disabled, true, "the button is closed once the grant has lapsed");
+  assert.match(dom.el("export-fine").textContent, /grant has expired/i);
+  assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0, "nothing exported");
+});

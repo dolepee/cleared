@@ -87,7 +87,9 @@ let mediaVerified = false;
 const mediaReady = (async () => {
   const el = document.getElementById("clip-hash");
   if (!clipGrant?.assetHash) {
-    mediaVerified = true; // nothing to verify, nothing to gate
+    // No purchase on record: there is no permitted media to publish, so the ad
+    // export stays closed. The manifest still records what is covered.
+    if (el) el.textContent = "No purchased clip on record, so there is no ad to export.";
     return;
   }
   if (!grantCoversMedia()) {
@@ -130,6 +132,9 @@ mediaReady.finally(() => {
   $("export-ad").disabled = !mediaVerified;
   if (mediaVerified) {
     $("export-fine").textContent = "Both files are generated here, in your browser.";
+  } else if (!clipGrant?.assetHash) {
+    $("export-fine").textContent =
+      "Export is disabled: no purchased clip on record, so there is no ad to export. The manifest is still available.";
   } else if (clipGrant && !grantCoversMedia()) {
     $("export-fine").textContent =
       "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
@@ -144,6 +149,8 @@ $("export-ad").addEventListener("click", async () => {
   if (!mediaVerified) return;
   // Re-check at click time: a page left open past the expiry must not export.
   if (clipGrant && !grantCoversMedia()) {
+    // The grant lapsed while the page was open: close the door, not just the download.
+    $("export-ad").disabled = true;
     $("export-fine").textContent =
       "Export is disabled: the grant has expired, so this media is not authorised. The manifest is still available.";
     return;
