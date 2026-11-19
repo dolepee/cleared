@@ -77,6 +77,15 @@ export async function handlePurchase(store, { sessionId, brief, offerId }, deps 
 }
 
 // Session accounting only: the global budget is reserved before signing.
+function attemptExpired(intent, now = Date.now()) {
+  if (!intent?.expiry) return false;
+  const until = Number(String(intent.expiry));
+  if (!Number.isFinite(until)) return false;
+  // Expiry may be stored in ms; if it looks like seconds, scale it.
+  const ms = until < 1e12 ? until * 1000 : until;
+  return ms <= now;
+}
+
 async function releaseBudget(store, price) {
   await withKeyLock("global:budget", async () => {
     const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
@@ -107,7 +116,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   if (!session || !sessionIsUsable(session)) return json(401, { error: "session expired; start a new one" });
 
   // Duplicate requests, including ones racing each other, land on one intent.
-  const existing = await store.get(key);
+  let existing = await store.get(key);
   if (existing?.state === "finalized" && deps.grantIsOurs(existing.grant, { offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
     await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: existing.transaction });
     return json(200, { recovered: true, transaction: existing.transaction, finality: "finalized", grant: existing.grant });
@@ -140,13 +149,23 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     return json(202, { pending: true, state: result.state, message: "a transaction was signed and its fate is being reconciled; nothing new will be sent" });
   }
   if (existing?.state === "not-landed") {
-    // Keep looking: an accepted transaction can finalize later. Never re-sign.
+    // Keep looking: an accepted transaction can finalize later. Never re-sign
+    // while it still could land; only release it once its signed expiry is past.
     const result = await deps.reconcileUnknown({ store, key, offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd });
     if (result.state === "finalized") {
       await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
     }
-    return json(409, { error: "a previous attempt may still be in flight; not buying again", state: result.state });
+    if (!attemptExpired(existing)) {
+      return json(409, { error: "a previous attempt may still be in flight; not buying again", state: result.state });
+    }
+    // The signed transaction can no longer land, so its budget is released and a
+    // fresh attempt is allowed.
+    if (!existing.released) {
+      await releaseBudget(store, existing.priceMicroCcd ?? CONFIG.priceMicroCcd);
+      await store.set(key, { ...existing, state: "expired-attempt", released: true, at: new Date().toISOString() });
+    }
+    existing = null;
   }
   if (existing?.state === "finalized-unlinked" || existing?.state === "consumed-no-grant") {
     // Re-read the chain: an unlinked state can be a transient read, not a verdict.

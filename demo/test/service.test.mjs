@@ -419,3 +419,34 @@ test("a submission that fails before broadcast returns the global reservation", 
   const global = await store.get("global:spend");
   assert.equal(global.spentMicroCcd, "0", "no transaction was sent, so nothing is reserved");
 });
+
+test("an uncertain attempt becomes retryable once its signed expiry has passed", async () => {
+  const s1 = session();
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: {
+      [key]: {
+        sessionId: s1.id, offerId: 5, brief: paidBrief, state: "not-landed",
+        nonce: "4", expiry: String(Date.now() - 60_000), priceMicroCcd: "1000000",
+      },
+    },
+  });
+  let signs = 0;
+  const d = deps({
+    reconcileUnknown: async () => ({ state: "not-landed" }),
+    submitPurchase: async ({ store: st, key: k, intent }) => {
+      signs += 1;
+      await st.set(k, { ...intent, state: "sent", transaction: "tx-fresh" });
+      return { outcome: "sent", transaction: "tx-fresh" };
+    },
+    finalizeIntent: async ({ store: st, key: k }) => {
+      const it = await st.get(k);
+      await st.set(k, { ...it, state: "finalized", grant: grant() });
+      return { state: "finalized", transaction: "tx-fresh", grant: grant() };
+    },
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 1, "an expired attempt may be retried");
+  assert.equal(out.status ?? 200, 200);
+});
