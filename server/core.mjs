@@ -369,9 +369,11 @@ export async function reconcileUnknown({ store, key, offerId, price }) {
   if (!intent) return { state: "missing" };
   // A "signed" intent with no hash means we died between persisting identity and
   // persisting the broadcast: the outcome is unknown, not pending forever.
-  if (intent.state !== "unknown" && !(intent.state === "signed" && !intent.transaction)) {
-    return { state: intent.state };
-  }
+  const reconcilable =
+    intent.state === "unknown" ||
+    intent.state === "not-landed" ||
+    (intent.state === "signed" && !intent.transaction);
+  if (!reconcilable) return { state: intent.state };
 
   const grant = await readGrant(offerId);
   if (grantIsOurs(grant, { offerId })) {
