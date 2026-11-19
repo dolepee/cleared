@@ -104,14 +104,46 @@ function attemptExpired(intent, now = Date.now()) {
   return ms <= now;
 }
 
+// A claim on an intent is only a claim: if the process dies before it records a
+// signed identity, the claim goes stale and the purchase may proceed again.
+const CLAIM_TTL_MS = 120_000;
+const RECLAIMABLE = new Set(["rejected", "rejected-request", "expired-attempt"]);
+
+const claimExpired = (doc, now = Date.now()) => {
+  if (doc?.state !== "signing") return false;
+  const at = Date.parse(doc.at ?? "");
+  return !Number.isFinite(at) || now - at > CLAIM_TTL_MS;
+};
+
+// Only a claim that recorded no signed identity may be taken again: once an
+// identity exists, the bytes may be with the node and must be reconciled.
+const claimRetakable = (doc, now = Date.now()) => claimExpired(doc, now) && !doc.nonce;
+
 async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   // Re-read inside the lock: the snapshot taken before queueing may already be
   // stale, and the spend check must see the latest one.
   const session = await store.getSession(sessionId);
   if (!session || !sessionIsUsable(session)) return json(401, { error: "session expired; start a new one" });
 
+  // Serialise the whole session, not just the intent: two different offers in
+  // one session must not both pass the spend check on a stale snapshot.
   // Duplicate requests, including ones racing each other, land on one intent.
   let existing = await store.get(key);
+
+  if (existing?.state === "signing") {
+    // Only the request holding this claim may sign. A claim that has expired
+    // without recording an identity is not a transaction and can be retaken.
+    if (!claimExpired(existing)) {
+      return json(202, { pending: true, state: "signing", message: "this purchase is already being submitted; nothing new will be sent" });
+    }
+    if (existing.nonce) {
+      // Identity was written before broadcast: the outcome is unknown, and the
+      // branch below reconciles it rather than signing again.
+      await store.set(key, { ...existing, state: "unknown", at: new Date().toISOString() });
+      existing = await store.get(key);
+    }
+  }
+
   if (existing?.state === "finalized" && deps.grantIsOurs(existing.grant, { offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
     await commit(store, { sessionId: existing.sessionId ?? session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: existing.transaction });
     return json(200, { recovered: true, transaction: existing.transaction, finality: "finalized", grant: existing.grant });
@@ -210,7 +242,22 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   await store.set(intentAddress({ sessionId: session.id, offerId }), {
     key, offerId: Number(offerId), sessionId: session.id, brief, at: intent.at,
   });
-  await store.set(key, intent);
+
+  // Take the intent before signing. Two instances can both reach this point on
+  // a duplicate; only the one that wins the claim may put bytes on the chain.
+  const claim = await store.update(key, (doc) => {
+    if (!doc) return intent;
+    if (RECLAIMABLE.has(doc.state)) return intent;
+    if (claimRetakable(doc)) return intent;
+    return undefined;
+  });
+  if (!claim?.ok) {
+    const current = claim?.value ?? (await store.get(key));
+    if (current?.state === "signing") {
+      return json(202, { pending: true, state: "signing", message: "this purchase is already being submitted; nothing new will be sent" });
+    }
+    return json(409, { error: "this purchase is already in progress; nothing new will be sent", state: current?.state ?? null });
+  }
 
   let submitted;
   try {
@@ -279,7 +326,10 @@ async function settleGrant(store, deps, { entry, key, sessionId, tx, knownHash =
     entry = patched;
   }
 
-  const known = entry.transaction ?? tx ?? null;
+  // Only a hash this intent's own records name is trusted. A caller can put any
+  // `tx` on the query string, so an unverified one is never persisted or used to
+  // decide finality; without a proven hash the intent is reconciled instead.
+  const known = entry.transaction ?? knownHash ?? null;
   const hashless = !known;
   const reconcilable = hashless && (entry.state === "signed" || entry.state === "unknown" || entry.state === "not-landed");
 

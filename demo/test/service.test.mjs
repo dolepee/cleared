@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 
 import {
   checkPurchase, grantIsOurs, requiredScope, intentKey, sessionAllows, sessionIsUsable, buyerHex, CONFIG,
+  claimNonce, returnNonce,
 } from "../../server/core.mjs";
 import { handlePurchase, handleGrant, DEPS } from "../../server/routes.mjs";
 
@@ -531,6 +532,117 @@ test("a marker-only hash that finalized is one grant, one accounting entry and n
   const still = await store.getSession(s1.id);
   assert.equal(still.spentMicroCcd, 1_000_000, "a second poll must not charge again");
   assert.equal(still.purchases.length, 1);
+});
+
+test("a caller-supplied hash the store never recorded is not adopted", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signed", nonce: "8", priceMicroCcd: "1000000" } },
+  });
+  await store.set(`intent:${s1.id}:5`, { key, offerId: 5, sessionId: s1.id, brief: paidBrief });
+
+  let finalized = 0;
+  const d = deps({
+    finalizeIntent: async () => { finalized += 1; return { state: "finalized", transaction: "tx-foreign", grant: grant() }; },
+    reconcileUnknown: async () => ({ state: "not-landed" }),
+  });
+  const out = await handleGrant(store, { tx: "tx-foreign", offerId: 5, sessionId: s1.id }, d);
+  assert.equal(finalized, 0, "a hash no record names is never finalized");
+  assert.equal(out.status, 202);
+  assert.equal(JSON.parse(out.body).transaction, null, "and it is not echoed as this intent's transaction");
+  const stored = await store.get(key);
+  assert.equal(stored.transaction, undefined, "the arbitrary hash is not written onto the intent");
+});
+
+test("nonce claims are distinct across instances and a returned nonce is reused, never doubled", async () => {
+  const store = memStore();
+  const chain = async () => "5";
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 5n);
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 6n, "a second claim never reuses the first");
+
+  await returnNonce(store, 6n);
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 6n, "a nonce given back is handed out again, not skipped");
+
+  // A rollback that is no longer the top claim must not re-open an old nonce.
+  await returnNonce(store, 5n);
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 7n, "an old nonce is never handed out twice");
+});
+
+test("a second request cannot sign an intent another instance is already submitting", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: {
+      [key]: {
+        sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signing",
+        at: new Date().toISOString(), priceMicroCcd: "1000000",
+      },
+    },
+  });
+  let signs = 0;
+  const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-dup" }; } });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 0, "only the claim holder may sign");
+  assert.equal(out.status, 202);
+  assert.equal(JSON.parse(out.body).state, "signing");
+});
+
+test("a claim left by a process that never signed is taken again and signs once", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: {
+      [key]: {
+        sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signing",
+        at: new Date(Date.now() - 10 * 60_000).toISOString(), priceMicroCcd: "1000000",
+      },
+    },
+    "global:budget": { reservedMicroCcd: 0, spentMicroCcd: 0, reservations: {} },
+  });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async ({ store: st, key: k, intent }) => {
+      signs += 1;
+      await st.set(k, { ...intent, state: "sent", transaction: "tx-taken" });
+      return { outcome: "sent", transaction: "tx-taken" };
+    },
+    finalizeIntent: async () => ({ state: "finalized", transaction: "tx-taken", grant: grant() }),
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 1, "a stale claim that never recorded an identity may be retaken");
+  assert.equal(out.status ?? 200, 200);
+});
+
+test("a stale claim that recorded a signed identity reconciles instead of signing again", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: {
+      [key]: {
+        sessionId: s1.id, offerId: 5, brief: paidBrief, state: "signing", nonce: "9",
+        at: new Date(Date.now() - 10 * 60_000).toISOString(), priceMicroCcd: "1000000",
+      },
+    },
+    "global:budget": { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } },
+  });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-should-not" }; },
+    reconcileUnknown: async ({ store: st, key: k }) => {
+      const intent = await st.get(k);
+      await st.set(k, { ...intent, state: "finalized", transaction: "tx-rec", grant: grant() });
+      return { state: "finalized", transaction: "tx-rec", grant: grant() };
+    },
+  });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 0, "a recorded identity is never re-signed");
+  assert.equal(out.status ?? 200, 200);
+  assert.equal(JSON.parse(out.body).reconciled, true);
 });
 
 test("recovery cannot be steered onto another session's intent", async () => {
