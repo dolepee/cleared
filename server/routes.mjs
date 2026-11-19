@@ -198,6 +198,13 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
   }
   if (result.state === "rejected") {
+    // No licence was bought, so give the reserved budget back. Gas is burnt, but
+    // the budget guards licences, not fees.
+    await withKeyLock("global:budget", async () => {
+      const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
+      const remaining = BigInt(global.spentMicroCcd ?? 0) - BigInt(offer.price);
+      await store.set("global:spend", { spentMicroCcd: String(remaining > 0n ? remaining : 0n) });
+    });
     return json(409, { error: "the purchase transaction was rejected; the licence was not bought", transaction: result.transaction, reject: result.reject });
   }
   return json(202, { pending: true, transaction: submitted.transaction, message: "submitted; not finalized yet" });

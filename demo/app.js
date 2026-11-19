@@ -335,6 +335,7 @@ if (buyButton) {
         }
         adoptGrant(settled.grant, settled.transaction);
         refreshGrantUI();
+        renderPlan(currentPlan());
         if (state) state.textContent = `Finalized in ${settled.transaction}. Grant recovered for offer ${settled.grant.offerId}.`;
         await verifyClip();
         return;
@@ -346,6 +347,7 @@ if (buyButton) {
       window.localStorage?.setItem("cleared.lastTx", result.transaction ?? "");
       adoptGrant(result.grant, result.transaction);
       refreshGrantUI();
+      renderPlan(currentPlan());
       await verifyClip();
     } catch (e) {
       if (state) state.textContent = `No payment was attempted: ${e.message}`;
@@ -392,6 +394,7 @@ async function recoverGrant() {
     if (!body.grant) return null;
     adoptGrant(body.grant, body.transaction ?? tx);
     refreshGrantUI();
+    renderPlan(currentPlan());
     await verifyClip();
     return body;
   } catch {
