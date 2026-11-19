@@ -254,15 +254,48 @@ export async function findOurPurchase(offerId, price) {
 
 // --- signing ---------------------------------------------------------------
 
+// One writer at a time inside this process; across instances the claim below is
+// what actually holds, because two processes would each have their own queue.
 let signQueue = Promise.resolve();
-// Next nonce we have handed out. The chain nonce only advances on finality, so
-// two submissions in quick succession would otherwise reuse one nonce.
-let reservedNonce = null;
 
 function withSignerLock(fn) {
   const run = signQueue.then(fn, fn);
   signQueue = run.then(() => undefined, () => undefined);
   return run;
+}
+
+/**
+ * Claim the next account nonce in the shared store.
+ *
+ * The chain nonce only advances on finality, so two submissions in quick
+ * succession would otherwise reuse one nonce, and in the deployed path they can
+ * come from different instances with no shared memory. The counter is kept with
+ * a compare-and-set, so each claim that wins the race gets a distinct value and
+ * a claim is never handed out twice.
+ */
+export async function claimNonce(store, { readChainNonce = accountNonce } = {}) {
+  const chain = BigInt(await readChainNonce());
+  let claimed = chain;
+  const result = await store.update("signer:nonce", (doc) => {
+    const floor = doc?.next ? BigInt(doc.next) : 0n;
+    const next = chain > floor ? chain : floor;
+    claimed = next;
+    return { next: (next + 1n).toString(), at: new Date().toISOString() };
+  });
+  if (!result?.ok) throw new Error("could not claim a transaction nonce; nothing was signed");
+  return claimed;
+}
+
+/**
+ * Give a nonce back when nothing was signed with it, but only if no later claim
+ * has taken the next value: a rollback must never hand the same nonce out twice.
+ */
+export async function returnNonce(store, nonce) {
+  await store.update("signer:nonce", (doc) => {
+    if (!doc?.next) return undefined;
+    if (BigInt(doc.next) !== BigInt(nonce) + 1n) return undefined;
+    return { ...doc, next: BigInt(nonce).toString(), at: new Date().toISOString() };
+  });
 }
 
 export function signingKey() {
@@ -326,9 +359,7 @@ export class UncertainOutcome extends Error {
  */
 export async function submitPurchase({ store, key, intent, offerId, price }) {
   return withSignerLock(async () => {
-    const chainNonce = await accountNonce();
-    const current = reservedNonce !== null && reservedNonce > chainNonce ? reservedNonce : chainNonce;
-    reservedNonce = current + 1n;
+    const current = await claimNonce(store);
     let identity;
     let broadcast;
     try {
@@ -336,8 +367,8 @@ export async function submitPurchase({ store, key, intent, offerId, price }) {
       await store.set(key, { ...intent, ...identity, state: "signed", signedAt: new Date().toISOString() }); // before the bytes leave
     } catch (e) {
       // Nothing left the process, so the nonce was never consumed: give the
-      // reservation back rather than leaving a gap that blocks later purchases.
-      reservedNonce = current;
+      // claim back rather than leaving a gap that blocks later purchases.
+      await returnNonce(store, current);
       throw e;
     }
 
