@@ -7,6 +7,15 @@ When the pool is empty the page says so and charges nothing.
 ## What "bounded" means
 
 - At most **3 unsold offers** in the pool (`CLEARED_POOL_TARGET`).
+- The bound is a **slot counter**, not a count of rows: registering an offer
+  spends a slot atomically, so two refill runs at once cannot overshoot the
+  target, and a retried registration costs nothing because the offer is already
+  registered.
+- A sold, expired, revoked or vanished offer returns its slot exactly once. That
+  happens during `/api/admin/pool`'s own scan as well as when a browser asks for
+  an offer, so a refill never has to wait for traffic.
+- A store upgraded from a version without the counter bootstraps it from the
+  offers already registered, so an existing pool can still be refilled.
 - At most **2 offers created per invocation**, and only when the pool is below target.
 - Price is fixed at **1.00 test CCD**; scope is fixed at `paid-social:EU:30d`;
   the clip hash is the served clip's SHA-256. None of these are arguments.

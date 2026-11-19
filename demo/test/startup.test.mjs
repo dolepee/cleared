@@ -542,3 +542,12 @@ test("a depleted pool refuses to buy and says so plainly", async () => {
   assert.match(dom.el("buy-missing-fine").textContent, /no unsold creator-approved offer/i);
   assert.match(dom.el("clip-status").textContent, /no offer available/i);
 });
+
+test("a first visit asks for one session, not two", async () => {
+  // Recovery and allocation both need a session; issuing two for one page load
+  // would rate-count the visitor twice and let the offer be allocated under a
+  // session the retained cookie does not name.
+  const { dom } = await start({ clipBytes, config });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(dom.calls.filter((call) => call === "/api/session").length, 1);
+});
