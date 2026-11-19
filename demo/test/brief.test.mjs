@@ -72,3 +72,13 @@ test("changing the brief changes the decision, and the spend follows it", () => 
   assert.equal(organic.decisions.find((d) => d.id === "clip").status, "covered");
   assert.equal(paid.decisions.find((d) => d.id === "clip").status, "purchase");
 });
+
+test("a grant already held for the requested scope is coverage, not a second purchase", () => {
+  const plan = planForBrief({ use: "paid", market: "EU", termDays: 30 }, { heldScopes: { clip: "paid-social:EU:30d" } });
+  assert.equal(plan.spendMicroCcd, 0);
+  assert.equal(plan.purchases.length, 0);
+  assert.equal(plan.decisions.find((d) => d.id === "clip").status, "covered");
+
+  const other = planForBrief({ use: "paid", market: "GB", termDays: 30 }, { heldScopes: { clip: "paid-social:EU:30d" } });
+  assert.equal(other.decisions.find((d) => d.id === "clip").status, "unsupported", "a different scope is still not covered");
+});

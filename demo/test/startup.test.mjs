@@ -271,3 +271,21 @@ test("an unsupported brief refuses to buy anything", async () => {
   assert.equal(dom.el("buy-missing").textContent, "Cannot buy this brief");
   assert.match(dom.el("buy-missing-fine").textContent, /No payment/);
 });
+
+test("an unsupported brief is never described as already covered", async () => {
+  const { dom } = await start({ clipBytes, config: { ...config, grants: {} } });
+  await new Promise((r) => setTimeout(r, 20));
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-use").fire("change");
+  assert.match(dom.el("spend").textContent, /cannot be cleared/);
+  assert.doesNotMatch(dom.el("spend").textContent, /already covered/);
+});
+
+test("a configured grant for the same scope counts as coverage, not a second buy", async () => {
+  const { dom } = await start({ clipBytes, config });
+  await new Promise((r) => setTimeout(r, 20));
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+  assert.match(dom.el("spend").textContent, /0\.00 test CCD/);
+  assert.equal(dom.el("buy-missing").disabled, true);
+});

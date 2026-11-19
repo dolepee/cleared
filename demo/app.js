@@ -245,7 +245,9 @@ function renderPlan(plan) {
   }
   const spendEl = document.getElementById("spend");
   if (spendEl) {
-    spendEl.textContent = plan.spendMicroCcd === 0
+    spendEl.textContent = plan.blocked
+      ? "Spend: 0.00 test CCD — this brief cannot be cleared, so nothing is bought"
+      : plan.spendMicroCcd === 0
       ? "Spend: 0.00 test CCD — this brief is already covered"
       : `Spend: ${(plan.spendMicroCcd / 1_000_000).toFixed(2)} test CCD for ${plan.purchases.map((p) => p.title).join(", ")}`;
   }
@@ -274,7 +276,9 @@ function renderPlan(plan) {
 }
 
 function currentPlan() {
-  return planForBrief(readBrief());
+  const held = {};
+  if (clipGrant?.scope) held.clip = clipGrant.scope;
+  return planForBrief(readBrief(), { heldScopes: held });
 }
 
 for (const id of ["brief-use", "brief-market", "brief-term"]) {
