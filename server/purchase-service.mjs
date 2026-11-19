@@ -82,7 +82,7 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "POST" && url.pathname === "/api/admin/pool") {
       const body = (await readJson(req)) ?? {};
-      return send(res, await handlePoolAdmin(store, { token: req.headers["x-cleared-admin"], offers: body.offers }));
+      return send(res, await handlePoolAdmin(store, { token: req.headers["x-cleared-admin"], offers: body.offers, release: body.release }));
     }
     if (url.pathname === "/api/health") return send(res, await handleHealth());
 
