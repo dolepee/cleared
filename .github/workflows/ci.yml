@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Contract and registry fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+          targets: wasm32v1-none
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            target
+          key: cargo-${{ runner.os }}-1.89-${{ hashFiles('**/Cargo.lock') }}
+
+      # The unlocked install resolves crates that need rustc 1.88/1.89; --locked
+      # keeps the tool's own dependency set within what this toolchain supports.
+      - name: Install cargo-concordium
+        run: |
+          if ! command -v cargo-concordium >/dev/null 2>&1; then
+            cargo install cargo-concordium --version 5.0.0 --locked
+          fi
+          cargo concordium --version
+
+      # Rebuilds build/cleared.wasm.v1 and build/mock_registry.wasm.v1 before
+      # running the tests, and fails if fewer than 13 tests actually execute.
+      - name: Build Wasm fixtures and run contract tests
+        run: ./scripts/ci.sh
+
+  node-dependencies:
+    name: Script dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install from lockfile
+        run: npm ci
+      - name: Verify the scripts' dependencies import (nothing is signed)
+        run: node scripts/check-sdk.mjs
+
+  demo:
+    name: Demo manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Manifest and page-startup tests
+        run: node --test demo/test/manifest.test.mjs demo/test/startup.test.mjs
