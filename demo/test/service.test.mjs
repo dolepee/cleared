@@ -1022,20 +1022,73 @@ test("the operator cannot release a live claim", async () => {
   }
 });
 
-test("an operator registers created offers and refuses ones that are not the approved shape", async () => {
-  const store = memStore({ sessions: {}, intents: {} });
-  const d = allocDeps([9, 10]);
+test("registration validates the offer shape before it is admitted", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
   process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
   try {
-    const out = await handlePoolAdmin(store, { token: "t", offers: [9, 10, 11] }, d);
-    assert.equal(out.status, 200);
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 40) return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294, scope: "paid-social:GB:30d" };
+        if (n === 41) return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294, price: 5_000_000 };
+        return { ...liveOffer, offerId: n, creator: "cd".repeat(32), tokenId: 1294 };
+      },
+    });
+    const out = await handlePoolAdmin(store, { token: "t", offers: [40, 41, 42] }, d);
     const body = JSON.parse(out.body);
-    assert.deepEqual(body.accepted, [9, 10]);
-    assert.deepEqual(body.rejected.map((r) => r.id), [11], "an offer that does not exist is not registered");
-    assert.deepEqual((await store.get("pool:offers")).offers, [9, 10]);
+    assert.deepEqual(body.accepted, [42]);
+    assert.equal(body.rejected.length, 2);
+    assert.equal(body.live, 1);
   } finally {
     delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
   }
+});
+
+test("capacity is derived from the pool row, so overlapping registrations cannot overshoot", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    await Promise.all([
+      handlePoolAdmin(store, { token: "t", offers: [20, 21] }, d),
+      handlePoolAdmin(store, { token: "t", offers: [22, 23] }, d),
+    ]);
+    const row = await store.get("pool:offers");
+    const live = row.offers.filter((o) => o.state === "live");
+    assert.equal(live.length, 2, "the target holds across concurrent registrations");
+    assert.equal((await store.get("pool:slots")), null, "no separate counter exists to drift");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a sold offer is marked dead in the same row and frees capacity", async () => {
+  const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+  const sid = "s".repeat(32);
+  store.sessions.set(sid, { ...session(1_000_000), id: sid });
+  const d = deps({
+    readOffer: async (id) => (Number(id) === 9
+      ? { ...liveOffer, offerId: 9, purchasedBy: "ab".repeat(32) }
+      : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+  });
+  await handleOffer(store, { sessionId: sid }, d);
+  const row = await store.get("pool:offers");
+  assert.equal(row.offers.find((o) => Number(o.id) === 9).state, "dead");
+  assert.equal(row.offers.filter((o) => o.state === "live").length, 1, "one live offer remains");
+});
+
+test("a pool row from before the rewrite still works", async () => {
+  const store = memStore({ intents: { "pool:offers": { offers: [9, 10] } } });
+  const sid = "u".repeat(32);
+  store.sessions.set(sid, { ...session(1_000_000), id: sid });
+  const out = await handleOffer(store, { sessionId: sid }, allocDeps([9, 10]));
+  assert.equal(out.status, 200, "a bare id list is read as live offers");
 });
 
 test("a session that already bought gets no second allocation", async () => {
@@ -1122,69 +1175,3 @@ test("registration is bounded by pool slots across overlapping runs", async () =
   }
 });
 
-test("a sold offer returns its slot once", async () => {
-  const store = memStore({ intents: { "pool:offers": { offers: [9, 10] }, "pool:slots": { available: 0 } }, sessions: { ["s".repeat(32)]: { ...session(1_000_000), id: "s".repeat(32) } } });
-  const d = deps({ readOffer: async (id) => (Number(id) === 9 ? { ...liveOffer, offerId: 9, purchasedBy: "ab".repeat(32) } : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
-  await handleOffer(store, { sessionId: "s".repeat(32) }, d);
-  const slots = (await store.get("pool:slots"))?.available;
-  assert.equal(slots, 1, "the dead offer frees one slot");
-  await handleOffer(store, { sessionId: "s".repeat(32) }, d);
-  assert.equal((await store.get("pool:slots"))?.available, 1, "and only once");
-});
-
-test("a pool that predates the slot counter still refills", async () => {
-  // An upgrade finds offers registered by the previous version and no counter.
-  // Reading that absence as zero free slots would refuse the refill that fixes it.
-  const store = memStore({ intents: { "pool:offers": { offers: [9] } } });
-  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
-  process.env.CLEARED_ADMIN_TOKEN = "t";
-  try {
-    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
-    assert.equal(status.slots, 2, "two of three slots are free for one registered live offer");
-    const out = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [12, 13] }, d)).body);
-    assert.deepEqual(out.accepted, [12, 13]);
-    assert.equal(out.slots, 0);
-    assert.equal((await handlePoolStatus(store, { token: "t" }, d)).body.includes('"slots":0'), true);
-  } finally {
-    delete process.env.CLEARED_ADMIN_TOKEN;
-  }
-});
-
-test("the operator's own status scan returns the slot of a dead offer", async () => {
-  // No browser traffic is needed to free a slot: the scan that decides what is
-  // unsold is the same one that knows what is spent.
-  const store = memStore({ intents: { "pool:offers": { offers: [9, 10, 11] }, "pool:slots": { available: 0 } } });
-  const d = deps({
-    readOffer: async (id) => (Number(id) === 9
-      ? { ...liveOffer, offerId: 9, purchasedBy: "ab".repeat(32) }
-      : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
-  });
-  process.env.CLEARED_ADMIN_TOKEN = "t";
-  try {
-    const first = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
-    assert.deepEqual(first.unsold.map((u) => u.id), [10, 11]);
-    assert.equal(first.slots, 1, "the sold offer's slot is back before any browser asks");
-    const second = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
-    assert.equal(second.slots, 1, "and it is returned only once");
-  } finally {
-    delete process.env.CLEARED_ADMIN_TOKEN;
-  }
-});
-
-test("a repeated or duplicated registration does not spend a second slot", async () => {
-  const store = memStore({ intents: {} });
-  const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
-  process.env.CLEARED_ADMIN_TOKEN = "t";
-  try {
-    const first = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [20, 20] }, d)).body);
-    assert.deepEqual(first.accepted, [20], "a duplicated id registers once");
-    assert.equal(first.slots, 2);
-    const retry = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [20] }, d)).body);
-    assert.deepEqual(retry.accepted, []);
-    assert.deepEqual(retry.rejected, [{ id: 20, reason: "already registered" }]);
-    assert.equal(retry.slots, 2, "a retried registration costs nothing");
-    assert.deepEqual((await store.get("pool:offers")).offers, [20]);
-  } finally {
-    delete process.env.CLEARED_ADMIN_TOKEN;
-  }
-});
