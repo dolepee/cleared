@@ -78,11 +78,15 @@ function manifest() {
   });
 }
 
-let clipGrant = grants.clip;
+// Only a grant this session bought or explicitly recovered may authorise
+// anything. A grant sitting in the shipped config is data, not permission: it
+// must never turn a judge's paid brief into "already covered".
+let clipGrant = grants.clip?.source === "session" ? grants.clip : null;
+const sessionGrant = () => Boolean(clipGrant) && clipGrant.source === "session";
 
 // Expiry decides whether this grant can authorise media at all. Checked when the
 // clip is verified and again at export, because the page can sit open past it.
-const grantCoversMedia = () => Boolean(clipGrant) && grantIsActive(clipGrant);
+const grantCoversMedia = () => sessionGrant() && grantIsActive(clipGrant);
 
 // A grant is one asset, one market, one term. Playback is authorised only while
 // the grant is live *and* the brief on screen is inside that exact scope: a
@@ -109,6 +113,7 @@ function adoptGrant(grant, transaction) {
     transaction: transaction ?? grant.transaction ?? null,
     buyer: grant.buyer,
   };
+  adopted.source = "session";
   clipGrant = adopted;
   grants.clip = adopted;
   return adopted;
@@ -287,7 +292,7 @@ function renderPlan(plan) {
 
 function currentPlan() {
   const held = {};
-  if (clipGrant?.scope && grantIsActive(clipGrant)) held.clip = clipGrant.scope;
+  if (sessionGrant() && clipGrant?.scope && grantIsActive(clipGrant)) held.clip = clipGrant.scope;
   return planForBrief(readBrief(), { heldScopes: held });
 }
 
