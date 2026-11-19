@@ -1,5 +1,6 @@
 // HTTP routes shared by the local server and the deployed preview.
 import { randomBytes } from "node:crypto";
+import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
 import {
   CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
   newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
@@ -30,18 +31,20 @@ export async function issueSession(store, { ip = "unknown", now = Date.now() } =
   // Session issuance is budgeted and rate-limited, not free: a fresh session
   // must not reset the service's overall ability to spend.
   const bucket = Math.floor(now / 3_600_000);
-  const key = `issuance:${ip}:${bucket}`;
-  const issued = Number((await store.get(key))?.count ?? 0);
-  if (issued >= CONFIG.sessionsPerHour) return json(429, { error: "too many sessions from this client; try again later" });
-  await store.set(key, { count: issued + 1, at: new Date(now).toISOString() });
+  const counted = await countIssuance(store, { ip, bucket, limit: CONFIG.sessionsPerHour });
+  if (!counted.ok) return json(429, { error: counted.reason });
 
-  const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
-  if (BigInt(global.spentMicroCcd ?? 0) + BigInt(CONFIG.maxSpendPerSession) > BigInt(CONFIG.globalCapMicroCcd)) {
+  const global = (await store.get("global:budget")) ?? { spentMicroCcd: 0, reservedMicroCcd: 0 };
+  const committedSpend = BigInt(global.spentMicroCcd ?? 0) + BigInt(global.reservedMicroCcd ?? 0);
+  if (committedSpend + BigInt(CONFIG.maxSpendPerSession) > BigInt(CONFIG.globalCapMicroCcd)) {
     return json(429, { error: "this service has reached its testnet budget; no new sessions" });
   }
 
   const id = newSessionId();
-  const session = { id, createdAt: Date.now(), capMicroCcd: Number(CONFIG.maxSpendPerSession), spent: 0, purchases: [] };
+  const session = {
+    id, createdAt: now, capMicroCcd: Number(CONFIG.maxSpendPerSession),
+    spentMicroCcd: 0, reservedMicroCcd: 0, reservations: {}, purchases: [],
+  };
   await store.setSession(id, session);
   return json(200, { sessionId: id, capMicroCcd: session.capMicroCcd, contract: CONFIG.contract.toString(), priceMicroCcd: String(CONFIG.priceMicroCcd) }, {
     "set-cookie": `${BUYER_SESSION_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=21600`,
@@ -86,29 +89,6 @@ function attemptExpired(intent, now = Date.now()) {
   return ms <= now;
 }
 
-async function releaseBudget(store, price) {
-  await withKeyLock("global:budget", async () => {
-    const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
-    const remaining = BigInt(global.spentMicroCcd ?? 0) - BigInt(price);
-    await store.set("global:spend", { spentMicroCcd: String(remaining > 0n ? remaining : 0n) });
-  });
-}
-
-// Session accounting only: the global budget is reserved before signing.
-async function accountFinalized(store, session, { offerId, price, transaction }) {
-  if (!transaction) return session;
-  const fresh = (await store.getSession(session.id)) ?? session;
-  const already = (fresh.purchases ?? []).some((p) => p.transaction === transaction);
-  if (already) return fresh;
-  const updated = {
-    ...fresh,
-    spent: Number(fresh.spent ?? 0) + Number(price),
-    purchases: [...(fresh.purchases ?? []), { offerId, transaction }],
-  };
-  await store.setSession(fresh.id, updated);
-  return updated;
-}
-
 async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   // Re-read inside the lock: the snapshot taken before queueing may already be
   // stale, and the spend check must see the latest one.
@@ -118,7 +98,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   // Duplicate requests, including ones racing each other, land on one intent.
   let existing = await store.get(key);
   if (existing?.state === "finalized" && deps.grantIsOurs(existing.grant, { offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
-    await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: existing.transaction });
+    await commit(store, { sessionId: existing.sessionId ?? session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: existing.transaction });
     return json(200, { recovered: true, transaction: existing.transaction, finality: "finalized", grant: existing.grant });
   }
   if (existing?.state === "signed" && !existing.transaction) {
@@ -126,7 +106,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     // the outcome is unknown, so reconcile it. It is not pending for ever.
     const result = await deps.reconcileUnknown({ store, key, offerId, price: CONFIG.priceMicroCcd });
     if (result.state === "finalized") {
-      await accountFinalized(store, session, { offerId, price: CONFIG.priceMicroCcd, transaction: result.transaction });
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
     }
     return json(202, { pending: true, state: result.state, message: "no transaction hash was recorded; the outcome is being reconciled and nothing new will be sent" });
@@ -134,7 +114,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   if (existing?.state === "sent" || existing?.state === "pending") {
     const result = existing.transaction ? await deps.finalizeIntent({ store, key, offerId }) : { state: "pending" };
     if (result.state === "finalized") {
-      await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: result.transaction });
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
     }
     if (result.state === "rejected") return json(409, { error: "the purchase transaction was rejected", transaction: result.transaction, reject: result.reject });
@@ -143,7 +123,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   if (existing?.state === "unknown") {
     const result = await deps.reconcileUnknown({ store, key, offerId, price: CONFIG.priceMicroCcd });
     if (result.state === "finalized") {
-      await accountFinalized(store, session, { offerId, price: CONFIG.priceMicroCcd, transaction: result.transaction });
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
     }
     return json(202, { pending: true, state: result.state, message: "a transaction was signed and its fate is being reconciled; nothing new will be sent" });
@@ -153,7 +133,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     // while it still could land; only release it once its signed expiry is past.
     const result = await deps.reconcileUnknown({ store, key, offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd });
     if (result.state === "finalized") {
-      await accountFinalized(store, session, { offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: result.transaction });
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
     }
     if (!attemptExpired(existing)) {
@@ -162,7 +142,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     // The signed transaction can no longer land, so its budget is released and a
     // fresh attempt is allowed.
     if (!existing.released) {
-      await releaseBudget(store, existing.priceMicroCcd ?? CONFIG.priceMicroCcd);
+      await release(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd) });
       await store.set(key, { ...existing, state: "expired-attempt", released: true, at: new Date().toISOString() });
     }
     existing = null;
@@ -172,7 +152,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     if (existing.transaction && existing.offerId !== undefined) {
       const retry = await deps.finalizeIntent({ store, key, offerId: existing.offerId });
       if (retry.state === "finalized") {
-        await accountFinalized(store, session, { offerId: existing.offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd, transaction: retry.transaction });
+        await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId: existing.offerId, transaction: retry.transaction });
         return json(200, { transaction: retry.transaction, finality: "finalized", grant: retry.grant, reconciled: true });
       }
     }
@@ -185,18 +165,19 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     if (!existing) await store.set(key, { sessionId: session.id, offerId, brief, state: "rejected-request", reason: verdict.reason, at: new Date().toISOString() });
     return json(409, { error: verdict.reason });
   }
-  if ((session.attempts ?? 0) >= 3) return json(429, { error: "session attempt limit reached" });
-  if (!deps.sessionAllows(session, offer.price)) return json(429, { error: "session spend limit reached" });
+  // Attempts are counted atomically too: the cap must hold across instances.
+  const attempts = await store.update(`session:${session.id}`, (doc) => {
+    if (!doc) return undefined;
+    const used = Number(doc.attempts ?? 0);
+    if (used >= 3) throw new Refused("session attempt limit reached");
+    return { ...doc, attempts: used + 1 };
+  }).catch((e) => { if (e instanceof Refused) return { ok: false, reason: e.reason }; throw e; });
+  if (attempts?.ok === false) return json(429, { error: attempts.reason });
 
-  // Reserve the global budget under a global lock: two sessions must not both
-  // pass on the last remaining headroom of the same snapshot.
-  const reserved = await withKeyLock("global:budget", async () => {
-    const global = (await store.get("global:spend")) ?? { spentMicroCcd: "0" };
-    if (BigInt(global.spentMicroCcd ?? 0) + BigInt(offer.price) > BigInt(CONFIG.globalCapMicroCcd)) return false;
-    await store.set("global:spend", { spentMicroCcd: String(BigInt(global.spentMicroCcd ?? 0) + BigInt(offer.price)) });
-    return true;
-  });
-  if (!reserved) return json(429, { error: "this service has reached its testnet budget" });
+  // Hold the price against both caps before anything is signed. The reservation
+  // is keyed by intent, so a retry of this intent finds it already held.
+  const reservation = await reserve(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, globalCap: Number(CONFIG.globalCapMicroCcd) });
+  if (!reservation.ok) return json(429, { error: reservation.reason });
 
   const intent = {
     sessionId: session.id, offerId, brief, scope: verdict.scope,
@@ -205,22 +186,18 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
   };
   await store.set(key, intent);
 
-  session.attempts = (session.attempts ?? 0) + 1;
-  await store.setSession(session.id, session);
-
   let submitted;
   try {
     submitted = await deps.submitPurchase({ store, key, intent, offerId, price: offer.price });
   } catch (e) {
-    // Definitively pre-broadcast: give the reservation back so transient failures
-    // cannot quietly exhaust the service's budget.
-    await releaseBudget(store, offer.price);
+    // Definitively pre-broadcast: nothing was signed or sent, so release.
+    await release(store, { sessionId: session.id, intentKey: key, price: Number(offer.price) });
     return json(502, { error: `no transaction was sent: ${e.message}` });
   }
   if (submitted.outcome === "unknown") {
     const result = await deps.reconcileUnknown({ store, key, offerId, price: offer.price });
     if (result.state === "finalized") {
-      await accountFinalized(store, session, { offerId, price: offer.price, transaction: result.transaction });
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, transaction: result.transaction });
       return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
     }
     return json(202, { pending: true, state: result.state, message: "broadcast reply was lost; reconciling without sending another payment" });
@@ -228,15 +205,14 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
 
   const result = await deps.finalizeIntent({ store, key, offerId });
   if (result.state === "finalized") {
-    // Only a licence actually bought counts against the spend cap, and it is
-    // charged once per transaction however many times it is observed.
-    await accountFinalized(store, session, { offerId, price: offer.price, transaction: result.transaction });
+    // The reservation becomes spend exactly once, keyed by intent.
+    await commit(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, transaction: result.transaction });
     return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
   }
   if (result.state === "rejected") {
-    // No licence was bought, so give the reserved budget back. Gas is burnt, but
-    // the budget guards licences, not fees.
-    await releaseBudget(store, offer.price);
+    // No licence was bought, so give the reservation back. Gas is burnt, but the
+    // budget guards licences, not fees.
+    await release(store, { sessionId: session.id, intentKey: key, price: Number(offer.price) });
     return json(409, { error: "the purchase transaction was rejected; the licence was not bought", transaction: result.transaction, reject: result.reject });
   }
   return json(202, { pending: true, transaction: submitted.transaction, message: "submitted; not finalized yet" });
@@ -263,14 +239,13 @@ export async function handleGrant(store, { tx, offerId, sessionId }, deps = DEPS
   if (entry.state === "sent" || entry.state === "pending" || entry.state === "signed" || entry.state === "finalized-unlinked") {
     const result = await deps.finalizeIntent({ store, key, offerId: entry.offerId });
     if (result.state === "finalized") {
-      session = entry.sessionId ? await store.getSession(entry.sessionId) : null;
-      if (session) {
-        await accountFinalized(store, session, {
-          offerId: entry.offerId,
-          price: entry.priceMicroCcd ?? CONFIG.priceMicroCcd,
-          transaction: result.transaction,
-        });
-      }
+      await commit(store, {
+        sessionId: entry.sessionId ?? sessionId,
+        intentKey: key,
+        price: Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd),
+        offerId: entry.offerId,
+        transaction: result.transaction,
+      });
       return json(200, { transaction: tx, finality: "finalized", grant: result.grant });
     }
     if (result.state === "rejected") return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx, reject: result.reject });

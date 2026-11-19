@@ -23,10 +23,27 @@ const check = (over = {}) =>
 function memStore(seed = {}) {
   const intents = new Map(Object.entries(seed.intents ?? {}));
   const sessions = new Map(Object.entries(seed.sessions ?? {}));
+  const all = () => new Map([...sessions, ...intents]);
   return {
     intents, sessions,
-    async get(k) { return intents.get(k) ?? null; },
-    async set(k, v) { intents.set(k, v); },
+    async get(k) { return all().get(k) ?? null; },
+    async set(k, v) { all().set(k, v); if (k.startsWith("session:")) sessions.set(k.slice(8), v); else intents.set(k, v); },
+    async update(k, mutate) {
+      const map = k.startsWith("session:") ? sessions : intents;
+      const key = k.startsWith("session:") ? k.slice(8) : k;
+      const current = map.get(key) ?? null;
+      const next = mutate(current);
+      if (next === undefined) return { ok: false, value: current };
+      map.set(key, next);
+      return { ok: true, value: next };
+    },
+    async create(k, v) {
+      const map = k.startsWith("session:") ? sessions : intents;
+      const key = k.startsWith("session:") ? k.slice(8) : k;
+      if (map.has(key)) return false;
+      map.set(key, v);
+      return true;
+    },
     async getSession(id) { return sessions.get(id) ?? null; },
     async setSession(id, v) { sessions.set(id, v); },
     async findByTransaction(tx) {
@@ -47,7 +64,7 @@ function deps(over = {}) {
 }
 
 function session(cap = 1_000_000) {
-  return { id: "s".repeat(32), createdAt: Date.now(), capMicroCcd: cap, spent: 0, purchases: [] };
+  return { id: "s".repeat(32), createdAt: Date.now(), capMicroCcd: cap, spent: 0, spentMicroCcd: 0, reservedMicroCcd: 0, reservations: {}, purchases: [] };
 }
 
 test("a matching brief, offer, scope, hash and amount is authorised", () => {
@@ -416,8 +433,8 @@ test("a submission that fails before broadcast returns the global reservation", 
   });
   const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 502);
-  const global = await store.get("global:spend");
-  assert.equal(global.spentMicroCcd, "0", "no transaction was sent, so nothing is reserved");
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "no transaction was sent, so nothing is reserved");
 });
 
 test("an uncertain attempt becomes retryable once its signed expiry has passed", async () => {
@@ -449,4 +466,68 @@ test("an uncertain attempt becomes retryable once its signed expiry has passed",
   const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1, "an expired attempt may be retried");
   assert.equal(out.status ?? 200, 200);
+});
+
+test("a reservation lost in a write race is retried, not double spent", async () => {
+  const { reserve } = await import("../../server/budget.mjs");
+  const backing = new Map();
+  let conflicts = 0;
+
+  const store = {
+    async get(k) { return backing.get(k) ?? null; },
+    async set(k, v) { backing.set(k, v); },
+    // Simulate another instance winning the write on the first attempt.
+    async update(k, mutate) {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const current = backing.get(k) ?? null;
+        const next = mutate(current);
+        if (next === undefined) return { ok: false, value: current };
+        if (k === "global:budget" && conflicts === 0) {
+          conflicts += 1;
+          backing.set(k, { ...next, spentMicroCcd: (next.spentMicroCcd ?? 0) + 0 }); // pretend a rival wrote
+          continue;
+        }
+        backing.set(k, next);
+        return { ok: true, value: next };
+      }
+      return { ok: false, value: backing.get(k) ?? null };
+    },
+    async create(k, v) { if (backing.has(k)) return false; backing.set(k, v); return true; },
+  };
+
+  backing.set("session:a", { id: "a", capMicroCcd: 1_000_000, spentMicroCcd: 0, reservedMicroCcd: 0, reservations: {}, purchases: [] });
+  const out = await reserve(store, { sessionId: "a", intentKey: "intent-1", price: 1_000_000, offerId: 5, globalCap: 1_000_000 });
+  assert.equal(out.ok, true, "the retry succeeds");
+  assert.equal(backing.get("global:budget").reservedMicroCcd, 1_000_000);
+
+  const again = await reserve(store, { sessionId: "a", intentKey: "intent-1", price: 1_000_000, offerId: 5, globalCap: 1_000_000 });
+  assert.equal(again.ok, true, "same intent is idempotent");
+  assert.equal(backing.get("global:budget").reservedMicroCcd, 1_000_000, "not reserved twice");
+});
+
+test("a reservation is held while pending and committed once on finality", async () => {
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  let signs = 0;
+  const d = deps({
+    submitPurchase: async ({ store: st, key, intent }) => {
+      signs += 1;
+      await st.set(key, { ...intent, state: "sent", transaction: "tx-hold" });
+      return { outcome: "sent", transaction: "tx-hold" };
+    },
+    finalizeIntent: async ({ store: st, key }) => {
+      const it = await st.get(key);
+      return { state: "pending", transaction: it.transaction };
+    },
+  });
+
+  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 1);
+  const globalWhilePending = await store.get("global:budget");
+  assert.equal(globalWhilePending.reservedMicroCcd, 1_000_000, "spend is held while pending, not unbooked");
+
+  // A different offer in the same session cannot spend the held money.
+  const second = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  assert.equal(signs, 1, "the held reservation blocks a second signature");
+  assert.equal(second.status, 429);
 });
