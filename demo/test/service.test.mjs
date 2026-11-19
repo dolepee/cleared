@@ -556,18 +556,20 @@ test("a caller-supplied hash the store never recorded is not adopted", async () 
   assert.equal(stored.transaction, undefined, "the arbitrary hash is not written onto the intent");
 });
 
-test("nonce claims are distinct across instances and a returned nonce is reused, never doubled", async () => {
+test("nonce claims are distinct across instances, and a failed claim is refilled instead of skipped", async () => {
   const store = memStore();
   const chain = async () => "5";
   assert.equal(await claimNonce(store, { readChainNonce: chain }), 5n);
   assert.equal(await claimNonce(store, { readChainNonce: chain }), 6n, "a second claim never reuses the first");
 
-  await returnNonce(store, 6n);
-  assert.equal(await claimNonce(store, { readChainNonce: chain }), 6n, "a nonce given back is handed out again, not skipped");
-
-  // A rollback that is no longer the top claim must not re-open an old nonce.
+  // The first claim failed before signing while the second was already handed out.
   await returnNonce(store, 5n);
-  assert.equal(await claimNonce(store, { readChainNonce: chain }), 7n, "an old nonce is never handed out twice");
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 5n, "the hole is filled: the chain will not accept 6 without 5");
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 7n, "the outstanding claim keeps its own number");
+
+  // A returned top claim goes straight back and is never doubled.
+  await returnNonce(store, 7n);
+  assert.equal(await claimNonce(store, { readChainNonce: chain }), 7n);
 });
 
 test("a second request cannot sign an intent another instance is already submitting", async () => {

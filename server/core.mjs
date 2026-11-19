@@ -272,29 +272,48 @@ function withSignerLock(fn) {
  * come from different instances with no shared memory. The counter is kept with
  * a compare-and-set, so each claim that wins the race gets a distinct value and
  * a claim is never handed out twice.
+ *
+ * A claim that was never signed must not become a permanent hole: the chain only
+ * accepts the next nonce in sequence, so a skipped value would block every later
+ * transaction. Holes are remembered and handed out first.
  */
 export async function claimNonce(store, { readChainNonce = accountNonce } = {}) {
   const chain = BigInt(await readChainNonce());
-  let claimed = chain;
+  let claimed = null;
   const result = await store.update("signer:nonce", (doc) => {
+    const holes = (doc?.holes ?? [])
+      .map((h) => BigInt(h))
+      .filter((h) => h >= chain)
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (holes.length) {
+      claimed = holes[0];
+      return { ...doc, holes: holes.slice(1).map(String), at: new Date().toISOString() };
+    }
     const floor = doc?.next ? BigInt(doc.next) : 0n;
     const next = chain > floor ? chain : floor;
     claimed = next;
-    return { next: (next + 1n).toString(), at: new Date().toISOString() };
+    return { next: (next + 1n).toString(), holes: [], at: new Date().toISOString() };
   });
   if (!result?.ok) throw new Error("could not claim a transaction nonce; nothing was signed");
   return claimed;
 }
 
 /**
- * Give a nonce back when nothing was signed with it, but only if no later claim
- * has taken the next value: a rollback must never hand the same nonce out twice.
+ * Give a nonce back when nothing was signed with it. The top allocation returns
+ * to the counter; an older one is remembered as a hole and filled next, so the
+ * account never moves past a nonce that was never used.
  */
 export async function returnNonce(store, nonce) {
+  const n = BigInt(nonce);
   await store.update("signer:nonce", (doc) => {
-    if (!doc?.next) return undefined;
-    if (BigInt(doc.next) !== BigInt(nonce) + 1n) return undefined;
-    return { ...doc, next: BigInt(nonce).toString(), at: new Date().toISOString() };
+    if (!doc) return undefined;
+    const next = doc.next ? BigInt(doc.next) : 0n;
+    if (n + 1n >= next) {
+      return { ...doc, next: n.toString(), holes: doc.holes ?? [], at: new Date().toISOString() };
+    }
+    const holes = (doc.holes ?? []).map(String);
+    if (holes.includes(n.toString())) return undefined;
+    return { ...doc, holes: [...holes, n.toString()], at: new Date().toISOString() };
   });
 }
 
