@@ -88,6 +88,7 @@ function adoptGrant(grant, transaction) {
   const termDays = Number(String(grant.scope ?? "").split(":")[2]?.replace("d", "")) || 30;
   const grantedAt = new Date(grant.grantedAtMs ?? Date.now());
   const adopted = {
+    offerId: grant.offerId,
     assetHash: grant.assetHash,
     scope: grant.scope,
     paidMicroCcd: Number(grant.paid ?? 0),
@@ -298,7 +299,15 @@ if (buyButton) {
       });
       const result = await response.json();
       if (response.status === 202 || result.pending) {
-        window.localStorage?.setItem("cleared.lastTx", result.transaction ?? "");
+        if (!result.transaction) {
+          if (state) {
+            state.textContent =
+              "A transaction was signed but its hash was not recorded. Nothing new will be sent; reload later and the outcome will be reconciled.";
+          }
+          buyButton.disabled = true;
+          return;
+        }
+        window.localStorage?.setItem("cleared.lastTx", result.transaction);
         if (state) state.textContent = `Submitted in ${result.transaction}. Waiting for finality…`;
         const settled = await pollGrant(result.transaction);
         if (!settled) {
