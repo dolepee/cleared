@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import {
   checkPurchase, grantIsOurs, requiredScope, intentKey, sessionAllows, sessionIsUsable, buyerHex, CONFIG,
-  claimNonce, returnNonce,
+  claimNonce, returnNonce, decodeOffer,
 } from "../../server/core.mjs";
 import { handlePurchase, handleGrant, handleOffer, handlePoolAdmin, handlePoolStatus, DEPS } from "../../server/routes.mjs";
 
@@ -14,7 +14,7 @@ const paidBrief = { use: "paid", market: "EU", termDays: 30 };
 const OUR_BUYER = buyerHex();
 
 const liveOffer = {
-  active: true, purchasedBy: null, expiryMs: Date.now() + 60_000,
+  active: true, purchasedBy: null, expiryMs: Date.now() + 60_000, expectedNonce: 2, tokenId: 1294,
   scope: "paid-social:EU:30d", assetHash: clipHash, price: 1_000_000,
 };
 
@@ -81,7 +81,13 @@ const grant = (over = {}) => ({
 function paidSocialScope() { return "paid-social:EU:30d"; }
 
 function deps(over = {}) {
-  return { ...DEPS, clipHash, readOffer: async () => ({ ...liveOffer, offerId: 5 }), ...over };
+  return {
+    ...DEPS,
+    clipHash,
+    readOffer: async () => ({ ...liveOffer, offerId: 5 }),
+    readWalletNonce: async () => ({ ok: true, nonce: 2n }),
+    ...over,
+  };
 }
 
 function session(cap = 1_000_000) {
@@ -690,7 +696,13 @@ test("an uncertain broadcast is not resubmitted", async () => {
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "not-landed", nonce: "4" } },
   });
   let signs = 0;
-  const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; } });
+  const d = deps({
+    // The not-landed branch reconciles rather than signs: stub the reconciliation
+    // so this test never reaches a real node (it proved nothing about resubmission
+    // and turned the suite red whenever the registry was unreachable).
+    reconcileUnknown: async () => ({ state: "not-landed" }),
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; },
+  });
   const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second payment while the first may be in flight");
   assert.equal(out.status, 409);
@@ -1352,4 +1364,235 @@ test("registration uses the same eligibility gate as allocation", async () => {
     delete process.env.CLEARED_ADMIN_TOKEN;
     delete process.env.CLEARED_POOL_TARGET;
   }
+});
+
+test("the registry nonce is decoded strictly: 01 + u64 only", async () => {
+  const { decodeWalletNonce } = await import("../../server/core.mjs");
+  const framed = "01" + Buffer.from([2, 0, 0, 0, 0, 0, 0, 0]).toString("hex");
+  const ok = decodeWalletNonce(framed);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.nonce, 2n);
+
+  const zero = decodeWalletNonce("00" + Buffer.from([2, 0, 0, 0, 0, 0, 0, 0]).toString("hex"));
+  assert.equal(zero.ok, false);
+  assert.match(zero.reason, /tagged 00/);
+
+  assert.equal(decodeWalletNonce("020000000000000000").ok, false, "a wrong tag is refused");
+  assert.equal(decodeWalletNonce("01" + "02").ok, false, "a truncated response is refused");
+  assert.equal(decodeWalletNonce("").ok, false, "an empty response is refused");
+});
+
+test("an offer pinned to a stale wallet nonce is never allocated", async () => {
+  const store = withSessions(["x".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294, expectedNonce: 1 }),
+    readWalletNonce: async () => ({ ok: true, nonce: 2n }),
+  });
+  const out = await handleOffer(store, { sessionId: "x".repeat(32) }, d);
+  assert.equal(out.status, 409);
+  const body = JSON.parse(out.body);
+  assert.equal(body.depleted, true);
+  assert.match(JSON.stringify(body.tried), /stale wallet nonce/);
+  assert.equal(await store.get("offer-claim:9"), null, "no claim is taken for an unbuyable offer");
+});
+
+test("a stale pin is refused before signing, not after paying gas", async () => {
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  let signs = 0;
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294, expectedNonce: 1 }),
+    readWalletNonce: async () => ({ ok: true, nonce: 2n }),
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-never" }; },
+  });
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.parse(out.body).error, /stale wallet nonce/);
+  assert.equal(signs, 0);
+});
+
+test("registration refuses an offer pinned to a stale nonce", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294, expectedNonce: 1 }),
+      readWalletNonce: async () => ({ ok: true, nonce: 2n }),
+    });
+    const out = await handlePoolAdmin(store, { token: "t", offers: [9] }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.accepted, []);
+    assert.match(body.rejected[0].reason, /stale wallet nonce/);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
+
+test("the nonce decoder refuses trailing junk instead of truncating it", async () => {
+  const { decodeWalletNonce } = await import("../../server/core.mjs");
+  const good = "01" + Buffer.from([2, 0, 0, 0, 0, 0, 0, 0]).toString("hex");
+  assert.equal(decodeWalletNonce(good).ok, true);
+  // Buffer.from("…zz", "hex") would quietly stop at the bad digits and read as a
+  // perfectly good nonce, so these have to be refused before decoding.
+  assert.equal(decodeWalletNonce(good + "zz").ok, false, "junk after nine bytes is refused");
+  assert.equal(decodeWalletNonce(good + "f").ok, false, "a half-written ninth byte is refused");
+  assert.equal(decodeWalletNonce(good.slice(0, -1)).ok, false, "an odd number of hex digits is refused");
+  assert.equal(decodeWalletNonce("0200000000000000").ok, false, "a bare u64 without the framing byte is refused");
+  assert.equal(decodeWalletNonce("zz" + good.slice(2)).ok, false, "a non-hex tag is refused");
+});
+
+test("an unreachable registry on allocation is a refusal, not a crash", async () => {
+  const store = withSessions(["q".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+    readWalletNonce: async () => { throw new Error("node unreachable"); },
+  });
+  const out = await handleOffer(store, { sessionId: "q".repeat(32) }, d);
+  assert.equal(out.status, 409, "a failing nonce read refuses honestly instead of 500");
+  const body = JSON.parse(out.body);
+  assert.equal(body.depleted, true);
+  assert.match(JSON.stringify(body.tried), /wallet nonce unavailable/);
+  assert.equal(await store.get("offer-claim:9"), null, "an unread nonce claims nothing");
+});
+
+test("a pin that went stale frees pool capacity without a browser visiting", async () => {
+  // Codex P2 on 4ac8681: allocation marks the stale offer dead, but the operator's
+  // scan still called it unsold and reported no free slot, so a refill could not
+  // add a replacement until a browser happened to run the allocation branch.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294, expectedNonce: 2 }),
+      readWalletNonce: async () => ({ ok: true, nonce: 3n }),
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unsold, [], "a stale pin is not unsold");
+    assert.deepEqual(status.dead, [9, 10]);
+    assert.equal(status.slots, 2, "the scan itself returns the capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["dead", "dead"]);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a nonce the status scan cannot read is neither dead nor unsold", async () => {
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 2, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+      readWalletNonce: async () => { throw new Error("registry unreachable"); },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.dead, [], "an unread nonce never marks an offer dead");
+    assert.deepEqual(status.unsold, []);
+    assert.deepEqual(status.unreadable, [9, 10]);
+    assert.equal(status.slots, 0, "the offers keep their capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["live", "live"]);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("one unreadable nonce does not abort a registration batch", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: Number(id) === 9 ? 1294 : 1295 }),
+      readWalletNonce: async (tokenId) => {
+        if (Number(tokenId) === 1294) throw new Error("registry unreachable");
+        return { ok: true, nonce: 2n };
+      },
+    });
+    const out = await handlePoolAdmin(store, { token: "t", offers: [9, 10] }, d);
+    const body = JSON.parse(out.body);
+    assert.deepEqual(body.accepted, [10], "the readable offer is still registered");
+    assert.equal(body.rejected.length, 1);
+    assert.match(body.rejected[0].reason, /wallet nonce unavailable/);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+/** The wire form of `cleared.getOffer`, so a test can pin u64 values exactly. */
+function encodeOffer(over = {}) {
+  const {
+    creator = "cd".repeat(32), tokenId = 1294n, expectedNonce = 2n, assetHash = clipHash,
+    scope = "paid-social:EU:30d", price = 1_000_000n, expiryMs = 20_000_000_000_000n,
+    active = true, purchasedBy = null,
+  } = over;
+  const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
+  const scopeBytes = Buffer.from(scope, "utf8");
+  const scopeLen = Buffer.alloc(4); scopeLen.writeUInt32LE(scopeBytes.length);
+  const parts = [
+    Buffer.from(creator, "hex"), u64(tokenId), u64(expectedNonce), Buffer.from(assetHash, "hex"),
+    scopeLen, scopeBytes, u64(price), u64(expiryMs), Buffer.from([active ? 1 : 0]),
+  ];
+  parts.push(purchasedBy ? Buffer.concat([Buffer.from([1]), Buffer.from(purchasedBy, "hex")]) : Buffer.from([0]));
+  return Buffer.concat(parts).toString("hex");
+}
+
+test("a u64 offer keeps its exact token id and nonce beyond Number.MAX_SAFE_INTEGER", () => {
+  const big = 9007199254740993n; // 2^53 + 1: Number() rounds it down to 2^53
+  const offer = decodeOffer(encodeOffer({ tokenId: big, expectedNonce: big }));
+  assert.equal(offer.tokenId, big);
+  assert.equal(offer.expectedNonce, big);
+  assert.notEqual(offer.expectedNonce, BigInt(Number(big)), "a rounded value is not the same number");
+});
+
+test("allocation queries the exact token id, not a rounded one", async () => {
+  const big = 9007199254740993n;
+  const store = withSessions(["w".repeat(32)]);
+  let asked = null;
+  const d = deps({
+    readOffer: async () => decodeOffer(encodeOffer({ tokenId: big, expectedNonce: 2n })),
+    readWalletNonce: async (tokenId) => { asked = tokenId; return { ok: true, nonce: 2n }; },
+  });
+  const out = await handleOffer(store, { sessionId: "w".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(asked, big, "the registry is asked about the token the offer names");
+});
+
+test("a nonce one above a rounded match is still a stale pin", async () => {
+  // 2^53 + 1 and 2^53 are the same Number, so a rounded comparison would call
+  // this a match. The offer names one of them and the registry the other.
+  const pinned = 9007199254740993n;
+  const registry = 9007199254740992n;
+  assert.equal(Number(pinned), Number(registry), "precondition: Number loses the difference");
+  const store = withSessions(["v".repeat(32)]);
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294n, expectedNonce: pinned }),
+    readWalletNonce: async () => ({ ok: true, nonce: registry }),
+  });
+  const out = await handleOffer(store, { sessionId: "v".repeat(32) }, d);
+  assert.equal(out.status, 409);
+  assert.match(JSON.stringify(JSON.parse(out.body).tried), /stale wallet nonce/);
+});
+
+test("the campaign token gate compares exact u64 values, not rounded ones", async () => {
+  const { parseTokenId } = await import("../../server/core.mjs");
+  const big = 9007199254740993n; // 2^53 + 1
+  assert.equal(parseTokenId(String(big)), big, "the env value keeps its exact value");
+  assert.throws(() => parseTokenId("1294abc"), /decimal u64/);
+  assert.equal(parseTokenId("18446744073709551615"), 18446744073709551615n, "the u64 maximum itself is valid");
+  // A value the on-chain u64 cannot hold would otherwise start the service with a
+  // gate no real offer can satisfy, instead of reporting the configuration error.
+  assert.throws(() => parseTokenId("18446744073709551616"), /above the u64 maximum/);
+
+  const campaign = { ...config, tokenId: big };
+  const exact = checkPurchase({ brief: paidBrief, offerId: 5, offer: { ...liveOffer, offerId: 5, tokenId: big }, config: campaign, clipHash });
+  assert.equal(exact.ok, true, "the configured token is accepted");
+  // The two differ by one and are the same Number, so a rounded gate would pass this.
+  const nearMiss = checkPurchase({ brief: paidBrief, offerId: 5, offer: { ...liveOffer, offerId: 5, tokenId: 9007199254740992n }, config: campaign, clipHash });
+  assert.match(nearMiss.reason, /different agent token/);
 });
