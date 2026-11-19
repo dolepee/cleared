@@ -26,3 +26,4 @@ var/
 evidence/
 .vercel
 .env*
+supabase/.temp/

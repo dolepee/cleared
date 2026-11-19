@@ -30,7 +30,8 @@ export default async function handler(req, res) {
   try {
     let out;
     if (req.method === "POST" && path === "/session") {
-      out = await issueSession(getStore());
+      const ip = (req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || "unknown";
+      out = await issueSession(getStore(), { ip });
     } else if (req.method === "POST" && path === "/purchase") {
       const parsed = await body(req);
       out = await handlePurchase(getStore(), { ...parsed, sessionId: cookies(req).cleared_session ?? parsed.sessionId });

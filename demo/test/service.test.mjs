@@ -239,3 +239,79 @@ test("the configured buyer address is compared as its 32-byte address, not base5
   assert.match(hex, /^[0-9a-f]{64}$/);
   assert.equal(grantIsOurs({ offerId: 5, buyer: hex, assetHash: clipHash }, { offerId: 5, config }), true);
 });
+
+test("an offer from another creator or token is refused even if scope, hash and price match", () => {
+  const cfg = { ...config, creator: "cd".repeat(32), tokenId: 1294, offerAllowlist: [] };
+  const rogue = { ...liveOffer, offerId: 9, creator: "ee".repeat(32) };
+  const verdict = checkPurchase({ brief: paidBrief, offerId: 9, offer: rogue, config: cfg, clipHash });
+  assert.equal(verdict.ok, false);
+  assert.match(verdict.reason, /creator/);
+
+  const otherToken = { ...liveOffer, offerId: 9, creator: "cd".repeat(32), tokenId: 7 };
+  assert.match(
+    checkPurchase({ brief: paidBrief, offerId: 9, offer: otherToken, config: cfg, clipHash }).reason,
+    /different agent token/,
+  );
+
+  const approved = checkPurchase({ brief: paidBrief, offerId: 9, offer: { ...liveOffer, offerId: 9, creator: "cd".repeat(32), tokenId: 1294 }, config: cfg, clipHash });
+  assert.equal(approved.ok, true);
+});
+
+test("an offer outside the configured allowlist is refused", () => {
+  const cfg = { ...config, creator: null, tokenId: null, offerAllowlist: [8] };
+  assert.match(checkPurchase({ brief: paidBrief, offerId: 9, offer: { ...liveOffer, offerId: 9 }, config: cfg, clipHash }).reason, /approved list/);
+  assert.equal(checkPurchase({ brief: paidBrief, offerId: 8, offer: { ...liveOffer, offerId: 8 }, config: cfg, clipHash }).ok, true);
+});
+
+test("a session cannot spend its cap twice across two different offers", async () => {
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  let signs = 0;
+  const d = deps({
+    readOffer: async (id) => ({ ...liveOffer, offerId: id }),
+    submitPurchase: async ({ store: st, key, intent }) => {
+      signs += 1;
+      await new Promise((r) => setTimeout(r, 15));
+      await st.set(key, { ...intent, state: "sent", transaction: `tx-${intent.offerId}` });
+      return { outcome: "sent", transaction: `tx-${intent.offerId}` };
+    },
+    finalizeIntent: async ({ store: st, key }) => {
+      const it = await st.get(key);
+      await st.set(key, { ...it, state: "finalized", grant: grant({ offerId: it.offerId }) });
+      return { state: "finalized", transaction: it.transaction, grant: grant({ offerId: it.offerId }) };
+    },
+  });
+
+  const [a, b] = await Promise.all([
+    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d),
+  ]);
+  const outcomes = [a, b].map((r) => r.status);
+  assert.equal(signs, 1, "the second purchase must not sign once the cap is spent");
+  assert.ok(outcomes.includes(429), "one request is refused by the cap");
+});
+
+test("a finalized purchase is charged to its session exactly once", async () => {
+  const s1 = session(2_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const d = deps({
+    submitPurchase: async ({ store: st, key, intent }) => {
+      await st.set(key, { ...intent, state: "sent", transaction: "tx-once", priceMicroCcd: "1000000" });
+      return { outcome: "sent", transaction: "tx-once" };
+    },
+    finalizeIntent: async ({ store: st, key }) => {
+      const it = await st.get(key);
+      await st.set(key, { ...it, state: "finalized", grant: grant() });
+      return { state: "finalized", transaction: "tx-once", grant: grant() };
+    },
+  });
+
+  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const afterFirst = await store.getSession(s1.id);
+  assert.equal(afterFirst.spent, 1_000_000);
+
+  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const afterSecond = await store.getSession(s1.id);
+  assert.equal(afterSecond.spent, 1_000_000, "recovered finality is not charged twice");
+  assert.equal(afterSecond.purchases.length, 1);
+});
