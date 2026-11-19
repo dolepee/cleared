@@ -70,4 +70,16 @@ jobs:
         with:
           node-version: 22
       - name: Manifest and page-startup tests
-        run: node --test demo/test/manifest.test.mjs demo/test/startup.test.mjs
+        run: node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs
+  service:
+    name: Purchase service guards
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Service guard and state-machine tests
+        run: node --test demo/test/service.test.mjs

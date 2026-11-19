@@ -1,0 +1,458 @@
+// HTTP routes shared by the local server and the deployed preview.
+import { randomBytes } from "node:crypto";
+import { reserve, commit, release, countIssuance, Refused } from "./budget.mjs";
+import {
+  CONFIG, checkPurchase, readOffer, readGrant, grantIsOurs,
+  newSessionId, sessionIsUsable, sessionAllows, submitPurchase, finalizeIntent,
+  reconcileUnknown, intentKey, intentAddress, UncertainOutcome,
+} from "./core.mjs";
+
+/** Chain and signing dependencies, injectable so the state machine is testable. */
+export const DEPS = {
+  clipHash: CONFIG.clipHash,
+  checkPurchase,
+  readOffer,
+  readGrant,
+  submitPurchase,
+  finalizeIntent,
+  reconcileUnknown,
+  grantIsOurs,
+  sessionAllows,
+  now: () => Date.now(),
+};
+
+export const BUYER_SESSION_COOKIE = "cleared_session";
+
+function json(status, body, headers = {}) {
+  return { status, headers: { "content-type": "application/json", "cache-control": "no-store", ...headers }, body: JSON.stringify(body, (_k, v) => (typeof v === "bigint" ? v.toString() : v)) };
+}
+
+export async function issueSession(store, { ip = "unknown", now = Date.now(), sessionId = null } = {}) {
+  // A browser that already holds a server-issued session keeps it: the intent a
+  // purchase is recorded under is keyed by that session, so replacing the cookie
+  // on reload would strand a payment that is still being reconciled.
+  if (sessionId) {
+    const existing = await store.getSession(sessionId);
+    if (sessionIsUsable(existing, now)) {
+      return json(200, {
+        sessionId: existing.id, capMicroCcd: existing.capMicroCcd, resumed: true,
+        contract: CONFIG.contract.toString(), priceMicroCcd: String(CONFIG.priceMicroCcd),
+      }, {
+        "set-cookie": `${BUYER_SESSION_COOKIE}=${existing.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=21600`,
+      });
+    }
+  }
+
+  // Session issuance is budgeted and rate-limited, not free: a fresh session
+  // must not reset the service's overall ability to spend.
+  const bucket = Math.floor(now / 3_600_000);
+  const counted = await countIssuance(store, { ip, bucket, limit: CONFIG.sessionsPerHour });
+  if (!counted.ok) return json(429, { error: counted.reason });
+
+  const global = (await store.get("global:budget")) ?? { spentMicroCcd: 0, reservedMicroCcd: 0 };
+  const committedSpend = BigInt(global.spentMicroCcd ?? 0) + BigInt(global.reservedMicroCcd ?? 0);
+  if (committedSpend + BigInt(CONFIG.maxSpendPerSession) > BigInt(CONFIG.globalCapMicroCcd)) {
+    return json(429, { error: "this service has reached its testnet budget; no new sessions" });
+  }
+
+  const id = newSessionId();
+  const session = {
+    id, createdAt: now, capMicroCcd: Number(CONFIG.maxSpendPerSession),
+    spentMicroCcd: 0, reservedMicroCcd: 0, reservations: {}, purchases: [],
+  };
+  await store.setSession(id, session);
+  return json(200, { sessionId: id, capMicroCcd: session.capMicroCcd, contract: CONFIG.contract.toString(), priceMicroCcd: String(CONFIG.priceMicroCcd) }, {
+    "set-cookie": `${BUYER_SESSION_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=21600`,
+  });
+}
+
+async function loadSession(store, id) {
+  if (!id) return null;
+  const session = await store.getSession(id);
+  if (!sessionIsUsable(session)) return null;
+  return session;
+}
+
+const locks = new Map();
+async function withKeyLock(key, fn) {
+  const prev = locks.get(key) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  locks.set(key, run.then(() => undefined, () => undefined));
+  return run;
+}
+
+export async function handlePurchase(store, { sessionId, brief, offerId }, deps = DEPS) {
+  if (!brief || offerId === undefined || offerId === null) return json(400, { error: "brief and offerId are required" });
+
+  const session = await loadSession(store, sessionId);
+  if (!session) return json(401, { error: "no valid session; start one with POST /api/session" }, { "set-cookie": `${BUYER_SESSION_COOKIE}=; Path=/; Max-Age=0` });
+
+  const key = intentKey({ sessionId: session.id, offerId, brief });
+  // Serialise the whole session, not just the intent: two different offers in
+  // one session must not both pass the spend check on a stale snapshot.
+  const sessionKey = `session:${session.id}`;
+  return withKeyLock(sessionKey, () => withKeyLock(key, () => purchaseLocked(store, deps, { sessionId: session.id, key, brief, offerId })));
+}
+
+// Session accounting only: the global budget is reserved before signing.
+function attemptExpired(intent, now = Date.now()) {
+  if (!intent?.expiry) return false;
+  const until = Number(String(intent.expiry));
+  if (!Number.isFinite(until)) return false;
+  // Expiry may be stored in ms; if it looks like seconds, scale it.
+  const ms = until < 1e12 ? until * 1000 : until;
+  return ms <= now;
+}
+
+// A claim on an intent is only a claim: if the process dies before it records a
+// signed identity, the claim goes stale and the purchase may proceed again.
+const CLAIM_TTL_MS = 120_000;
+const RECLAIMABLE = new Set(["rejected", "rejected-request", "expired-attempt"]);
+
+const claimExpired = (doc, now = Date.now()) => {
+  if (doc?.state !== "signing") return false;
+  const at = Date.parse(doc.at ?? "");
+  return !Number.isFinite(at) || now - at > CLAIM_TTL_MS;
+};
+
+// Only a claim that recorded no signed identity may be taken again: once an
+// identity exists, the bytes may be with the node and must be reconciled.
+const claimRetakable = (doc, now = Date.now()) => claimExpired(doc, now) && !doc.nonce;
+
+async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
+  // Re-read inside the lock: the snapshot taken before queueing may already be
+  // stale, and the spend check must see the latest one.
+  const session = await store.getSession(sessionId);
+  if (!session || !sessionIsUsable(session)) return json(401, { error: "session expired; start a new one" });
+
+  // Serialise the whole session, not just the intent: two different offers in
+  // one session must not both pass the spend check on a stale snapshot.
+  // Duplicate requests, including ones racing each other, land on one intent.
+  let existing = await store.get(key);
+
+  if (existing?.state === "signing") {
+    // Only the request holding this claim may sign. A claim that has expired
+    // without recording an identity is not a transaction and can be retaken.
+    if (!claimExpired(existing)) {
+      return json(202, { pending: true, state: "signing", message: "this purchase is already being submitted; nothing new will be sent" });
+    }
+    if (existing.nonce) {
+      // Identity was written before broadcast: the outcome is unknown, and the
+      // branch below reconciles it rather than signing again.
+      await store.set(key, { ...existing, state: "unknown", at: new Date().toISOString() });
+      existing = await store.get(key);
+    }
+  }
+
+  if (existing?.state === "finalized" && deps.grantIsOurs(existing.grant, { offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
+    await commit(store, { sessionId: existing.sessionId ?? session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: existing.transaction });
+    return json(200, { recovered: true, transaction: existing.transaction, finality: "finalized", grant: existing.grant });
+  }
+  if (existing?.state === "signed" && !existing.transaction) {
+    // Survived the write of the signed identity but not the write of the hash:
+    // the outcome is unknown, so reconcile it. It is not pending for ever.
+    const result = await deps.reconcileUnknown({ store, key, offerId, price: CONFIG.priceMicroCcd });
+    if (result.state === "finalized") {
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
+    }
+    return json(202, { pending: true, state: result.state, message: "no transaction hash was recorded; the outcome is being reconciled and nothing new will be sent" });
+  }
+  if (existing?.state === "sent" || existing?.state === "pending") {
+    const result = existing.transaction ? await deps.finalizeIntent({ store, key, offerId }) : { state: "pending" };
+    if (result.state === "finalized") {
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
+    }
+    if (result.state === "rejected") {
+      // Rejection is definitive: no licence was bought, so the held budget goes
+      // back exactly once, keyed by this intent, whichever path learned of it.
+      await release(store, {
+        sessionId: existing.sessionId ?? session.id, intentKey: key,
+        price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd),
+      });
+      return json(409, { error: "the purchase transaction was rejected", transaction: result.transaction, reject: result.reject });
+    }
+    return json(202, { pending: true, transaction: existing.transaction ?? null, message: "submitted; not finalized yet" });
+  }
+  if (existing?.state === "unknown") {
+    const result = await deps.reconcileUnknown({ store, key, offerId, price: CONFIG.priceMicroCcd });
+    if (result.state === "finalized") {
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
+    }
+    return json(202, { pending: true, state: result.state, message: "a transaction was signed and its fate is being reconciled; nothing new will be sent" });
+  }
+  if (existing?.state === "not-landed") {
+    // Keep looking: an accepted transaction can finalize later. Never re-sign
+    // while it still could land; only release it once its signed expiry is past.
+    const result = await deps.reconcileUnknown({ store, key, offerId, price: existing.priceMicroCcd ?? CONFIG.priceMicroCcd });
+    if (result.state === "finalized") {
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
+    }
+    if (!attemptExpired(existing)) {
+      return json(409, { error: "a previous attempt may still be in flight; not buying again", state: result.state });
+    }
+    // The signed transaction can no longer land, so its budget is released and a
+    // fresh attempt is allowed.
+    if (!existing.released) {
+      await release(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd) });
+      await store.set(key, { ...existing, state: "expired-attempt", released: true, at: new Date().toISOString() });
+    }
+    existing = null;
+  }
+  if (existing?.state === "finalized-unlinked" || existing?.state === "consumed-no-grant") {
+    // Re-read the chain: an unlinked state can be a transient read, not a verdict.
+    if (existing.transaction && existing.offerId !== undefined) {
+      const retry = await deps.finalizeIntent({ store, key, offerId: existing.offerId });
+      if (retry.state === "finalized") {
+        await commit(store, { sessionId: session.id, intentKey: key, price: Number(existing.priceMicroCcd ?? CONFIG.priceMicroCcd), offerId: existing.offerId, transaction: retry.transaction });
+        return json(200, { transaction: retry.transaction, finality: "finalized", grant: retry.grant, reconciled: true });
+      }
+    }
+    return json(409, { error: "a previous attempt finalized but no matching grant exists; not buying again", state: existing.state });
+  }
+
+  const offer = await deps.readOffer(offerId);
+  const verdict = deps.checkPurchase({ brief, offerId, offer, clipHash: deps.clipHash });
+  if (!verdict.ok) {
+    if (!existing) await store.set(key, { sessionId: session.id, offerId, brief, state: "rejected-request", reason: verdict.reason, at: new Date().toISOString() });
+    return json(409, { error: verdict.reason });
+  }
+  // Attempts are counted atomically too: the cap must hold across instances.
+  const attempts = await store.update(`session:${session.id}`, (doc) => {
+    if (!doc) return undefined;
+    const used = Number(doc.attempts ?? 0);
+    if (used >= 3) throw new Refused("session attempt limit reached");
+    return { ...doc, attempts: used + 1 };
+  }).catch((e) => { if (e instanceof Refused) return { ok: false, reason: e.reason }; throw e; });
+  if (attempts?.ok === false) return json(429, { error: attempts.reason });
+
+  // Hold the price against both caps before anything is signed. The reservation
+  // is keyed by intent, so a retry of this intent finds it already held.
+  const reservation = await reserve(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, globalCap: Number(CONFIG.globalCapMicroCcd) });
+  if (!reservation.ok) return json(429, { error: reservation.reason });
+
+  const intent = {
+    sessionId: session.id, offerId, brief, scope: verdict.scope,
+    priceMicroCcd: String(offer.price), clipHash: CONFIG.clipHash,
+    state: "signing", at: new Date().toISOString(),
+  };
+  await store.set(intentAddress({ sessionId: session.id, offerId }), {
+    key, offerId: Number(offerId), sessionId: session.id, brief, at: intent.at,
+  });
+
+  // Take the intent before signing. Two instances can both reach this point on
+  // a duplicate; only the one that wins the claim may put bytes on the chain.
+  const claim = await store.update(key, (doc) => {
+    if (!doc) return intent;
+    if (RECLAIMABLE.has(doc.state)) return intent;
+    if (claimRetakable(doc)) return intent;
+    return undefined;
+  });
+  if (!claim?.ok) {
+    const current = claim?.value ?? (await store.get(key));
+    if (current?.state === "signing") {
+      return json(202, { pending: true, state: "signing", message: "this purchase is already being submitted; nothing new will be sent" });
+    }
+    return json(409, { error: "this purchase is already in progress; nothing new will be sent", state: current?.state ?? null });
+  }
+
+  let submitted;
+  try {
+    submitted = await deps.submitPurchase({ store, key, intent, offerId, price: offer.price });
+  } catch (e) {
+    if (e instanceof UncertainOutcome) {
+      // The bytes may already be with the node; only our record of them failed.
+      // Keep the reservation held and let the stored signed identity reconcile
+      // on its own nonce and expiry. Never re-sign and never say "not sent".
+      return json(202, {
+        pending: true, transaction: e.transaction ?? null, outcome: "uncertain",
+        message: "the purchase was submitted but its record could not be saved; the outcome is being reconciled and nothing new will be sent",
+      });
+    }
+    // Definitively pre-broadcast: nothing was signed or sent, so release.
+    await release(store, { sessionId: session.id, intentKey: key, price: Number(offer.price) });
+    return json(502, { error: `no transaction was sent: ${e.message}` });
+  }
+  if (submitted.outcome === "unknown") {
+    const result = await deps.reconcileUnknown({ store, key, offerId, price: offer.price });
+    if (result.state === "finalized") {
+      await commit(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, transaction: result.transaction });
+      return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant, reconciled: true });
+    }
+    return json(202, { pending: true, state: result.state, message: "broadcast reply was lost; reconciling without sending another payment" });
+  }
+
+  const result = await deps.finalizeIntent({ store, key, offerId });
+  if (result.state === "finalized") {
+    // The reservation becomes spend exactly once, keyed by intent.
+    await commit(store, { sessionId: session.id, intentKey: key, price: Number(offer.price), offerId, transaction: result.transaction });
+    return json(200, { transaction: result.transaction, finality: "finalized", grant: result.grant });
+  }
+  if (result.state === "rejected") {
+    // No licence was bought, so give the reservation back. Gas is burnt, but the
+    // budget guards licences, not fees.
+    await release(store, { sessionId: session.id, intentKey: key, price: Number(offer.price) });
+    return json(409, { error: "the purchase transaction was rejected; the licence was not bought", transaction: result.transaction, reject: result.reject });
+  }
+  return json(202, { pending: true, transaction: submitted.transaction, message: "submitted; not finalized yet" });
+}
+
+/**
+ * One place that turns an intent into an answer: finality commits the price to
+ * the intent's own session exactly once, rejection releases it exactly once.
+ */
+async function settleGrant(store, deps, { entry, key, sessionId, tx, knownHash = null }) {
+  const price = Number(entry.priceMicroCcd ?? CONFIG.priceMicroCcd);
+
+  // A hash that this intent's own marker names is the exact accepted
+  // transaction, even when the fuller record never got it. Adopt it: reading
+  // finality from the hash tells a rejection from a purchase, whereas the
+  // account-nonce scan can only report that something was consumed.
+  if (!entry.transaction && knownHash) {
+    const patched = {
+      ...entry,
+      transaction: knownHash,
+      state: entry.state === "signed" ? "sent" : entry.state,
+      at: new Date().toISOString(),
+    };
+    try {
+      await store.set(key, patched);
+    } catch {
+      // In-flight copy still carries the hash for this answer.
+    }
+    entry = patched;
+  }
+
+  // Only a hash this intent's own records name is trusted. A caller can put any
+  // `tx` on the query string, so an unverified one is never persisted or used to
+  // decide finality; without a proven hash the intent is reconciled instead.
+  const known = entry.transaction ?? knownHash ?? null;
+  const hashless = !known;
+  const reconcilable = hashless && (entry.state === "signed" || entry.state === "unknown" || entry.state === "not-landed");
+
+  const result = reconcilable
+    ? await deps.reconcileUnknown({ store, key, offerId: entry.offerId, price })
+    : known
+      ? await deps.finalizeIntent({ store, key, offerId: entry.offerId, transaction: known })
+      : { state: entry.state };
+
+  // A reconciliation can discover the hash that was lost; a hash finalization
+  // returns the one it was given.
+  const transaction = result.transaction ?? known;
+
+  if (result.state === "finalized") {
+    await commit(store, {
+      sessionId: entry.sessionId ?? sessionId,
+      intentKey: key,
+      price,
+      offerId: entry.offerId,
+      transaction,
+    });
+    return json(200, { transaction, finality: "finalized", grant: result.grant, recovered: true });
+  }
+  if (result.state === "rejected") {
+    // Polling can be the first place rejection is learned; the reservation is
+    // still owed back, and the intent's own session is the one to credit.
+    await release(store, { sessionId: entry.sessionId ?? sessionId ?? null, intentKey: key, price });
+    return json(409, { error: "that transaction was rejected; nothing was bought", transaction, reject: result.reject });
+  }
+  if (result.state === "consumed-no-grant" || result.state === "finalized-unlinked" || result.state === "unlinked") {
+    // Something was submitted but no grant links it to this purchase. Never
+    // present it as bought, and never sign again on top of it.
+    return json(409, { error: "a transaction was submitted but no matching grant exists; nothing new will be sent", transaction, state: result.state });
+  }
+  return json(202, { pending: true, transaction, state: result.state });
+}
+
+export async function handleGrant(store, { tx, offerId, brief, sessionId }, deps = DEPS) {
+  if (!tx && (offerId === undefined || offerId === null)) {
+    return json(400, { error: "tx, or offer, is required" });
+  }
+  let entry = null;
+  let key = null;
+  // Set only when the hash is proven to belong to this intent: the recorded
+  // transaction, or a marker this intent itself wrote before the fuller record
+  // failed. An arbitrary caller-supplied hash never qualifies.
+  let knownHash = null;
+
+  if (tx) {
+    const found = await store.findByTransaction(tx);
+    entry = found?.value ?? null;
+    key = found?.key ?? null;
+    if (entry) {
+      knownHash = tx;
+    } else {
+      // The hash got its own marker before the fuller record failed, so a hash
+      // lookup still reaches the intent that authorised the payment.
+      const marker = await store.get(`tx:${tx}`);
+      // The marker is written at `tx:<hash>` pointing at the intent, so the key
+      // itself binds the hash to it; an explicit hash field must agree if present.
+      if (marker?.intentKey && (marker.hash == null || marker.hash === tx)) {
+        entry = await store.get(marker.intentKey);
+        key = entry ? marker.intentKey : null;
+        if (entry) knownHash = tx;
+      }
+    }
+  }
+
+  // An accepted submission whose hash never reached the store is still findable
+  // through the server-issued session and offer that authorised it. This is the
+  // route the page polls, so a lost record is recoverable without re-signing.
+  if (!entry && offerId !== undefined && offerId !== null) {
+    if (sessionId) {
+      const marker = await store.get(intentAddress({ sessionId, offerId }));
+      if (marker?.key) {
+        entry = await store.get(marker.key);
+        key = entry ? marker.key : null;
+      }
+      if (!entry && brief) {
+        const candidate = intentKey({ sessionId, offerId, brief });
+        const stored = await store.get(candidate);
+        if (stored) {
+          entry = stored;
+          key = candidate;
+        }
+      }
+    }
+  }
+
+  if (!entry) return json(404, { error: "no intent recorded for that transaction, or for this session and offer" });
+  if (offerId !== undefined && offerId !== null && Number(offerId) !== Number(entry.offerId)) {
+    return json(409, { error: "that transaction bought a different offer" });
+  }
+
+  if (entry.state === "rejected" || entry.state === "finalized-reject") {
+    return json(409, { error: "that transaction was rejected; nothing was bought", transaction: entry.transaction ?? tx ?? null });
+  }
+  if (entry.state === "rejected-request") {
+    return json(409, { error: "no purchase was authorised for this intent", reason: entry.reason ?? null });
+  }
+  if (entry.state === "expired-attempt") {
+    // Its signed transaction can no longer land, so nothing is owed and nothing
+    // was bought: the budget went back and a fresh purchase is allowed.
+    return json(409, { error: "the previous attempt expired without landing; nothing was bought", state: entry.state });
+  }
+  if (entry.state === "finalized") {
+    if (!deps.grantIsOurs(entry.grant, { offerId: entry.offerId, config: { ...CONFIG, clipHash: deps.clipHash } })) {
+      return json(409, { error: "that transaction is not a finalized purchase of this offer by this buyer", state: entry.state });
+    }
+    return json(200, { transaction: entry.transaction ?? tx ?? null, finality: "finalized", grant: entry.grant, recovered: true });
+  }
+
+  return settleGrant(store, deps, { entry, key, sessionId, tx, knownHash });
+}
+
+export async function handleHealth() {
+  return json(200, {
+    contract: CONFIG.contract.toString(),
+    registry: CONFIG.registry.toString(),
+    clipHash: CONFIG.clipHash,
+    priceMicroCcd: String(CONFIG.priceMicroCcd),
+    buyer: CONFIG.buyer,
+    maxSpendPerSession: String(CONFIG.maxSpendPerSession),
+    signer: "server-side, bounded per session",
+  });
+}
