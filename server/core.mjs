@@ -29,6 +29,9 @@ import { planForBrief, ASSET_RULES } from "../demo/brief.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
+/** 2^64 - 1: the largest value the chain's u64 field can hold. */
+export const MAX_U64 = 18446744073709551615n;
+
 export const CONFIG = {
   contract: BigInt(process.env.CLEARED_CONTRACT ?? "13087"),
   registry: BigInt(process.env.CLEARED_REGISTRY ?? "12802"),
@@ -47,11 +50,30 @@ export const CONFIG = {
   // creator must be one this service was configured with. A request cannot add
   // an offer by naming it.
   creator: (process.env.CLEARED_CREATOR ?? "").toLowerCase() || null,
-  tokenId: process.env.CLEARED_TOKEN_ID ? Number(process.env.CLEARED_TOKEN_ID) : null,
+  // u64 on chain, so never through Number: a large campaign token would round
+  // before the offer's own token is compared against it.
+  tokenId: process.env.CLEARED_TOKEN_ID ? parseTokenId(process.env.CLEARED_TOKEN_ID) : null,
   offerAllowlist: (process.env.CLEARED_OFFER_ALLOWLIST ?? "").split(",").filter(Boolean).map(Number),
   globalCapMicroCcd: BigInt(process.env.CLEARED_GLOBAL_CAP ?? "5000000"),
   sessionsPerHour: Number(process.env.CLEARED_SESSIONS_PER_HOUR ?? "6"),
 };
+
+/**
+ * The campaign's agent token id, exactly.
+ *
+ * `CLEARED_TOKEN_ID` is a u64: parsing it through `Number` rounds anything above
+ * 2^53, and the offer gate would then reject the token it was set to accept. A
+ * value that is not a decimal u64 is a configuration error, and says so instead
+ * of quietly disabling or blocking the gate.
+ */
+export function parseTokenId(raw) {
+  const text = String(raw ?? "").trim();
+  if (!/^\d+$/.test(text)) throw new Error(`CLEARED_TOKEN_ID must be a decimal u64, got ${JSON.stringify(raw)}`);
+  const value = BigInt(text);
+  if (value > MAX_U64) throw new Error(`CLEARED_TOKEN_ID is above the u64 maximum, got ${text}`);
+  return value;
+}
+
 
 export function sha256File(path) {
   try {
@@ -93,7 +115,7 @@ export function checkPurchase({ brief, offerId, offer, config = CONFIG, clipHash
   if (config.creator && String(offer.creator).toLowerCase() !== config.creator) {
     return { ok: false, reason: "offer was not published by this campaign's creator" };
   }
-  if (config.tokenId !== null && config.tokenId !== undefined && Number(offer.tokenId) !== Number(config.tokenId)) {
+  if (config.tokenId !== null && config.tokenId !== undefined && BigInt(offer.tokenId) !== BigInt(config.tokenId)) {
     return { ok: false, reason: "offer is for a different agent token" };
   }
   if (!offer.active) return { ok: false, reason: "offer is not active" };
@@ -152,7 +174,10 @@ export function decodeOffer(hex) {
   const expiryMs = Number(b.readBigUInt64LE(at)); at += 8;
   const active = b[at] === 1; at += 1;
   const purchasedBy = b[at] === 1 ? b.subarray(at + 1, at + 33).toString("hex") : null;
-  return { creator, tokenId: Number(tokenId), expectedNonce: Number(expectedNonce), assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
+  // tokenId and expectedNonce stay bigint: both are u64 on chain, and a Number
+  // rounds above 2^53, which would query the wrong token and call a near-miss
+  // nonce a match. Everything that compares them compares bigint to bigint.
+  return { creator, tokenId, expectedNonce, assetHash, scope, price: Number(price), expiryMs, active, purchasedBy };
 }
 
 /**
@@ -170,6 +195,52 @@ export function offerIsMissing(res) {
   if (res?.tag !== "failure") return false;
   const reason = res.reason;
   return reason?.tag === "RejectedReceive" && String(reason.receiveName ?? "") === "cleared.getOffer";
+}
+
+/**
+ * The registry's nonce response, decoded strictly. The deployed registry answers
+ * `01` followed by a little-endian u64; `00` (no wallet) and any other tag is not
+ * a nonce we are willing to use, because guessing here spends a licence on a
+ * stale pin.
+ */
+export function decodeWalletNonce(hex) {
+  const text = String(hex ?? "");
+  // Buffer.from stops at the first bad digit: "010200000000000000zz" would read
+  // as a valid nine bytes. Demand exactly nine bytes of hex before decoding.
+  if (!/^[0-9a-fA-F]{18}$/.test(text)) {
+    return { ok: false, reason: `nonce response is not 9 bytes of hex: ${JSON.stringify(text)}` };
+  }
+  const bytes = Buffer.from(text, "hex");
+  if (bytes[0] === 0x00) return { ok: false, reason: "nonce response is tagged 00 (no wallet)" };
+  if (bytes[0] !== 0x01) return { ok: false, reason: `nonce response has unknown tag ${bytes[0]}` };
+  return { ok: true, nonce: bytes.readBigUInt64LE(1) };
+}
+
+/**
+ * Live agent wallet nonce for a token, or a refusal.
+ *
+ * Never throws: a node or transport failure during the query is a reason we
+ * cannot confirm the nonce, not an exception. Callers would otherwise turn one
+ * unreachable registry into a 500 on allocation or an aborted registration.
+ */
+export async function readWalletNonce(tokenId) {
+  let res;
+  try {
+    const c = client();
+    const { bestBlock } = await c.getConsensusStatus();
+    const param = Buffer.alloc(9);
+    param[0] = 0x08;
+    param.writeBigUInt64LE(BigInt(tokenId), 1);
+    res = await c.invokeContract(
+      { contract: { index: CONFIG.registry, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
+      bestBlock,
+    );
+  } catch (e) {
+    return { ok: false, reason: `nonce query failed: ${e?.message ?? e}` };
+  }
+  if (res?.tag !== "success") return { ok: false, reason: "registry refused the nonce query" };
+  const hex = typeof res.returnValue === "string" ? res.returnValue : Buffer.from(res.returnValue ?? "").toString("hex");
+  return decodeWalletNonce(hex);
 }
 
 /**
