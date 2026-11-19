@@ -483,14 +483,35 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
   }
 
   for (const candidate of pool) {
-    const claimed = await store.create(`offer-claim:${candidate}`, { sessionId, at: new Date().toISOString() });
-    if (!claimed) {
-      const holder = (await store.get(`offer-claim:${candidate}`))?.sessionId;
-      if (holder !== sessionId) continue; // someone else has it
-    }
+    // Validate first: a claim must never outlive a candidate that could not be
+    // handed out, or the offer is stranded for every later session.
     const found = await usable(candidate);
     if (!found) continue;
-    await store.update(`session:${sessionId}`, (doc) => (doc ? { ...doc, offerId: Number(candidate), allocatedAt: new Date().toISOString() } : undefined));
+
+    const claimKey = `offer-claim:${candidate}`;
+    let claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
+    if (!claimed) {
+      const holder = (await store.get(claimKey))?.sessionId;
+      if (holder === sessionId) {
+        claimed = true;
+      } else {
+        // A claim is only valid while its holder actually holds this offer.
+        const holderDoc = holder ? await store.getSession(holder) : null;
+        const holdsIt = holderDoc && Number(holderDoc.offerId) === Number(candidate) && sessionIsUsable(holderDoc);
+        if (holdsIt) continue;
+        await store.del(claimKey);
+        claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
+        if (!claimed) continue;
+      }
+    }
+
+    const moved = await store.update(`session:${sessionId}`, (doc) =>
+      doc ? { ...doc, offerId: Number(candidate), allocatedAt: new Date().toISOString() } : undefined,
+    );
+    if (!moved?.ok) {
+      await store.del(claimKey);
+      continue;
+    }
     return json(200, { ...describe(candidate, found.offer), allocated: true });
   }
 

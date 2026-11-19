@@ -45,6 +45,12 @@ function memStore(seed = {}) {
       map.set(key, v);
       return true;
     },
+    async del(k) {
+      const map = k.startsWith("session:") ? sessions : intents;
+      const key = k.startsWith("session:") ? k.slice(8) : k;
+      map.delete(key);
+      return true;
+    },
     async getSession(id) { return sessions.get(id) ?? null; },
     async setSession(id, v) { sessions.set(id, v); },
     async findByTransaction(tx) {
@@ -944,4 +950,24 @@ test("a purchase for an offer this session was not allocated is refused", async 
   const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 10 }, d);
   assert.equal(out.status, 409);
   assert.match(JSON.parse(out.body).error, /different offer/);
+});
+
+test("a claim left by a session that never held the offer is released", async () => {
+  const store = withSessions(["g".repeat(32), "h".repeat(32)]);
+  // A stale claim from a session that failed after claiming.
+  await store.create("offer-claim:9", { sessionId: "h".repeat(32), at: new Date().toISOString() });
+  const d = allocDeps();
+  const out = await handleOffer(store, { sessionId: "g".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 9, "the stranded offer is handed out again");
+});
+
+test("a claim held by a session that really holds the offer is respected", async () => {
+  const store = withSessions(["i".repeat(32), "j".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "j".repeat(32), at: new Date().toISOString() });
+  await store.update(`session:${"j".repeat(32)}`, (doc) => (doc ? { ...doc, offerId: 9 } : undefined));
+  const d = allocDeps();
+  const out = await handleOffer(store, { sessionId: "i".repeat(32) }, d);
+  assert.equal(out.status, 200);
+  assert.equal(JSON.parse(out.body).offerId, 10, "a genuinely held offer is not stolen");
 });
