@@ -1,0 +1,32 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/[...path]"
+    },
+    {
+      "source": "/",
+      "destination": "/demo/index.html"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/demo/$1"
+    }
+  ],
+  "functions": {
+    "api/[...path].mjs": {
+      "maxDuration": 120
+    }
+  },
+  "headers": [
+    {
+      "source": "/(app.js|config.js|manifest.js|brief.js|index.html|)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, max-age=0"
+        }
+      ]
+    }
+  ]
+}
