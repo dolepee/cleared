@@ -230,3 +230,44 @@ test("a grant that lapses while the page is open closes the button, not just the
     Date.now = realNow;
   }
 });
+
+function setBrief(dom, { use, market, term }) {
+  dom.el("brief-use").value = use;
+  dom.el("brief-market").value = market;
+  dom.el("brief-term").value = String(term);
+}
+
+test("a covered brief shows zero spend and offers nothing to buy", async () => {
+  const { dom } = await start({ clipBytes, config: { ...config, grants: {} } });
+  await new Promise((r) => setTimeout(r, 20));
+  setBrief(dom, { use: "organic", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+
+  assert.match(dom.el("spend").textContent, /0\.00 test CCD/);
+  assert.equal(dom.el("buy-missing").disabled, true);
+  assert.equal(dom.el("buy-missing").textContent, "Nothing to buy");
+});
+
+test("a paid brief names exactly one missing permission and its price", async () => {
+  const { dom } = await start({ clipBytes, config: { ...config, grants: {} } });
+  await new Promise((r) => setTimeout(r, 20));
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+
+  assert.match(dom.el("spend").textContent, /1\.00 test CCD/);
+  assert.equal(dom.el("buy-missing").disabled, false);
+  assert.match(dom.el("buy-missing").textContent, /missing permission/i);
+  assert.match(dom.el("buy-missing-fine").textContent, /Hands, kettle, steam/);
+});
+
+test("an unsupported brief refuses to buy anything", async () => {
+  const { dom } = await start({ clipBytes, config: { ...config, grants: {} } });
+  await new Promise((r) => setTimeout(r, 20));
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-use").fire("change");
+
+  assert.match(dom.el("spend").textContent, /0\.00 test CCD/);
+  assert.equal(dom.el("buy-missing").disabled, true);
+  assert.equal(dom.el("buy-missing").textContent, "Cannot buy this brief");
+  assert.match(dom.el("buy-missing-fine").textContent, /No payment/);
+});
