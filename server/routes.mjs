@@ -214,8 +214,12 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     return json(409, { error: "a previous attempt finalized but no matching grant exists; not buying again", state: existing.state });
   }
 
-  if (session.offerId !== undefined && session.offerId !== null && Number(session.offerId) !== Number(offerId)) {
-    return json(409, { error: "this session was allocated a different offer", allocatedOfferId: session.offerId });
+  const offerClaim = await store.get(`offer-claim:${offerId}`);
+  const holdsOffer =
+    (offerClaim && offerClaim.sessionId === sessionId) ||
+    (session.offerId !== undefined && session.offerId !== null && Number(session.offerId) === Number(offerId));
+  if (!holdsOffer) {
+    return json(409, { error: "this session was allocated a different offer", allocatedOfferId: session.offerId ?? null });
   }
 
   const offer = await deps.readOffer(offerId);
@@ -482,6 +486,18 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
     if (again) return json(200, { ...describe(allocated, again.offer), reused: true });
   }
 
+  /** A claim is the authority for who holds an offer; the session copy is a cache. */
+  const claimHeldBy = async (candidate) => (await store.get(`offer-claim:${candidate}`))?.sessionId ?? null;
+  const claimFresh = (claim) => Boolean(claim?.at) && Date.now() - Date.parse(claim.at) < CONFIG.sessionTtlMs;
+
+  // Reuse an offer this session already claimed, even if the session write never
+  // landed. This is what makes a half-finished allocation recoverable.
+  for (const candidate of pool) {
+    if ((await claimHeldBy(candidate)) !== sessionId) continue;
+    const found = await usable(candidate);
+    if (found) return json(200, { ...describe(candidate, found.offer), reused: true });
+  }
+
   for (const candidate of pool) {
     // Validate first: a claim must never outlive a candidate that could not be
     // handed out, or the offer is stranded for every later session.
@@ -490,28 +506,30 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
 
     const claimKey = `offer-claim:${candidate}`;
     let claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
+
     if (!claimed) {
-      const holder = (await store.get(claimKey))?.sessionId;
-      if (holder === sessionId) {
+      const claim = await store.get(claimKey);
+      if (claim?.sessionId === sessionId) {
         claimed = true;
       } else {
-        // A claim is only valid while its holder actually holds this offer.
-        const holderDoc = holder ? await store.getSession(holder) : null;
-        const holdsIt = holderDoc && Number(holderDoc.offerId) === Number(candidate) && sessionIsUsable(holderDoc);
-        if (holdsIt) continue;
+        // Only a claim that is expired, orphaned, or held by a session that no
+        // longer exists may be taken over. "The holder has not written its
+        // session yet" is a live allocation in progress, not a stale claim: that
+        // distinction is the whole point, because the session write happens after
+        // the claim and another session can arrive in between.
+        const holderAlive = claim?.sessionId ? await store.getSession(claim.sessionId) : null;
+        const reclaimable = !claim || !claimFresh(claim) || !holderAlive;
+        if (!reclaimable) continue;
         await store.del(claimKey);
         claimed = await store.create(claimKey, { sessionId, at: new Date().toISOString() });
         if (!claimed) continue;
       }
     }
 
-    const moved = await store.update(`session:${sessionId}`, (doc) =>
+    // Best-effort cache; correctness never depends on this write succeeding.
+    await store.update(`session:${sessionId}`, (doc) =>
       doc ? { ...doc, offerId: Number(candidate), allocatedAt: new Date().toISOString() } : undefined,
     );
-    if (!moved?.ok) {
-      await store.del(claimKey);
-      continue;
-    }
     return json(200, { ...describe(candidate, found.offer), allocated: true });
   }
 

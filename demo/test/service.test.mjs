@@ -60,6 +60,20 @@ function memStore(seed = {}) {
   };
 }
 
+
+/**
+ * Purchase as a session that was actually allocated the offer: the claim is the
+ * authority, so the test seeds it the way /api/offer would.
+ */
+async function purchase(store, args, d) {
+  const key = `offer-claim:${args.offerId}`;
+  const existing = await store.get(key);
+  if (!existing || existing.sessionId !== args.sessionId) {
+    if (!existing) await store.create(key, { sessionId: args.sessionId, at: new Date().toISOString() });
+  }
+  return handlePurchase(store, args, d);
+}
+
 const grant = (over = {}) => ({
   offerId: 5, buyer: OUR_BUYER, creator: "cd".repeat(32), assetHash: clipHash,
   scope: "paid-social:EU:30d", paid: 1_000_000, grantedAtMs: Date.now(), ...over,
@@ -129,8 +143,8 @@ test("duplicate requests recover the same finalized transaction without signing 
     finalizeIntent: async () => ({ state: "finalized", transaction: "tx-1", grant: grant() }),
   });
 
-  const first = await handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
-  const second = await handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
+  const first = await purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
+  const second = await purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d);
 
   assert.equal(first.status ?? 200, 200);
   assert.equal(JSON.parse(second.body).recovered, true);
@@ -155,8 +169,8 @@ test("two concurrent requests share one intent and one signing", async () => {
   });
 
   const [a, b] = await Promise.all([
-    handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
-    handlePurchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: session().id, brief: paidBrief, offerId: 5 }, d),
   ]);
   assert.equal(signs, 1, "one signature for two racing requests");
   assert.ok([a.body, b.body].every((x) => JSON.parse(x).transaction === "tx-2" || JSON.parse(x).pending === true));
@@ -178,7 +192,7 @@ test("after a restart, a sent intent is finalized and recovered, not re-signed",
       return { state: "finalized", transaction: "tx-3", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const body = JSON.parse(out.body);
   assert.equal(signs, 0, "no second signature after restart");
   assert.equal(out.status ?? 200, 200);
@@ -193,7 +207,7 @@ test("a rejected attempt is never presented as a recovered purchase", async () =
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-4" } },
   });
   const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-4", reject: "Failed" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 409);
   assert.match(JSON.parse(out.body).error, /rejected/);
   assert.equal(JSON.parse(out.body).grant, undefined);
@@ -207,7 +221,7 @@ test("a pending attempt is reported as pending, with no grant", async () => {
     intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-5" } },
   });
   const d = deps({ finalizeIntent: async () => ({ state: "pending", transaction: "tx-5" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 202);
   assert.equal(JSON.parse(out.body).grant, undefined);
 });
@@ -228,7 +242,7 @@ test("a lost broadcast reply is reconciled, not re-sent", async () => {
       return { state: "finalized", transaction: "tx-6", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1);
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -307,8 +321,8 @@ test("a session cannot spend its cap twice across two different offers", async (
   });
 
   const [a, b] = await Promise.all([
-    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
-    handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d),
+    purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+    purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d),
   ]);
   const outcomes = [a, b].map((r) => r.status);
   assert.equal(signs, 1, "the second purchase must not sign once the cap is spent");
@@ -330,11 +344,11 @@ test("a finalized purchase is charged to its session exactly once", async () => 
     },
   });
 
-  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const afterFirst = await store.getSession(s1.id);
   assert.equal(afterFirst.spent, 1_000_000);
 
-  await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const afterSecond = await store.getSession(s1.id);
   assert.equal(afterSecond.spent, 1_000_000, "recovered finality is not charged twice");
   assert.equal(afterSecond.purchases.length, 1);
@@ -356,7 +370,7 @@ test("a signed intent with no recorded hash is reconciled, not left pending for 
       return { state: "finalized", transaction: "tx-rec", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second signature");
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -391,7 +405,7 @@ test("a submitted purchase whose hash was never recorded is recovered through th
     },
   });
 
-  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, purchaseDeps);
+  const first = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, purchaseDeps);
   const submitted = JSON.parse(first.body);
   assert.equal(first.status, 202);
   assert.equal(submitted.transaction, "tx-accepted", "the caller is told the hash that may have been accepted");
@@ -592,7 +606,7 @@ test("a second request cannot sign an intent another instance is already submitt
   });
   let signs = 0;
   const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-dup" }; } });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "only the claim holder may sign");
   assert.equal(out.status, 202);
   assert.equal(JSON.parse(out.body).state, "signing");
@@ -620,7 +634,7 @@ test("a claim left by a process that never signed is taken again and signs once"
     },
     finalizeIntent: async () => ({ state: "finalized", transaction: "tx-taken", grant: grant() }),
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1, "a stale claim that never recorded an identity may be retaken");
   assert.equal(out.status ?? 200, 200);
 });
@@ -647,7 +661,7 @@ test("a stale claim that recorded a signed identity reconciles instead of signin
       return { state: "finalized", transaction: "tx-rec", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "a recorded identity is never re-signed");
   assert.equal(out.status ?? 200, 200);
   assert.equal(JSON.parse(out.body).reconciled, true);
@@ -677,7 +691,7 @@ test("an uncertain broadcast is not resubmitted", async () => {
   });
   let signs = 0;
   const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; } });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 0, "no second payment while the first may be in flight");
   assert.equal(out.status, 409);
 });
@@ -712,8 +726,8 @@ test("two sessions cannot both take the last of the global budget", async () => 
       },
     });
     const [a, b] = await Promise.all([
-      handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
-      handlePurchase(store, { sessionId: s2.id, brief: paidBrief, offerId: 6 }, d),
+      purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+      purchase(store, { sessionId: s2.id, brief: paidBrief, offerId: 6 }, d),
     ]);
     assert.equal(signs, 1, "only one purchase may be signed from the last of the budget");
     assert.ok([a.status, b.status].includes(429));
@@ -728,7 +742,7 @@ test("a submission that fails before broadcast returns the global reservation", 
   const d = deps({
     submitPurchase: async () => { throw new Error("nonce lookup failed"); },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 502);
   const global = await store.get("global:budget");
   assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "no transaction was sent, so nothing is reserved");
@@ -744,7 +758,7 @@ test("a write failure after broadcast keeps the reservation and never claims not
       throw new UncertainOutcome("the purchase was submitted but its record could not be written: disk", "tx-accepted");
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   const body = JSON.parse(out.body);
   assert.equal(out.status, 202, "an accepted submission is not a 502 refusal");
   assert.doesNotMatch(String(body.error ?? ""), /no transaction was sent/);
@@ -767,7 +781,7 @@ test("a rejection discovered on retry releases the held reservation once", async
   });
   await store.set("global:budget", { reservedMicroCcd: 1_000_000, spentMicroCcd: 0, reservations: { [key]: 1_000_000 } });
   const d = deps({ finalizeIntent: async () => ({ state: "rejected", transaction: "tx-r", reject: "Failed" }) });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(out.status, 409);
   const global = await store.get("global:budget");
   assert.equal(Number(global?.reservedMicroCcd ?? 0), 0, "a rejected purchase must not consume the service budget");
@@ -821,7 +835,7 @@ test("an uncertain attempt becomes retryable once its signed expiry has passed",
       return { state: "finalized", transaction: "tx-fresh", grant: grant() };
     },
   });
-  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1, "an expired attempt may be retried");
   assert.equal(out.status ?? 200, 200);
 });
@@ -879,13 +893,13 @@ test("a reservation is held while pending and committed once on finality", async
     },
   });
 
-  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  const first = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
   assert.equal(signs, 1);
   const globalWhilePending = await store.get("global:budget");
   assert.equal(globalWhilePending.reservedMicroCcd, 1_000_000, "spend is held while pending, not unbooked");
 
   // A different offer in the same session cannot spend the held money.
-  const second = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
+  const second = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
   assert.equal(signs, 1, "the held reservation blocks a second signature");
   assert.equal(second.status, 429);
 });
@@ -952,14 +966,33 @@ test("a purchase for an offer this session was not allocated is refused", async 
   assert.match(JSON.parse(out.body).error, /different offer/);
 });
 
-test("a claim left by a session that never held the offer is released", async () => {
-  const store = withSessions(["g".repeat(32), "h".repeat(32)]);
-  // A stale claim from a session that failed after claiming.
-  await store.create("offer-claim:9", { sessionId: "h".repeat(32), at: new Date().toISOString() });
+test("a claim whose holder session is gone is released", async () => {
+  const store = withSessions(["g".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "z".repeat(32), at: new Date().toISOString() });
   const d = allocDeps();
   const out = await handleOffer(store, { sessionId: "g".repeat(32) }, d);
   assert.equal(out.status, 200);
-  assert.equal(JSON.parse(out.body).offerId, 9, "the stranded offer is handed out again");
+  assert.equal(JSON.parse(out.body).offerId, 9, "an orphaned claim does not strand the offer");
+});
+
+test("forced overlap: a session mid-allocation keeps its offer, and nobody else gets it", async () => {
+  const store = withSessions(["a".repeat(32), "b".repeat(32)]);
+  const d = allocDeps();
+
+  // A writes its claim, then stalls before writing its session (this is the race).
+  await store.create("offer-claim:9", { sessionId: "a".repeat(32), at: new Date().toISOString() });
+  const aSession = await store.getSession("a".repeat(32));
+  assert.equal(aSession.offerId, undefined, "the session copy has not been written yet");
+
+  // B arrives inside that window. It must not be handed A's offer.
+  const b = await handleOffer(store, { sessionId: "b".repeat(32) }, d);
+  assert.equal(b.status, 200);
+  assert.notEqual(JSON.parse(b.body).offerId, 9, "B cannot take an offer A already claimed");
+
+  // A comes back: it still gets its own offer, claimed but not yet recorded.
+  const a = await handleOffer(store, { sessionId: "a".repeat(32) }, d);
+  assert.equal(JSON.parse(a.body).offerId, 9, "A keeps the offer it claimed");
+  assert.equal(JSON.parse(a.body).reused, true);
 });
 
 test("a claim held by a session that really holds the offer is respected", async () => {
