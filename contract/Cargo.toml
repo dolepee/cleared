@@ -1,0 +1,19 @@
+[package]
+name = "cleared"
+version = "0.1.0"
+edition = "2021"
+description = "Cleared: creator-approved licence extension with registry-checked authority"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+concordium-std = "11"
+
+[dev-dependencies]
+concordium-smart-contract-testing = "5"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

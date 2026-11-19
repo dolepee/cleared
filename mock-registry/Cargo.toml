@@ -1,0 +1,15 @@
+[package]
+name = "mock-registry"
+version = "0.1.0"
+edition = "2021"
+description = "Test-only CIS-8004-shaped registry for local chain tests"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+concordium-std = "11"
+
+[profile.release]
+opt-level = "s"
+lto = true

@@ -1,0 +1,20 @@
+{
+  "name": "cleared",
+  "version": "1.0.0",
+  "description": "Cleared \u2014 creator-approved licence extensions on Concordium.",
+  "main": "index.js",
+  "scripts": {
+    "check:sdk": "node scripts/check-sdk.mjs",
+    "test:demo": "node --test demo/test/manifest.test.mjs demo/test/startup.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "GPL-3.0-only",
+  "type": "commonjs",
+  "dependencies": {
+    "@concordium/node-sdk": "9.4.0",
+    "@concordium/web-sdk": "11.0.0",
+    "@grpc/grpc-js": "^1.14.7"
+  },
+  "private": true
+}
