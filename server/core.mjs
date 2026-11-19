@@ -219,15 +219,34 @@ export async function findOurPurchase(offerId, price) {
   const res = await fetch(`${CONFIG.proxy}/v3/accTransactions/${CONFIG.buyer}?limit=25&order=descending`);
   if (!res.ok) return null;
   const json = await res.json();
+  // The offer id as the contract receives it: 8-byte little-endian, hex.
+  const expectedParam = u64(offerId).toString("hex");
+
   for (const tx of json.transactions ?? []) {
     const details = tx.details ?? {};
     if (details.outcome !== "success") continue;
     const events = details.events ?? [];
+
+    // It must be *our* entrypoint on *our* contract with *this* offer id...
+    const isThisPurchase = events.some((e) => {
+      if (typeof e === "string") return false;
+      return (
+        e.tag === "Updated" &&
+        e.address?.index === String(CONFIG.contract) &&
+        e.receiveName === "cleared.purchase" &&
+        String(e.message ?? "").toLowerCase() === expectedParam
+      );
+    });
+    if (!isThisPurchase) continue;
+
+    // ...and it must actually have paid the creator the agreed price.
     const paidCreator = events.some((e) => {
-      const text = typeof e === "string" ? e : JSON.stringify(e);
-      return text.includes("Transferred") && text.includes(String(price));
+      if (typeof e === "string" || e.tag !== "Transferred") return false;
+      const to = e.to?.address;
+      return e.amount === String(price) && typeof to === "string";
     });
     if (!paidCreator) continue;
+
     return { transaction: tx.transactionHash, details };
   }
   return null;
@@ -236,6 +255,9 @@ export async function findOurPurchase(offerId, price) {
 // --- signing ---------------------------------------------------------------
 
 let signQueue = Promise.resolve();
+// Next nonce we have handed out. The chain nonce only advances on finality, so
+// two submissions in quick succession would otherwise reuse one nonce.
+let reservedNonce = null;
 
 function withSignerLock(fn) {
   const run = signQueue.then(fn, fn);
@@ -291,7 +313,9 @@ export async function signPurchase(offerId, price, nonceValue) {
  */
 export async function submitPurchase({ store, key, intent, offerId, price }) {
   return withSignerLock(async () => {
-    const current = await accountNonce();
+    const chainNonce = await accountNonce();
+    const current = reservedNonce !== null && reservedNonce > chainNonce ? reservedNonce : chainNonce;
+    reservedNonce = current + 1n;
     const { identity, broadcast } = await signPurchase(offerId, price, current);
     const signed = { ...intent, ...identity, state: "signed", signedAt: new Date().toISOString() };
     await store.set(key, signed); // before the bytes leave
@@ -342,7 +366,12 @@ export async function finalizeIntent({ store, key, offerId }) {
 /** Reconcile an intent whose broadcast reply was lost. */
 export async function reconcileUnknown({ store, key, offerId, price }) {
   const intent = await store.get(key);
-  if (!intent || intent.state !== "unknown") return { state: intent?.state ?? "missing" };
+  if (!intent) return { state: "missing" };
+  // A "signed" intent with no hash means we died between persisting identity and
+  // persisting the broadcast: the outcome is unknown, not pending forever.
+  if (intent.state !== "unknown" && !(intent.state === "signed" && !intent.transaction)) {
+    return { state: intent.state };
+  }
 
   const grant = await readGrant(offerId);
   if (grantIsOurs(grant, { offerId })) {
