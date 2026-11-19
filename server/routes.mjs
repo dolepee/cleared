@@ -531,7 +531,9 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
   const tried = [];
   const usable = async (offerId) => {
     const offer = await deps.readOffer(offerId);
-    if (!offer) { tried.push({ id: Number(offerId), why: "not on chain" }); return null; }
+    // A failed read is not a verdict: the node may have timed out on an offer
+    // that is perfectly alive, so it is skipped, never marked dead.
+    if (!offer) { tried.push({ id: Number(offerId), why: "not readable on chain" }); return null; }
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId, offer, clipHash: deps.clipHash });
     if (!verdict.ok) {
       tried.push({ id: Number(offerId), why: verdict.reason });
@@ -618,20 +620,29 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
   const row = poolRow(await store.get(POOL_KEY), target);
   const unsold = [];
   const dead = [];
+  const unreadable = [];
   for (const entry of row.offers) {
     if (entry.state === "dead") { dead.push(Number(entry.id)); continue; }
     const offer = await deps.readOffer(entry.id);
-    const verdict = offer
-      ? deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: entry.id, offer, clipHash: deps.clipHash })
-      : { ok: false };
+    // A read that failed tells us nothing about the offer. Counting it as dead
+    // would let one node hiccup free capacity that is really taken; counting it
+    // as unsold would offer a licence nobody can buy. Report it as neither.
+    if (!offer) { unreadable.push(Number(entry.id)); continue; }
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: entry.id, offer, clipHash: deps.clipHash });
     if (!verdict.ok) { dead.push(Number(entry.id)); continue; }
     const claim = await store.get(`offer-claim:${entry.id}`);
     unsold.push({ id: Number(entry.id), expiry: new Date(Number(offer.expiryMs)).toISOString(), claimedBy: claim?.sessionId ?? null });
   }
-  const live = row.offers.filter((o) => o.state === "live").length;
+
+  // Mark what this scan found dead in the same row that bounds the pool, then
+  // report capacity from the row as it now stands: a full pool of sold or
+  // expired offers refills from this call alone, with no browser traffic.
+  if (dead.length) await markOffersDead(store, dead);
+  const after = poolRow(await store.get(POOL_KEY), target);
+  const live = liveOffers(after).length;
   return json(200, {
-    pool: row.offers.map((o) => Number(o.id)),
-    unsold, dead, target, live,
+    pool: after.offers.map((o) => Number(o.id)),
+    unsold, dead, unreadable, target, live,
     slots: Math.max(0, target - live),
   });
 }
@@ -659,9 +670,11 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
   }
 
   // Registration is ONE update of the pool row: the bound and the write cannot
-  // disagree, and a crash leaves either the old row or the new one.
+  // disagree, and a crash leaves either the old row or the new one. What was
+  // admitted is only ever what that update actually wrote: a compare-and-set
+  // that ran out of retries admits nothing, whatever the last attempt computed.
   let admitted = [];
-  await store.update(POOL_KEY, (doc) => {
+  const written = await store.update(POOL_KEY, (doc) => {
     const row = poolRow(doc, target);
     const known = new Set(row.offers.map((o) => Number(o.id)));
     const room = Math.max(0, target - liveOffers(row).length);
@@ -674,6 +687,7 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
       offers: [...row.offers, ...take.map((id) => ({ id, state: "live", at: new Date().toISOString() }))],
     };
   });
+  if (!written?.ok) admitted = [];
 
   for (const id of accepted) {
     if (!admitted.includes(id)) rejected.push({ id, reason: "pool is at its target size" });

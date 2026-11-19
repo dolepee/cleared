@@ -6,16 +6,19 @@ When the pool is empty the page says so and charges nothing.
 
 ## What "bounded" means
 
-- At most **3 unsold offers** in the pool (`CLEARED_POOL_TARGET`).
-- The bound is a **slot counter**, not a count of rows: registering an offer
-  spends a slot atomically, so two refill runs at once cannot overshoot the
-  target, and a retried registration costs nothing because the offer is already
-  registered.
-- A sold, expired, revoked or vanished offer returns its slot exactly once. That
-  happens during `/api/admin/pool`'s own scan as well as when a browser asks for
-  an offer, so a refill never has to wait for traffic.
-- A store upgraded from a version without the counter bootstraps it from the
-  offers already registered, so an existing pool can still be refilled.
+- At most **3 live offers** in the pool (`CLEARED_POOL_TARGET`).
+- The bound lives in **one row**, not in a counter beside it: the pool is
+  `{ target, offers: [{ id, state }] }`, and registration is a single
+  compare-and-set that counts the live offers in that row and admits only what
+  fits. Two refill runs at once cannot overshoot, and a crash leaves either the
+  old row or the new one.
+- An offer that is sold, expired or revoked is marked `dead` in that same row, so
+  its capacity comes back exactly once and the offers and the capacity can never
+  drift apart. `/api/admin/pool` does this in its own scan, so a full pool of
+  dead offers refills without waiting for browser traffic.
+- A read that fails is not a verdict: an offer the node could not answer for is
+  reported as `unreadable`, keeps its capacity, and is never handed out.
+- A pool row from before this shape (a bare list of ids) is read as all live.
 - At most **2 offers created per invocation**, and only when the pool is below target.
 - Price is fixed at **1.00 test CCD**; scope is fixed at `paid-social:EU:30d`;
   the clip hash is the served clip's SHA-256. None of these are arguments.

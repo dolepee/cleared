@@ -1175,3 +1175,75 @@ test("registration is bounded by pool slots across overlapping runs", async () =
   }
 });
 
+
+test("a full pool of sold or expired offers refills from the status scan alone", async () => {
+  // No browser, no judge, no /api/offer: the operator's own scan must return the
+  // capacity of offers that can never be handed out.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const live = (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 });
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => {
+        const n = Number(id);
+        if (n === 9) return { ...live(9), purchasedBy: "ab".repeat(32) };
+        if (n === 10) return { ...live(10), expiryMs: Date.now() - 1_000 };
+        if (n === 11) return { ...live(11), active: false };
+        return live(n);
+      },
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unsold, [], "nothing can be handed out");
+    assert.deepEqual(status.dead, [9, 10, 11]);
+    assert.equal(status.slots, 3, "the scan itself returns the capacity");
+    assert.deepEqual((await store.get("pool:offers")).offers.map((o) => o.state), ["dead", "dead", "dead"]);
+
+    const reg = JSON.parse((await handlePoolAdmin(store, { token: "t", offers: [12, 13, 14] }, d)).body);
+    assert.deepEqual(reg.accepted, [12, 13, 14], "a refill fits the capacity the scan reported");
+    assert.equal(reg.slots, 0);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a read that failed is neither dead nor unsold", async () => {
+  // A node hiccup must not free capacity that is really taken, nor offer a
+  // licence nobody can buy.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "3";
+  try {
+    const store = memStore({ intents: { "pool:offers": { target: 3, offers: [{ id: 9, state: "live" }, { id: 10, state: "live" }, { id: 11, state: "live" }] } } });
+    const d = deps({
+      readOffer: async (id) => (Number(id) === 10 ? null : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }),
+    });
+    const status = JSON.parse((await handlePoolStatus(store, { token: "t" }, d)).body);
+    assert.deepEqual(status.unreadable, [10]);
+    assert.deepEqual(status.unsold.map((u) => u.id), [9, 11]);
+    assert.equal((await store.get("pool:offers")).offers.find((o) => Number(o.id) === 10).state, "live", "the row keeps it");
+    assert.equal(status.slots, 0, "its capacity stays taken");
+
+    const again = await handleOffer(store, { sessionId: "missing" }, d);
+    assert.equal(again.status, 401, "and a failed read never reaches an allocation");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a compare-and-set that runs out of retries reports no registration", async () => {
+  // The row was never written, so the answer must not claim it was.
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    const store = memStore({ intents: {} });
+    const starved = { ...store, update: async (_key, _mutate) => ({ ok: false, value: null }) };
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    const out = JSON.parse((await handlePoolAdmin(starved, { token: "t", offers: [30] }, d)).body);
+    assert.deepEqual(out.accepted, [], "nothing was written, so nothing was admitted");
+    assert.deepEqual(out.pool, []);
+    assert.equal(out.slots, 3);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
