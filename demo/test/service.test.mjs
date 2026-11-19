@@ -338,3 +338,32 @@ test("a signed intent with no recorded hash is reconciled, not left pending for 
   assert.equal(JSON.parse(out.body).reconciled, true);
   assert.equal(JSON.parse(out.body).transaction, "tx-rec");
 });
+
+test("a grant finalized by polling is charged to its session", async () => {
+  const s1 = session(1_000_000);
+  const key = "p".repeat(64);
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "sent", transaction: "tx-poll", priceMicroCcd: "1000000" } },
+  });
+  const d = deps({ finalizeIntent: async () => ({ state: "finalized", transaction: "tx-poll", grant: grant() }) });
+  const out = await handleGrant(store, { tx: "tx-poll", sessionId: s1.id }, d);
+  assert.equal(out.status ?? 200, 200);
+  const after = await store.getSession(s1.id);
+  assert.equal(after.spent, 1_000_000, "polling must not leave the session looking unspent");
+  assert.equal(after.purchases.length, 1);
+});
+
+test("an uncertain broadcast is not resubmitted", async () => {
+  const s1 = session();
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [s1.id]: s1 },
+    intents: { [key]: { sessionId: s1.id, offerId: 5, brief: paidBrief, state: "not-landed", nonce: "4" } },
+  });
+  let signs = 0;
+  const d = deps({ submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-x" }; } });
+  const out = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d);
+  assert.equal(signs, 0, "no second payment while the first may be in flight");
+  assert.equal(out.status, 409);
+});

@@ -131,6 +131,14 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
     }
     return json(202, { pending: true, state: result.state, message: "a transaction was signed and its fate is being reconciled; nothing new will be sent" });
   }
+  if (existing?.state === "not-landed") {
+    // The nonce had not moved when we last looked, but an accepted transaction can
+    // still be pending. Fail closed rather than risk a second payment.
+    return json(409, {
+      error: "a previous attempt may still be in flight; not buying again",
+      state: "not-landed",
+    });
+  }
   if (existing?.state === "finalized-unlinked" || existing?.state === "consumed-no-grant") {
     // Re-read the chain: an unlinked state can be a transient read, not a verdict.
     if (existing.transaction && existing.offerId !== undefined) {
@@ -190,6 +198,7 @@ async function purchaseLocked(store, deps, { sessionId, key, brief, offerId }) {
 
 export async function handleGrant(store, { tx, offerId, sessionId }, deps = DEPS) {
   if (!tx) return json(400, { error: "tx is required" });
+  const session = sessionId ? await store.getSession(sessionId) : null;
 
   let entry = null;
   let key = null;
@@ -206,6 +215,13 @@ export async function handleGrant(store, { tx, offerId, sessionId }, deps = DEPS
   if (entry.state === "sent" || entry.state === "pending" || entry.state === "signed" || entry.state === "finalized-unlinked") {
     const result = await deps.finalizeIntent({ store, key, offerId: entry.offerId });
     if (result.state === "finalized") {
+      if (session) {
+        await accountFinalized(store, session, {
+          offerId: entry.offerId,
+          price: entry.priceMicroCcd ?? CONFIG.priceMicroCcd,
+          transaction: result.transaction,
+        });
+      }
       return json(200, { transaction: tx, finality: "finalized", grant: result.grant });
     }
     if (result.state === "rejected") return json(409, { error: "that transaction was rejected; nothing was bought", transaction: tx, reject: result.reject });
