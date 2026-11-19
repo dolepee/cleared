@@ -103,6 +103,28 @@ fn set_agent(f: &mut Fixture, token_id: u64, owner: AccountAddress, status: u8, 
         .expect("set agent");
 }
 
+/// Ask the fixture to answer `getAgentWalletNonce` in a shape the deployed
+/// registry does not use: the older bare u64 (framing 0), or a frame with one
+/// extra byte, to prove the contract does not take a nine-byte prefix of a
+/// longer answer.
+fn set_nonce_shape(f: &mut Fixture, framing: u8, trailing: Option<u8>) {
+    let param = OwnedParameter::from_serial(&(framing, trailing)).unwrap();
+    f.chain
+        .contract_update(
+            Signer::with_one_key(),
+            CREATOR,
+            Address::Account(CREATOR),
+            Energy::from(50_000),
+            UpdateContractPayload {
+                address: f.registry,
+                receive_name: OwnedReceiveName::new_unchecked("mock_registry.setNonceShape".into()),
+                message: param,
+                amount: Amount::zero(),
+            },
+        )
+        .expect("set nonce shape");
+}
+
 fn create_offer(f: &mut Fixture, token_id: u64, nonce: u64, price: u64) {
     create_offer_with_expiry(f, token_id, nonce, price, Timestamp::from_timestamp_millis(20_000_000_000_000));
 }
@@ -537,4 +559,29 @@ fn the_nonce_decoder_refuses_a_missing_wallet_and_unknown_shapes() {
         Err(cleared::PurchaseError::AgentDecodeFailed),
         "ten bytes is neither shape"
     );
+}
+
+/// A fixed-size read takes the first nine bytes of any longer answer, so the
+/// contract asks for one more byte after the nonce: one byte there means the
+/// frame is not the shape it knows, and it refuses rather than spend gas on a
+/// nonce it half-read.
+#[test]
+fn a_nonce_frame_with_a_trailing_byte_is_refused() {
+    let mut f = setup();
+    set_agent(&mut f, 1, CREATOR, 0, 0);
+    create_offer(&mut f, 1, 0, PRICE);
+    set_nonce_shape(&mut f, 1, Some(0xAA));
+    let err = purchase(&mut f, 0, PRICE).expect_err("a ten-byte frame must not be accepted");
+    assert_eq!(reject_code(&err), 6, "AgentDecodeFailed");
+}
+
+/// The pre-framing registry answered with a bare u64; that shape is still
+/// supported and still buys, end to end.
+#[test]
+fn the_bare_u64_nonce_shape_is_still_accepted() {
+    let mut f = setup();
+    set_agent(&mut f, 1, CREATOR, 0, 0);
+    create_offer(&mut f, 1, 0, PRICE);
+    set_nonce_shape(&mut f, 0, None);
+    purchase(&mut f, 0, PRICE).expect("a bare u64 nonce is still understood");
 }
