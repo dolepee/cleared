@@ -680,13 +680,19 @@ export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
   const accepted = [];
   const rejected = [];
   for (const id of wanted) {
-    const offer = await deps.readOffer(id);
+    let offer;
+    try {
+      offer = await deps.readOffer(id);
+    } catch (e) {
+      rejected.push({ id, reason: `could not be read: ${e.message}` });
+      continue;
+    }
     if (!offer) { rejected.push({ id, reason: "not found on chain" }); continue; }
-    if (offer.purchasedBy) { rejected.push({ id, reason: "already sold" }); continue; }
-    if (Number(offer.expiryMs) <= Date.now()) { rejected.push({ id, reason: "expired" }); continue; }
-    if (offer.scope !== "paid-social:EU:30d") { rejected.push({ id, reason: `unexpected scope ${offer.scope}` }); continue; }
-    if (String(offer.assetHash).toLowerCase() !== String(deps.clipHash).toLowerCase()) { rejected.push({ id, reason: "different clip" }); continue; }
-    if (BigInt(offer.price) !== BigInt(CONFIG.priceMicroCcd)) { rejected.push({ id, reason: "price is not the approved amount" }); continue; }
+    // The same gate a browser allocation uses. Registering an offer that
+    // allocation would refuse would spend live capacity on something no judge can
+    // be handed, and the pool would read as full while the page said depleted.
+    const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: id, offer, clipHash: deps.clipHash });
+    if (!verdict.ok) { rejected.push({ id, reason: verdict.reason }); continue; }
     accepted.push(Number(id));
   }
 
