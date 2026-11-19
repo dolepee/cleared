@@ -28,3 +28,35 @@ Current result: 13 contract tests and 6 manifest tests, all passing.
 ## Testnet deployment, as run
 
 `DEPLOY.md` has the exact commands. The modules and contract instances used for the evidence pack are recorded in the pull request description, not in the source tree.
+
+## Running a purchase end to end
+
+The browser never signs. A small Node service holds the testnet key, re-checks
+the brief against the offer on chain, and only then sends the transaction.
+
+```bash
+npm ci
+# key stays outside the repo; point at your own funded testnet seed
+export CLEARED_CONTRACT=13087
+export CLEARED_SEED_FILE=/absolute/path/to/seed.hex
+export CLEARED_BUYER=<buyer account base58>
+export CLEARED_OFFER_PRICE=1000000
+node server/purchase-service.mjs      # http://localhost:8787
+```
+
+Open `http://localhost:8787`, change the brief, and the decision follows it:
+
+- organic / EU / 30d → 0.00 test CCD, nothing to buy
+- paid / EU / 30d → 1.00 test CCD, one purchase of the clip extension
+- paid / GB / 30d or paid / EU / 60d → refused, no payment
+
+`POST /api/purchase {sessionId, offerId, brief}` returns the transaction, the
+finality result and the recovered grant. Repeating the same request returns the
+same transaction instead of paying again; `GET /api/grant?tx=<hash>` recovers the
+grant after a reload.
+
+Before signing, the service re-derives the plan from the brief and checks the
+offer against chain: active, unsold, unexpired, scope equal to
+`paid-social:<market>:<term>d`, asset hash equal to the clip's SHA-256, price
+equal to the approved amount, and the session spend within its limit. Any
+mismatch is a refusal, not a payment.
