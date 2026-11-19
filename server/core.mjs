@@ -308,6 +308,19 @@ export async function signPurchase(offerId, price, nonceValue) {
 }
 
 /**
+ * The signed bytes may already be with the node, but a later write failed.
+ * Nothing may be re-signed, and nothing may be reported as "not sent" or
+ * have its budget released.
+ */
+export class UncertainOutcome extends Error {
+  constructor(message, transaction = null) {
+    super(message);
+    this.name = "UncertainOutcome";
+    this.transaction = transaction;
+  }
+}
+
+/**
  * Sign and send under the account lock, persisting identity first.
  * `store` supplies get/set; `key` is the intent id.
  */
@@ -339,7 +352,13 @@ export async function submitPurchase({ store, key, intent, offerId, price }) {
     }
 
     const sent = { ...signed, state: "sent", transaction, at: new Date().toISOString() };
-    await store.set(key, sent);
+    try {
+      await store.set(key, sent);
+    } catch (e) {
+      // The transaction was accepted; only the record of it failed. Callers must
+      // keep the reservation and reconcile the stored identity, never release.
+      throw new UncertainOutcome(`the purchase was submitted but its record could not be written: ${e.message}`, transaction);
+    }
     return { outcome: "sent", transaction, identity };
   });
 }
