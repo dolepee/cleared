@@ -353,11 +353,24 @@ export async function submitPurchase({ store, key, intent, offerId, price }) {
 
     const sent = { ...signed, state: "sent", transaction, at: new Date().toISOString() };
     try {
+      // A small marker of its own, so a hash-based lookup can still reach this
+      // intent when the fuller record below cannot be written.
+      await store.set(`tx:${transaction}`, { intentKey: key, offerId: Number(offerId), hash: transaction, at: sent.at });
+    } catch {
+      // The intent record is the authoritative one; keep going.
+    }
+    try {
       await store.set(key, sent);
     } catch (e) {
-      // The transaction was accepted; only the record of it failed. Callers must
-      // keep the reservation and reconcile the stored identity, never release.
-      throw new UncertainOutcome(`the purchase was submitted but its record could not be written: ${e.message}`, transaction);
+      // The transaction was accepted; only the record of it failed. One retry,
+      // because this hash is the only handle on money already sent.
+      try {
+        await store.set(key, sent);
+      } catch {
+        // Still unrecorded: the caller reports an uncertain outcome, keeps the
+        // reservation, and recovery goes through the session's own intent.
+        throw new UncertainOutcome(`the purchase was submitted but its record could not be written: ${e.message}`, transaction);
+      }
     }
     return { outcome: "sent", transaction, identity };
   });
@@ -425,6 +438,11 @@ export function intentKey({ sessionId, offerId, brief }) {
   return createHash("sha256")
     .update(JSON.stringify({ sessionId, offerId, brief, contract: CONFIG.contract.toString() }))
     .digest("hex");
+}
+
+/** Address of the intent for one session and offer, written before signing. */
+export function intentAddress({ sessionId, offerId }) {
+  return `intent:${sessionId}:${offerId}`;
 }
 
 export function sameToken(a, b) {

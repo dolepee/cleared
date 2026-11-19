@@ -315,8 +315,12 @@ if (buyButton) {
     const plan = currentPlan();
     if (plan.blocked || plan.purchases.length !== 1) return;
     const state = document.getElementById("purchase-state");
+    const offerId = plan.purchases[0].offerId;
     buyButton.disabled = true;
     if (state) state.textContent = "Asking the purchase service for a signed transaction…";
+    // Remember what this session is trying to buy, so a reload or a lost reply
+    // finds the same intent instead of paying twice.
+    rememberIntent({ offerId, brief: plan.brief });
     try {
       const response = await fetch("/api/purchase", {
         method: "POST",
@@ -332,16 +336,30 @@ if (buyButton) {
       }
       if (response.status === 202 || result.pending) {
         if (!result.transaction) {
+          // Signed, possibly accepted, but the service could not record the hash.
+          // The intent is still addressable through this session and offer.
           if (state) {
             state.textContent =
-              "A transaction was signed but its hash was not recorded. Nothing new will be sent; reload later and the outcome will be reconciled.";
+              "A transaction was signed but its hash was not recorded. Nothing new will be sent; recovering the outcome for this session…";
           }
-          buyButton.disabled = true;
+          const settled = await pollGrant(null, { offerId });
+          if (settled?.rejected) {
+            if (state) state.textContent = `The transaction was rejected: ${settled.error}. No licence was bought.`;
+            buyButton.disabled = false;
+            return;
+          }
+          if (!settled) {
+            if (state) state.textContent =
+              "The outcome is still being reconciled. Nothing new will be sent; reload later and this session recovers it.";
+            buyButton.disabled = true;
+            return;
+          }
+          await finishPurchase(settled, state);
           return;
         }
         window.localStorage?.setItem("cleared.lastTx", result.transaction);
         if (state) state.textContent = `Submitted in ${result.transaction}. Waiting for finality…`;
-        const settled = await pollGrant(result.transaction);
+        const settled = await pollGrant(result.transaction, { offerId });
         if (settled?.rejected) {
           if (state) state.textContent = `Transaction ${result.transaction} was rejected: ${settled.error}. No licence was bought.`;
           buyButton.disabled = false;
@@ -360,14 +378,7 @@ if (buyButton) {
         return;
       }
       if (!response.ok) throw new Error(result.error ?? `purchase service answered ${response.status}`);
-      if (state) {
-        state.textContent = `Finalized in ${result.transaction}. Grant recovered for offer ${result.offerId ?? result.grant?.offerId}.`;
-      }
-      window.localStorage?.setItem("cleared.lastTx", result.transaction ?? "");
-      adoptGrant(result.grant, result.transaction);
-      refreshGrantUI();
-      renderPlan(currentPlan());
-      await verifyClip();
+      await finishPurchase(result, state);
     } catch (e) {
       // A lost reply is not the same as a refused one: the service may have sent
       // it. Keep the intent and say so, so a reload recovers instead of re-paying.
@@ -397,8 +408,38 @@ function refreshGrantUI() {
   if (fine) fine.textContent = "One purchase, one grant. Buying it twice is rejected by the contract.";
 }
 
+function rememberIntent(intent) {
+  try {
+    window.localStorage?.setItem("cleared.lastIntent", JSON.stringify(intent));
+  } catch {
+    // A browser without storage still recovers in this page's lifetime.
+  }
+}
+
+function lastIntent() {
+  try {
+    const raw = window.localStorage?.getItem("cleared.lastIntent");
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && parsed.offerId !== undefined && parsed.offerId !== null ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function finishPurchase(settled, state) {
+  if (!settled?.grant) return;
+  window.localStorage?.setItem("cleared.lastTx", settled.transaction ?? "");
+  adoptGrant(settled.grant, settled.transaction);
+  refreshGrantUI();
+  renderPlan(currentPlan());
+  if (state) state.textContent = `Finalized in ${settled.transaction}. Grant recovered for offer ${settled.grant.offerId}.`;
+  await verifyClip();
+}
+
 async function startSession() {
   try {
+    // The service keeps this browser's session when it is still valid, so an
+    // intent recorded before a reload stays addressable afterwards.
     const res = await fetch("/api/session", { method: "POST" });
     if (!res.ok) return null;
     return await res.json();
@@ -410,30 +451,52 @@ async function startSession() {
 async function recoverGrant() {
   const tx = new URLSearchParams(window.location?.search ?? "").get("tx")
     ?? window.localStorage?.getItem("cleared.lastTx");
-  if (!tx) return null;
-  try {
-    const res = await fetch(`/api/grant?tx=${encodeURIComponent(tx)}`);
-    if (!res.ok) return null;
-    const body = await res.json();
-    if (!body.grant) return null;
-    adoptGrant(body.grant, body.transaction ?? tx);
-    refreshGrantUI();
-    renderPlan(currentPlan());
-    await verifyClip();
-    return body;
-  } catch {
-    return null;
+  const intent = lastIntent();
+  if (!tx && !intent) return null;
+
+  const byHash = tx ? `/api/grant?tx=${encodeURIComponent(tx)}` : null;
+  const byIntent = intent
+    ? `/api/grant?offer=${encodeURIComponent(intent.offerId)}${
+      intent.brief ? `&brief=${encodeURIComponent(JSON.stringify(intent.brief))}` : ""
+    }`
+    : null;
+
+  for (const url of [byHash, byIntent].filter(Boolean)) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const body = await res.json();
+      if (!body.grant) continue;
+      await finishPurchase({ transaction: body.transaction ?? tx, grant: body.grant }, null);
+      return body;
+    } catch {
+      // Try the next route: an unrecorded hash does not mean an unpaid purchase.
+    }
   }
+  return null;
 }
 
-void startSession();
-void recoverGrant();
+// The session must exist before an intent can be looked up under it.
+void (async () => {
+  await startSession();
+  await recoverGrant();
+})();
 
-async function pollGrant(transaction) {
-  for (let i = 0; i < 20; i += 1) {
-    await new Promise((r) => setTimeout(r, 3000));
+async function pollGrant(transaction, intent = {}) {
+  const byHash = transaction ? `/api/grant?tx=${encodeURIComponent(transaction)}` : null;
+  const byIntent = intent.offerId !== undefined && intent.offerId !== null
+    ? `/api/grant?offer=${encodeURIComponent(intent.offerId)}${
+      intent.brief ? `&brief=${encodeURIComponent(JSON.stringify(intent.brief))}` : ""
+    }`
+    : null;
+  if (!byHash && !byIntent) return null;
+
+  let url = byHash ?? byIntent;
+  let usingIntent = !byHash;
+  for (let i = 0; i < 21; i += 1) {
+    if (i) await new Promise((r) => setTimeout(r, 3000));
     try {
-      const res = await fetch(`/api/grant?tx=${encodeURIComponent(transaction)}`);
+      const res = await fetch(url);
       if (res.status === 200) {
         const body = await res.json();
         if (body.grant) return body;
@@ -442,6 +505,11 @@ async function pollGrant(transaction) {
         let body = {};
         try { body = await res.json(); } catch { /* ignore */ }
         return { rejected: true, error: body.error ?? "the purchase transaction was rejected" };
+      }
+      if (res.status === 404 && !usingIntent && byIntent) {
+        // The hash was never recorded: same session, same offer, same intent.
+        usingIntent = true;
+        url = byIntent;
       }
     } catch {
       // keep waiting

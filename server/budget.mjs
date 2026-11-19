@@ -86,12 +86,15 @@ export async function commit(store, { sessionId, intentKey, price, offerId, tran
     if (!doc) return undefined;
     const purchases = doc.purchases ?? [];
     if (transaction && purchases.some((p) => p.transaction === transaction)) return undefined;
+    // Also keyed by intent, so a reconciliation that could not name the hash is
+    // still charged exactly once.
+    if (purchases.some((p) => p.intentKey === intentKey)) return undefined;
     const after = reservations(doc)[intentKey] ? dropReservation(doc, intentKey, price) : doc;
     return {
       ...after,
       spentMicroCcd: spent(after) + price,
       spent: spent(after) + price,
-      purchases: transaction ? [...purchases, { offerId, transaction }] : purchases,
+      purchases: [...purchases, { offerId, transaction: transaction ?? null, intentKey }],
     };
   });
 

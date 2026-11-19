@@ -24,6 +24,16 @@ async function body(req) {
   return {};
 }
 
+function briefParam(raw) {
+  if (!raw) return null;
+  try {
+    const brief = JSON.parse(raw);
+    return brief && typeof brief === "object" ? brief : null;
+  } catch {
+    return null;
+  }
+}
+
 export default async function handler(req, res) {
   const url = new URL(req.url, `https://${req.headers.host ?? "localhost"}`);
   const path = url.pathname.replace(/^\/api/, "");
@@ -31,12 +41,17 @@ export default async function handler(req, res) {
     let out;
     if (req.method === "POST" && path === "/session") {
       const ip = (req.headers["x-forwarded-for"] ?? "").split(",")[0].trim() || "unknown";
-      out = await issueSession(getStore(), { ip });
+      out = await issueSession(getStore(), { ip, sessionId: cookies(req).cleared_session });
     } else if (req.method === "POST" && path === "/purchase") {
       const parsed = await body(req);
       out = await handlePurchase(getStore(), { ...parsed, sessionId: cookies(req).cleared_session ?? parsed.sessionId });
     } else if (req.method === "GET" && path === "/grant") {
-      out = await handleGrant(getStore(), { tx: url.searchParams.get("tx"), offerId: url.searchParams.get("offer"), sessionId: cookies(req).cleared_session });
+      out = await handleGrant(getStore(), {
+        tx: url.searchParams.get("tx"),
+        offerId: url.searchParams.get("offer"),
+        brief: briefParam(url.searchParams.get("brief")),
+        sessionId: cookies(req).cleared_session,
+      });
     } else if (path === "/health") {
       out = await handleHealth();
     } else {

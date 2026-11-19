@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 
 const HERE = new URL("../", import.meta.url);
 
-function makeDom({ clipBytes, failFetch = false, grant = null, tx = null }) {
+function makeDom({ clipBytes, failFetch = false, grant = null, tx = null, purchase = null, intentGrant = null }) {
   const elements = new Map();
   const downloads = [];
   const calls = [];
@@ -87,14 +87,27 @@ function makeDom({ clipBytes, failFetch = false, grant = null, tx = null }) {
         json: async () => ({ transaction: tx, finality: "finalized", grant }),
       };
     }
+    if (url.startsWith("/api/grant?offer=")) {
+      if (!intentGrant) return { ok: false, status: 404, json: async () => ({ error: "no intent recorded" }) };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ transaction: intentGrant.transaction, finality: "finalized", grant: intentGrant.grant, recovered: true }),
+      };
+    }
+    if (url === "/api/purchase") {
+      calls.push("purchase");
+      if (!purchase) throw new Error("unexpected purchase request");
+      return { ok: purchase.status < 400, status: purchase.status, json: async () => purchase.body };
+    }
     throw new Error(`unexpected fetch: ${url}`);
   };
 
   return { document, window, fetch, elements, downloads, el, calls };
 }
 
-async function start({ clipBytes, failFetch, config, grant, tx }) {
-  const dom = makeDom({ clipBytes, failFetch, grant, tx });
+async function start({ clipBytes, failFetch, config, grant, tx, purchase, intentGrant }) {
+  const dom = makeDom({ clipBytes, failFetch, grant, tx, purchase, intentGrant });
   globalThis.window = dom.window;
   globalThis.document = dom.document;
   globalThis.fetch = dom.fetch;
@@ -445,6 +458,48 @@ test("export follows the brief: EU/30d opens it, switching to 60 days closes it"
   await dom.el("brief-term").fire("change");
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(dom.el("export-ad").disabled, true, "60 days is outside the held grant");
+});
+
+test("a purchase that returns an unrecorded hash is recovered through this session's intent", async () => {
+  // The service accepted the signed transaction but could not store its hash, so
+  // the page gets a 202 with no transaction. It must not claim success, must not
+  // poll a hash it does not have, and must recover the grant by offer.
+  const { dom } = await start({
+    clipBytes,
+    config: { ...config, grants: {} },
+    purchase: {
+      status: 202,
+      body: { pending: true, transaction: null, outcome: "uncertain", message: "recorded, reconciled" },
+    },
+    intentGrant: { transaction: "tx-intent-recovered", grant: recoveredGrant },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+  assert.equal(dom.el("buy-missing").disabled, false, "the paid brief can be bought");
+
+  await dom.el("buy-missing").fire("click");
+  await new Promise((r) => setTimeout(r, 30));
+
+  const polls = dom.calls.filter((u) => String(u).startsWith("/api/grant"));
+  assert.ok(polls.length > 0, "the page polls for the outcome");
+  assert.ok(
+    polls.every((u) => !String(u).includes("undefined")),
+    "no poll is made against a hash the service never recorded",
+  );
+  assert.ok(polls.some((u) => String(u).startsWith("/api/grant?offer=")), "the intent route does the recovering");
+
+  assert.match(dom.el("clip-status").textContent, /Extended — paid-social:EU:30d/, "the recovered grant is adopted");
+  assert.match(dom.el("purchase-state").textContent, /Finalized in tx-intent-recovered/);
+  assert.equal(
+    dom.calls.filter((u) => u === "purchase").length,
+    1,
+    "one purchase request, never a second signature",
+  );
+
+  // The grant the page recovered is the one that authorises the export.
+  assert.equal(dom.el("export-ad").disabled, false, "the covered brief can now export");
 });
 
 test("a grant that did not come from this session authorises nothing", async () => {

@@ -371,6 +371,95 @@ test("a grant finalized by polling is charged to its session", async () => {
   assert.equal(after.purchases.length, 1);
 });
 
+test("a submitted purchase whose hash was never recorded is recovered through the page's own route", async () => {
+  const { UncertainOutcome } = await import("../../server/core.mjs");
+  const s1 = session(1_000_000);
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  const purchaseDeps = deps({
+    submitPurchase: async ({ store: st, key, intent }) => {
+      // Signed and accepted, then the record of it failed: the state the core
+      // leaves behind is a signed identity with no hash.
+      await st.set(key, { ...intent, state: "signed", nonce: "5", expiry: String(Date.now() + 7_200_000) });
+      throw new UncertainOutcome("the purchase was submitted but its record could not be written: disk", "tx-accepted");
+    },
+  });
+
+  const first = await handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, purchaseDeps);
+  const submitted = JSON.parse(first.body);
+  assert.equal(first.status, 202);
+  assert.equal(submitted.transaction, "tx-accepted", "the caller is told the hash that may have been accepted");
+
+  // A hash the store never indexed.
+  const blind = await handleGrant(store, { tx: "tx-accepted", offerId: 5, sessionId: "other-session" }, deps());
+  assert.equal(blind.status, 404, "without the marker the hash alone finds nothing");
+
+  // This is the call the page makes: the session and the offer it tried to buy.
+  let signs = 0;
+  const pollDeps = deps({
+    submitPurchase: async () => { signs += 1; return { outcome: "sent", transaction: "tx-second" }; },
+    reconcileUnknown: async ({ store: st, key }) => {
+      const intent = await st.get(key);
+      await st.set(key, { ...intent, state: "finalized", transaction: "tx-recovered", grant: grant(), reconciled: true });
+      return { state: "finalized", transaction: "tx-recovered", grant: grant(), reconciled: true };
+    },
+  });
+
+  const settled = await handleGrant(store, { offerId: 5, brief: paidBrief, sessionId: s1.id }, pollDeps);
+  assert.equal(settled.status, 200, "the accepted submission is recoverable while its hash is unrecorded");
+  const body = JSON.parse(settled.body);
+  assert.equal(body.finality, "finalized");
+  assert.equal(body.grant.offerId, 5);
+  assert.equal(body.transaction, "tx-recovered");
+
+  const after = await store.getSession(s1.id);
+  assert.equal(after.spentMicroCcd, 1_000_000, "the recovery is charged to the session that authorised it");
+  assert.equal(Number(after.reservedMicroCcd ?? 0), 0, "the held reservation became spend, not a second hold");
+  assert.equal(after.purchases.length, 1, "one purchase, one accounting entry");
+  const global = await store.get("global:budget");
+  assert.equal(Number(global?.spentMicroCcd ?? 0), 1_000_000);
+  assert.equal(Number(global?.reservedMicroCcd ?? 0), 0);
+  assert.equal(signs, 0, "recovery never signs again");
+
+  // Polling the same route again is still one entry, not two.
+  const again = await handleGrant(store, { offerId: 5, brief: paidBrief, sessionId: s1.id }, deps({
+    reconcileUnknown: async () => ({ state: "finalized", transaction: "tx-recovered", grant: grant() }),
+  }));
+  assert.equal(again.status, 200);
+  const stillOne = await store.getSession(s1.id);
+  assert.equal(stillOne.spentMicroCcd, 1_000_000, "a second poll must not charge again");
+  assert.equal(stillOne.purchases.length, 1);
+});
+
+test("a hash recorded only as a marker still reaches its intent", async () => {
+  const s1 = session(1_000_000);
+  const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
+  const store = memStore({ sessions: { [s1.id]: s1 } });
+  await store.set(`tx:tx-marked`, { intentKey: key, offerId: 5, hash: "tx-marked" });
+  await store.set(key, {
+    sessionId: s1.id, offerId: 5, brief: paidBrief, state: "finalized",
+    transaction: "tx-marked", priceMicroCcd: "1000000", grant: grant(),
+  });
+
+  const out = await handleGrant(store, { tx: "tx-marked" }, deps());
+  assert.equal(out.status ?? 200, 200);
+  assert.equal(JSON.parse(out.body).grant.offerId, 5);
+});
+
+test("recovery cannot be steered onto another session's intent", async () => {
+  const mine = session(1_000_000);
+  const theirs = { ...session(1_000_000), id: "z".repeat(32) };
+  const key = intentKey({ sessionId: theirs.id, offerId: 5, brief: paidBrief });
+  const store = memStore({
+    sessions: { [mine.id]: mine, [theirs.id]: theirs },
+    intents: { [key]: { sessionId: theirs.id, offerId: 5, brief: paidBrief, state: "finalized", transaction: "tx-theirs", grant: grant() } },
+  });
+  await store.set(`intent:${theirs.id}:5`, { key, offerId: 5, sessionId: theirs.id, brief: paidBrief });
+
+  const out = await handleGrant(store, { offerId: 5, sessionId: mine.id }, deps());
+  assert.equal(out.status, 404, "no intent is recorded for this session and offer");
+  assert.equal(JSON.parse(out.body).grant, undefined);
+});
+
 test("an uncertain broadcast is not resubmitted", async () => {
   const s1 = session();
   const key = intentKey({ sessionId: s1.id, offerId: 5, brief: paidBrief });
