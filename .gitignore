@@ -22,3 +22,5 @@ issuance-url.txt
 SCRIPT.md
 CHECKPOINT.md
 *.recording.md
+var/
+evidence/
