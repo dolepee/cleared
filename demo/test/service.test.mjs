@@ -1584,6 +1584,10 @@ test("the campaign token gate compares exact u64 values, not rounded ones", asyn
   const big = 9007199254740993n; // 2^53 + 1
   assert.equal(parseTokenId(String(big)), big, "the env value keeps its exact value");
   assert.throws(() => parseTokenId("1294abc"), /decimal u64/);
+  assert.equal(parseTokenId("18446744073709551615"), 18446744073709551615n, "the u64 maximum itself is valid");
+  // A value the on-chain u64 cannot hold would otherwise start the service with a
+  // gate no real offer can satisfy, instead of reporting the configuration error.
+  assert.throws(() => parseTokenId("18446744073709551616"), /above the u64 maximum/);
 
   const campaign = { ...config, tokenId: big };
   const exact = checkPurchase({ brief: paidBrief, offerId: 5, offer: { ...liveOffer, offerId: 5, tokenId: big }, config: campaign, clipHash });

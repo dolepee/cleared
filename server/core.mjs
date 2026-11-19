@@ -29,6 +29,9 @@ import { planForBrief, ASSET_RULES } from "../demo/brief.js";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 
+/** 2^64 - 1: the largest value the chain's u64 field can hold. */
+export const MAX_U64 = 18446744073709551615n;
+
 export const CONFIG = {
   contract: BigInt(process.env.CLEARED_CONTRACT ?? "13087"),
   registry: BigInt(process.env.CLEARED_REGISTRY ?? "12802"),
@@ -66,8 +69,11 @@ export const CONFIG = {
 export function parseTokenId(raw) {
   const text = String(raw ?? "").trim();
   if (!/^\d+$/.test(text)) throw new Error(`CLEARED_TOKEN_ID must be a decimal u64, got ${JSON.stringify(raw)}`);
-  return BigInt(text);
+  const value = BigInt(text);
+  if (value > MAX_U64) throw new Error(`CLEARED_TOKEN_ID is above the u64 maximum, got ${text}`);
+  return value;
 }
+
 
 export function sha256File(path) {
   try {
