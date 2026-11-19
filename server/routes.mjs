@@ -558,9 +558,20 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
 }
 
 /** Register freshly created offers. Operator-only, bounded by the refill script. */
-export async function handlePoolAdmin(store, { token, offers }, deps = DEPS) {
+export async function handlePoolAdmin(store, { token, offers, release }, deps = DEPS) {
   if (!process.env.CLEARED_ADMIN_TOKEN) return json(503, { error: "pool administration is not configured" });
   if (!sameToken(token, process.env.CLEARED_ADMIN_TOKEN)) return json(403, { error: "not authorised" });
+
+  // Operator release: hand an abandoned allocation back to the pool.
+  if (Array.isArray(release) && release.length) {
+    const released = [];
+    for (const id of release) {
+      await store.del(`offer-claim:${id}`);
+      released.push(Number(id));
+    }
+    return json(200, { released });
+  }
+
   if (!Array.isArray(offers) || offers.length === 0) return json(400, { error: "offers must be a non-empty array of offer ids" });
 
   const accepted = [];

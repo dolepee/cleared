@@ -1004,3 +1004,18 @@ test("a claim held by a session that really holds the offer is respected", async
   assert.equal(out.status, 200);
   assert.equal(JSON.parse(out.body).offerId, 10, "a genuinely held offer is not stolen");
 });
+
+test("an operator can release an abandoned allocation back to the pool", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  const store = withSessions(["k".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "k".repeat(32), at: new Date().toISOString() });
+  process.env.CLEARED_ADMIN_TOKEN = "test-token";
+  try {
+    const out = await handlePoolAdmin(store, { token: "test-token", release: [9] });
+    assert.equal(out.status, 200);
+    assert.deepEqual(JSON.parse(out.body).released, [9]);
+    assert.equal(await store.get("offer-claim:9"), null);
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});
