@@ -577,7 +577,11 @@ export async function handleOffer(store, { sessionId }, deps = DEPS) {
         // session yet" is a live allocation in progress, not a stale claim: that
         // distinction is the whole point, because the session write happens after
         // the claim and another session can arrive in between.
-        const holderAlive = claim?.sessionId ? await store.getSession(claim.sessionId) : null;
+        const holderDoc = claim?.sessionId ? await store.getSession(claim.sessionId) : null;
+        // "Alive" means usable, not merely present: a session past its TTL keeps
+        // its document, and its claim must not hold an offer hostage for a
+        // second TTL on top of the first.
+        const holderAlive = Boolean(holderDoc) && sessionIsUsable(holderDoc);
         const reclaimable = !claim || !claimFresh(claim) || !holderAlive;
         if (!reclaimable) continue;
         // Takeover is a compare-and-set on the claim itself, so two instances
@@ -623,11 +627,17 @@ export async function handlePoolStatus(store, { token }, deps = DEPS) {
   const unreadable = [];
   for (const entry of row.offers) {
     if (entry.state === "dead") { dead.push(Number(entry.id)); continue; }
-    const offer = await deps.readOffer(entry.id);
-    // A read that failed tells us nothing about the offer. Counting it as dead
-    // would let one node hiccup free capacity that is really taken; counting it
-    // as unsold would offer a licence nobody can buy. Report it as neither.
-    if (!offer) { unreadable.push(Number(entry.id)); continue; }
+    let offer = null;
+    try {
+      offer = await deps.readOffer(entry.id);
+    } catch {
+      // A transport failure tells us nothing: neither dead nor sellable.
+      unreadable.push(Number(entry.id));
+      continue;
+    }
+    // A definitive "no such offer" is dead: keeping it live would hold capacity
+    // for a licence that can never be sold.
+    if (!offer) { dead.push(Number(entry.id)); continue; }
     const verdict = deps.checkPurchase({ brief: { use: "paid", market: "EU", termDays: 30 }, offerId: entry.id, offer, clipHash: deps.clipHash });
     if (!verdict.ok) { dead.push(Number(entry.id)); continue; }
     const claim = await store.get(`offer-claim:${entry.id}`);
