@@ -65,16 +65,35 @@ async function chainOffer(id) {
 }
 
 async function nextOfferId() {
-  for (let id = 0; id < 256; id += 1) {
-    if (!(await chainOffer(id))) return id;
+  // Offers are contiguous from 0 and ids are never reused, so the next id is the
+  // first that does not exist. Find the range by doubling, then bisect: no
+  // lifetime ceiling, and no linear scan of every offer ever created.
+  const exists = async (id) => Boolean(await chainOffer(id));
+  if (!(await exists(0))) return 0;
+
+  let hi = 1;
+  while (await exists(hi)) {
+    hi *= 2;
+    if (hi > 4_000_000_000) fail("offer id search exceeded its bound");
   }
-  fail("could not find the next offer id");
+  let lo = Math.floor(hi / 2);
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (await exists(mid)) lo = mid;
+    else hi = mid;
+  }
+  return hi;
 }
 
 async function walletNonce() {
   const client = await sdk();
   const { bestBlock } = await client.getConsensusStatus();
-  const param = Buffer.from([0x08, 0x0e, 0x05, 0, 0, 0, 0, 0, 0]);
+  // The registry expects `<tag 8> <u64 LE token id>`, so the configured token
+  // must be serialised here rather than assumed to be 1294.
+  const tokenArg = Buffer.alloc(9);
+  tokenArg[0] = 0x08;
+  tokenArg.writeBigUInt64LE(BigInt(AGENT_TOKEN), 1);
+  const param = tokenArg;
   const res = await client.invokeContract(
     { contract: { index: 12802n, subindex: 0n }, method: "CIS-8004.getAgentWalletNonce", parameter: param },
     bestBlock,
@@ -130,7 +149,12 @@ async function waitFinal(hash) {
   const client = await sdk();
   for (let i = 0; i < 40; i += 1) {
     const status = await client.getBlockItemStatus(hash);
-    if (status?.status === "finalized") return status;
+    if (status?.status === "finalized") {
+      // Finalized is not the same as accepted: a contract rejection finalizes too.
+      const summary = status.outcome?.summary ?? {};
+      const rejected = summary.rejectReason !== undefined || status.outcome?.tag === "reject";
+      return { status, rejected, reject: summary.rejectReason ?? null };
+    }
     await new Promise((r) => setTimeout(r, 3_000));
   }
   return null;
@@ -169,6 +193,7 @@ async function main() {
     const tx = await createOffer(pin);
     const status = await waitFinal(tx);
     if (!status) fail(`offer transaction ${tx} did not finalize`);
+    if (status.rejected) fail(`offer transaction ${tx} was rejected on chain: ${JSON.stringify(status.reject)}`);
     created.push(first + i);
     console.log(`refill: offer ${first + i} created in ${tx}`);
   }

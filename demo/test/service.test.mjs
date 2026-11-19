@@ -1019,3 +1019,48 @@ test("an operator can release an abandoned allocation back to the pool", async (
     delete process.env.CLEARED_ADMIN_TOKEN;
   }
 });
+
+test("a session that already bought gets no second allocation", async () => {
+  const s1 = { ...session(1_000_000), id: "m".repeat(32), offerId: 9, purchases: [{ offerId: 9, transaction: "tx-bought" }] };
+  const store = memStore({ intents: { "pool:offers": { offers: [10, 11] } }, sessions: { [s1.id]: s1 } });
+  const d = allocDeps([10, 11]);
+  const out = await handleOffer(store, { sessionId: s1.id }, d);
+  assert.equal(out.status, 409);
+  assert.equal(JSON.parse(out.body).alreadyPurchased, true);
+  assert.equal(await store.get("offer-claim:10"), null, "no scarce offer is claimed after a purchase");
+});
+
+test("an expired session cannot claim an offer", async () => {
+  const old = { ...session(1_000_000), id: "n".repeat(32), createdAt: Date.now() - 7 * 60 * 60 * 1000 };
+  const store = memStore({ intents: { "pool:offers": { offers: [9] } }, sessions: { [old.id]: old } });
+  const out = await handleOffer(store, { sessionId: old.id }, allocDeps([9]));
+  assert.equal(out.status, 401);
+  assert.equal(await store.get("offer-claim:9"), null);
+});
+
+test("two instances cannot both take over the same stale claim", async () => {
+  const store = withSessions(["p".repeat(32), "q".repeat(32)]);
+  await store.create("offer-claim:9", { sessionId: "z".repeat(32), at: new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString() });
+  const d = allocDeps([9, 10]);
+  const [a, b] = await Promise.all([
+    handleOffer(store, { sessionId: "p".repeat(32) }, d),
+    handleOffer(store, { sessionId: "q".repeat(32) }, d),
+  ]);
+  const ids = [a, b].map((r) => (r.status === 200 ? JSON.parse(r.body).offerId : null));
+  assert.notDeepEqual(ids, [9, 9], "one offer is never handed to both");
+});
+
+test("releasing a claim also clears the holder's cached offer", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  const s1 = { ...session(1_000_000), id: "r".repeat(32), offerId: 9 };
+  const store = memStore({ sessions: { [s1.id]: s1 }, intents: {} });
+  await store.create("offer-claim:9", { sessionId: s1.id, at: new Date().toISOString() });
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  try {
+    await handlePoolAdmin(store, { token: "t", release: [9] });
+    const after = await store.getSession(s1.id);
+    assert.equal(after.offerId, null, "the released session no longer presents the offer");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+  }
+});

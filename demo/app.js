@@ -455,16 +455,22 @@ async function finishPurchase(settled, state) {
   await verifyClip();
 }
 
-async function startSession() {
-  try {
-    // The service keeps this browser's session when it is still valid, so an
-    // intent recorded before a reload stays addressable afterwards.
-    const res = await fetch("/api/session", { method: "POST" });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
+// One session request per page load: recovery and the offer lookup would
+// otherwise race, and the service would count two sessions for one visitor.
+let sessionRequest = null;
+function startSession() {
+  sessionRequest ??= (async () => {
+    try {
+      // The service keeps this browser's session when it is still valid, so an
+      // intent recorded before a reload stays addressable afterwards.
+      const res = await fetch("/api/session", { method: "POST" });
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      return null;
+    }
+  })();
+  return sessionRequest;
 }
 
 async function recoverGrant() {
