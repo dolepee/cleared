@@ -1,8 +1,19 @@
+# Build artefacts: CI rebuilds both Wasm fixtures before running tests.
+target/
+build/
+*.wasm.v1
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Local account material — never committed.
+keys/
+*.seed
+seed.hex
+identity-token.json
+idObjectRequest.json
+issuance-url.json
+issuance-url.txt
 .env
 .env.*
-!.env.example
-.DS_Store
-node_modules/
-target/
-*.pem
-*.key

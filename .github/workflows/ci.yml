@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Contract and registry fixture
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.86.0
+          targets: wasm32v1-none
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Install cargo-concordium
+        run: |
+          if ! command -v cargo-concordium >/dev/null 2>&1; then
+            cargo install cargo-concordium --version 5.0.0
+          fi
+          cargo concordium --version
+
+      # Rebuilds contract/build/cleared.wasm.v1 and build/mock_registry.wasm.v1
+      # before running the tests, so no test can pass against a stale fixture.
+      - name: Build Wasm fixtures and run tests
+        run: ./scripts/ci.sh
+
+  demo:
+    name: Demo manifest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Manifest tests
+        run: node --test demo/test/manifest.test.mjs

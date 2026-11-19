@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cleared — campaign licence desk</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">Cleared</div>
+  <nav><a href="#assets">Assets</a><a href="#export">Export</a></nav>
+  <div class="net" id="net">testnet · not deployed</div>
+</header>
+
+<main>
+  <section class="hero">
+    <p class="kicker">Campaign · Everyday Weather</p>
+    <h1>The ad finished. The licences didn’t.</h1>
+    <p class="lede">Four assets went in. One is covered for £0, one needs a thirty-day
+      extension the creator has already priced, one lost its music, and one cannot be
+      cleared at all. Cleared finishes the cut and records what each piece is doing here.</p>
+  </section>
+
+  <section id="assets" class="assets">
+    <article class="asset" data-id="photo">
+      <div class="thumb photo" aria-hidden="true"></div>
+      <div class="body">
+        <p class="kicker">Photograph</p>
+        <h2>Kitchen window, morning</h2>
+        <p class="meta">Creator-supplied · existing licence · organic and paid social</p>
+        <p class="status covered">Covered — no purchase needed</p>
+        <p class="note">Already licensed for this campaign. Nothing is bought, nothing is spent.</p>
+      </div>
+    </article>
+
+    <article class="asset" data-id="clip">
+      <div class="thumb clip" aria-hidden="true"></div>
+      <div class="body">
+        <p class="kicker">Video clip</p>
+        <h2>Hands, kettle, steam</h2>
+        <p class="meta">Creator-supplied · licence expired · paid social only</p>
+        <p class="status expired" id="clip-status">Extension required — 30 days</p>
+        <p class="note hash-check" id="clip-hash"></p>
+        <p class="brief" id="brief-decision"></p>
+        <p class="note" id="clip-note">The offer is fixed: one asset, one scope, one expiry, paid in test CCD.</p>
+        <button id="buy" class="primary" disabled>Buy 30-day extension</button>
+        <p class="fine" id="buy-fine">Awaiting the contract address on testnet. Nothing is charged here.</p>
+      </div>
+    </article>
+
+    <article class="asset" data-id="music">
+      <div class="thumb music" aria-hidden="true"></div>
+      <div class="body">
+        <p class="kicker">Music</p>
+        <h2>Original bed, unknown rights</h2>
+        <p class="meta">Source unknown · no licensor reachable</p>
+        <p class="status replaced">Replaced with an owned track</p>
+        <p class="note">Removed rather than argued about. The cut uses a track the campaign owns outright.</p>
+      </div>
+    </article>
+
+    <article class="asset" data-id="stock">
+      <div class="thumb stock" aria-hidden="true"></div>
+      <div class="body">
+        <p class="kicker">Stock still</p>
+        <h2>Rain on glass</h2>
+        <p class="meta">Third-party library · licence terms unresolved</p>
+        <p class="status unresolved">Excluded from this cut</p>
+        <p class="note">No licence is asserted. The asset is out, and the cut works without it.</p>
+      </div>
+    </article>
+  </section>
+
+  <section id="export" class="export">
+    <p class="kicker">Export</p>
+    <h2>The ad, with its paperwork attached</h2>
+    <p class="lede small">The exported file plays on its own and carries its own credits. The
+      manifest lists every asset, what was decided, and — where a purchase happened — the
+      grant that authorises it.</p>
+    <div class="actions">
+      <button id="export-ad" class="primary">Export playable ad</button>
+      <button id="export-manifest" class="secondary">Download manifest</button>
+    </div>
+    <p class="fine" id="export-fine">Both files are generated here, in your browser.</p>
+  </section>
+
+  <section class="limits">
+    <p class="kicker">What this does not claim</p>
+    <ul>
+      <li>A registry record proves registered ownership and status at purchase time. It does not prove copyright.</li>
+      <li>Quotes are fixed amounts of test CCD. No fiat value is implied.</li>
+      <li>A grant covers one asset, one scope and one expiry. It does not cover the next campaign.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>Cleared · demo build</span>
+  <span id="build">contract: not deployed</span>
+</footer>
+
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
