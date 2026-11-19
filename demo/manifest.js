@@ -1,6 +1,6 @@
 // Manifest and ad export — pure functions, tested without a browser.
 
-export const AD_TITLE = "Everyday Weather — 30s paid social";
+export const AD_TITLE = "Everyday Weather — paid social";
 
 export const BRIEF = {
   previous: { markets: "EU", termDays: 30 },
@@ -83,16 +83,27 @@ export function offerIsOpen(offer, now) {
 
 // A manifest entry is the honest record of one asset: what it is, what happened
 // to it, and — when bought — the on-chain grant that authorises it.
-export function buildManifest({ campaign, creator, assets, grants, generatedAt }) {
+export function buildManifest({ campaign, creator, assets, grants, generatedAt, plan, deployment }) {
+  const decisions = new Map(plan?.decisions.map((decision) => [decision.id, decision]));
   const entries = assets.map((a) => {
     const grant = grants[a.id] ?? null;
+    // The planner evaluates the owned replacement for this slot. The archive
+    // names the removed original, which cannot inherit the replacement's rights.
+    const decision = a.state === "replaced" ? null : decisions.get(a.id);
     return {
       id: a.id,
       kind: a.kind,
       title: a.title,
       source: a.source,
       state: a.state,
-      decision: decisionText(a, grant),
+      decision: decision?.reason ?? decisionText(a, grant),
+      ...(decision && {
+        briefDecision: {
+          status: decision.status,
+          offerId: decision.offerId,
+          quotedMicroCcd: decision.priceMicroCcd,
+        },
+      }),
       licence: a.licence ?? null,
       assetHash: a.hash ?? grant?.assetHash ?? null,
       grant: grant
@@ -102,6 +113,7 @@ export function buildManifest({ campaign, creator, assets, grants, generatedAt }
             paidMicroCcd: grant.paidMicroCcd,
             scope: grant.scope,
             grantedAt: grant.grantedAt,
+            expiry: grant.expiry ?? null,
             assetHash: grant.assetHash ?? a.hash ?? null,
             transaction: grant.transaction ?? null,
           }
@@ -115,6 +127,14 @@ export function buildManifest({ campaign, creator, assets, grants, generatedAt }
     creator,
     generatedAt: generatedAt ?? new Date().toISOString(),
     currency: "test CCD — no fiat value asserted",
+    ...(plan && {
+      evaluation: {
+        brief: plan.brief,
+        status: plan.blocked ? "blocked" : plan.purchases.length ? "needs_purchase" : "covered",
+        additionalSpendMicroCcd: plan.blocked ? 0 : plan.spendMicroCcd,
+      },
+    }),
+    ...(deployment && { deployment }),
     assets: entries,
     summary: {
       total: entries.length,
@@ -151,8 +171,7 @@ function decisionText(asset, grant) {
 // carries its own credits, so it cannot be separated from its evidence.
 export function buildAdDocument(manifest, media = null) {
   const clip = manifest.assets.find((a) => a.id === "clip");
-  const photo = manifest.assets.find((a) => a.id === "photo");
-  const music = manifest.assets.find((a) => a.id === "music");
+  const brief = manifest.evaluation?.brief;
   const credits = manifest.assets
     .map(
       (a) =>
@@ -174,17 +193,16 @@ export function buildAdDocument(manifest, media = null) {
   .stage { max-width: 720px; margin: 0 auto; padding: 48px 24px 64px; }
   h1 { font-size: 28px; line-height: 1.15; margin: 0 0 8px; letter-spacing:-0.01em; }
   .kicker { font: 12px/1.4 ui-monospace, monospace; letter-spacing: .14em; text-transform: uppercase; color:#9a9488; }
-  .frames { display:grid; grid-template-columns: repeat(3, 1fr); gap:10px; margin: 28px 0; }
   .player { margin: 28px 0 0; }
   .player video { width:100%; border-radius:10px; background:#000; display:block; }
   .hash { font: 11px/1.4 ui-monospace, monospace; color:#8d877c; margin:8px 0 0; word-break:break-all; }
-  .frame { aspect-ratio: 4/5; border-radius: 10px; background:#1b1b1d; display:flex; align-items:flex-end; padding:10px; font:11px/1.3 ui-monospace, monospace; color:#b9b3a6; }
   ul { list-style:none; padding:0; margin:24px 0 0; }
   li { padding:10px 0; border-top:1px solid #242426; font-size:14px; }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; background:#6b665c; }
   .dot.covered { background:#7bbf7b; } .dot.expired { background:#e0b25c; }
   .dot.replaced { background:#7aa7d8; } .dot.unresolved { background:#c05c5c; }
   footer { margin-top:32px; font:12px/1.5 ui-monospace, monospace; color:#8d877c; }
+  dd { margin: 0 0 8px; overflow-wrap: anywhere; }
   a { color:#f4f1ea; }
 </style>
 </head>
@@ -198,12 +216,15 @@ export function buildAdDocument(manifest, media = null) {
     <p class="hash">media sha256 ${escapeHtml(media.sha256 ?? "unknown")}${media.sha256 && clip?.grant?.assetHash ? (media.sha256 === clip.grant.assetHash ? " — matches the grant" : " — DOES NOT match the grant") : ""}</p>`
       : `<p class="hash">No permitted media attached to this export. The clip is not licensed for this cut, so it is not included.</p>`}
   </div>
-  <div class="frames">
-    <div class="frame">${escapeHtml(photo?.title ?? "Photo")}</div>
-    <div class="frame">${escapeHtml(clip?.title ?? "Clip")}</div>
-    <div class="frame">${escapeHtml(music?.title ?? "Music")}</div>
-  </div>
-  <p class="kicker">Every asset in this cut</p>
+  ${brief ? `<h2>Licence evidence</h2>
+  <dl>
+    <dt>Evaluated brief</dt>
+    <dd>${escapeHtml(brief.use === "paid" ? "Paid social" : "Organic social")} · ${escapeHtml(brief.market)} · ${escapeHtml(brief.termDays)} days</dd>
+    ${manifest.deployment?.contract ? `<dt>Contract</dt><dd>${escapeHtml(manifest.deployment.network)} · ${escapeHtml(manifest.deployment.contract)}</dd>` : ""}
+    ${clip?.grant?.expiry ? `<dt>Grant expiry</dt><dd>${escapeHtml(clip.grant.expiry)}</dd>` : ""}
+    ${clip?.grant?.transaction ? `<dt>Purchase transaction</dt><dd>${escapeHtml(clip.grant.transaction)}</dd>` : ""}
+  </dl>` : ""}
+  <p class="kicker">Asset decisions</p>
   <ul>
 ${credits}
   </ul>
