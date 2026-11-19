@@ -19,10 +19,36 @@ export function grantIsActive(grant, now = Date.now()) {
   return Number.isFinite(expiry) ? expiry > now : false;
 }
 
-export function briefDecision(grant, now = Date.now()) {
+/**
+ * A grant scope is `paid-social:<market>:<term>d`. It authorises the asset for
+ * that market and up to that term, and nothing else — not another market, not a
+ * longer campaign. Anything outside it needs its own purchase.
+ */
+export function scopeCoversBrief(scope, brief) {
+  if (!brief) return false;
+  const match = /^paid-social:([A-Z]{2}):(\d+)d$/.exec(String(scope ?? ""));
+  if (!match) return false;
+  if (String(brief.use ?? "") !== "paid") return false;
+  if (String(brief.market ?? "") !== match[1]) return false;
+  const termDays = Number(brief.termDays);
+  return Number.isFinite(termDays) && termDays > 0 && termDays <= Number(match[2]);
+}
+
+export function briefDecision(grant, now = Date.now(), brief = null) {
   if (!grant) return "No grant on record. The agent would request an offer before any paid use.";
   if (!grantIsActive(grant, now)) {
     return `The grant expired on ${grant.expiry}. It no longer authorises this use, so a new purchase is required before any paid use.`;
+  }
+  // With a live brief in front of us, that brief is the whole answer: a grant for
+  // one market and term says nothing about any other.
+  if (brief) {
+    if (scopeCoversBrief(grant.scope, brief)) {
+      return `The grant covers ${grant.scope}, which is exactly this brief, until ${grant.expiry}.`;
+    }
+    if (String(brief.use ?? "") === "organic") {
+      return `The grant covers ${grant.scope}. This brief is organic, so it needs no extension; the grant applies to paid social only.`;
+    }
+    return `The grant covers ${grant.scope} only. It does not authorise ${brief.use} use in ${brief.market} for ${brief.termDays} days, so a separate purchase would be needed.`;
   }
   const covered = grant.scope === "paid-social:EU:30d";
   const changed =

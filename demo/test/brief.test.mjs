@@ -20,7 +20,7 @@ test("the paid variant buys exactly one missing permission", () => {
   assert.equal(plan.spendMicroCcd, 1_000_000);
   assert.equal(plan.purchases.length, 1);
   assert.equal(plan.purchases[0].id, "clip");
-  assert.equal(plan.purchases[0].offerId, 0);
+  assert.equal(plan.purchases[0].offerId, 8, "the creator's live, unsold testnet offer");
   assert.equal(plan.blocked, false);
   // Everything else is still zero-cost: no incidental spend.
   assert.equal(plan.decisions.filter((d) => d.status === "purchase").length, 1);
