@@ -70,4 +70,4 @@ jobs:
         with:
           node-version: 22
       - name: Manifest and page-startup tests
-        run: node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs
+        run: node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/service.test.mjs demo/test/startup.test.mjs
