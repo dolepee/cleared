@@ -7,6 +7,23 @@ const config = window.CLEARED_CONFIG ?? { contract: "", network: "testnet" };
 // Filled once the served clip has been verified against the on-chain grant.
 let clipMedia = null;
 
+// A changed brief arrives, and the agent says what that means for the licence we hold.
+const brief = {
+  previous: { markets: "EU", termDays: 30 },
+  current: { markets: "EU + DE", termDays: 60 },
+};
+
+function briefDecision(grant) {
+  if (!grant) return "No grant on record. The agent would request an offer before any paid use.";
+  const covered = grant.scope === "paid-social:EU:30d";
+  const changed =
+    brief.current.markets !== brief.previous.markets ||
+    brief.current.termDays !== brief.previous.termDays;
+  if (!changed) return `Brief unchanged. Grant ${grant.scope} covers this use until ${grant.expiry}.`;
+  if (!covered) return "Grant does not cover the changed brief. The agent would ask for a new offer.";
+  return `Brief changed to ${brief.current.markets}, ${brief.current.termDays} days. The grant covers ${grant.scope} only, so a second, separate purchase is needed for DE and for days 31-60 — it does not silently extend.`;
+}
+
 const assets = [
   {
     id: "photo",
