@@ -367,3 +367,43 @@ test("an uncertain broadcast is not resubmitted", async () => {
   assert.equal(signs, 0, "no second payment while the first may be in flight");
   assert.equal(out.status, 409);
 });
+
+test("two sessions cannot both take the last of the global budget", async () => {
+  const storeFile = (() => { const intents = new Map(); return {
+    async get(k) { return intents.get(k) ?? null; },
+    async set(k, v) { intents.set(k, v); },
+    async getSession() { return null; },
+    async setSession() {},
+    async findByTransaction() { return null; },
+  }; })();
+  const { CONFIG } = await import("../../server/core.mjs");
+  const original = CONFIG.globalCapMicroCcd;
+  CONFIG.globalCapMicroCcd = 1_000_000n;
+  try {
+    const s1 = session(1_000_000);
+    const s2 = { ...session(1_000_000), id: "t".repeat(32) };
+    const store = memStore({ sessions: { [s1.id]: s1, [s2.id]: s2 } });
+    let signs = 0;
+    const d = deps({
+      readOffer: async (id) => ({ ...liveOffer, offerId: id }),
+      submitPurchase: async ({ store: st, key, intent }) => {
+        signs += 1;
+        await new Promise((r) => setTimeout(r, 20));
+        await st.set(key, { ...intent, state: "sent", transaction: `tx-${intent.sessionId.slice(0, 4)}` });
+        return { outcome: "sent", transaction: `tx-${intent.sessionId.slice(0, 4)}` };
+      },
+      finalizeIntent: async ({ store: st, key }) => {
+        const it = await st.get(key);
+        return { state: "pending", transaction: it.transaction };
+      },
+    });
+    const [a, b] = await Promise.all([
+      handlePurchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 5 }, d),
+      handlePurchase(store, { sessionId: s2.id, brief: paidBrief, offerId: 6 }, d),
+    ]);
+    assert.equal(signs, 1, "only one purchase may be signed from the last of the budget");
+    assert.ok([a.status, b.status].includes(429));
+  } finally {
+    CONFIG.globalCapMicroCcd = original;
+  }
+});
