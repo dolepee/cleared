@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { CONFIG } from "./core.mjs";
 import { fileStore } from "./store-file.mjs";
-import { issueSession, handlePurchase, handleGrant, handleHealth } from "./routes.mjs";
+import { issueSession, handlePurchase, handleGrant, handleHealth, handleOffer, handlePoolAdmin, handlePoolStatus } from "./routes.mjs";
 
 const ROOT = join(fileURLToPath(new URL(".", import.meta.url)), "..");
 const store = fileStore(process.env.CLEARED_STORE ?? join(ROOT, "var/intents.json"));
@@ -73,6 +73,16 @@ const server = createServer(async (req, res) => {
         brief: briefParam(url.searchParams.get("brief")),
         sessionId: cookie(req, "cleared_session"),
       }));
+    }
+    if (req.method === "GET" && url.pathname === "/api/offer") {
+      return send(res, await handleOffer(store, { sessionId: cookie(req, "cleared_session") }));
+    }
+    if (req.method === "GET" && url.pathname === "/api/admin/pool") {
+      return send(res, await handlePoolStatus(store, { token: req.headers["x-cleared-admin"] }));
+    }
+    if (req.method === "POST" && url.pathname === "/api/admin/pool") {
+      const body = (await readJson(req)) ?? {};
+      return send(res, await handlePoolAdmin(store, { token: req.headers["x-cleared-admin"], offers: body.offers }));
     }
     if (url.pathname === "/api/health") return send(res, await handleHealth());
 

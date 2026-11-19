@@ -1,6 +1,6 @@
 // Vercel entry point for the review preview: same core, Supabase-backed state.
 import { supabaseStore } from "../server/store-supabase.mjs";
-import { issueSession, handlePurchase, handleGrant, handleHealth } from "../server/routes.mjs";
+import { issueSession, handlePurchase, handleGrant, handleHealth, handleOffer, handlePoolAdmin, handlePoolStatus } from "../server/routes.mjs";
 
 let store;
 function getStore() {
@@ -52,6 +52,12 @@ export default async function handler(req, res) {
         brief: briefParam(url.searchParams.get("brief")),
         sessionId: cookies(req).cleared_session,
       });
+    } else if (req.method === "GET" && path === "/offer") {
+      out = await handleOffer(getStore(), { sessionId: cookies(req).cleared_session });
+    } else if (req.method === "GET" && path === "/admin/pool") {
+      out = await handlePoolStatus(getStore(), { token: req.headers["x-cleared-admin"] });
+    } else if (req.method === "POST" && path === "/admin/pool") {
+      out = await handlePoolAdmin(getStore(), { token: req.headers["x-cleared-admin"], offers: (await body(req)).offers });
     } else if (path === "/health") {
       out = await handleHealth();
     } else {

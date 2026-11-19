@@ -9,7 +9,16 @@ import { pathToFileURL } from "node:url";
 
 const HERE = new URL("../", import.meta.url);
 
-function makeDom({ clipBytes, failFetch = false, grant = null, tx = null, purchase = null, intentGrant = null }) {
+function defaultAllocation() {
+  return {
+    offerId: 9,
+    priceMicroCcd: "1000000",
+    scope: "paid-social:EU:30d",
+    expiry: "2026-12-17T18:17:06.939Z",
+  };
+}
+
+function makeDom({ clipBytes, failFetch = false, grant = null, tx = null, purchase = null, intentGrant = null, allocation = defaultAllocation() }) {
   const elements = new Map();
   const downloads = [];
   const calls = [];
@@ -79,6 +88,10 @@ function makeDom({ clipBytes, failFetch = false, grant = null, tx = null, purcha
     if (url === "/api/session") {
       return { ok: true, status: 200, json: async () => ({ sessionId: "session-under-test" }) };
     }
+    if (url === "/api/offer") {
+      if (!allocation) return { ok: false, status: 409, json: async () => ({ depleted: true, error: "no unsold creator-approved offer is available right now" }) };
+      return { ok: true, status: 200, json: async () => allocation };
+    }
     if (url.startsWith("/api/grant?tx=")) {
       if (!grant) return { ok: false, status: 404, json: async () => ({ error: "no grant for that transaction" }) };
       return {
@@ -106,8 +119,8 @@ function makeDom({ clipBytes, failFetch = false, grant = null, tx = null, purcha
   return { document, window, fetch, elements, downloads, el, calls };
 }
 
-async function start({ clipBytes, failFetch, config, grant, tx, purchase, intentGrant }) {
-  const dom = makeDom({ clipBytes, failFetch, grant, tx, purchase, intentGrant });
+async function start({ clipBytes, failFetch, config, grant, tx, purchase, intentGrant, allocation = defaultAllocation() }) {
+  const dom = makeDom({ clipBytes, failFetch, grant, tx, purchase, intentGrant, allocation });
   globalThis.window = dom.window;
   globalThis.document = dom.document;
   globalThis.fetch = dom.fetch;
@@ -518,4 +531,14 @@ test("a grant that did not come from this session authorises nothing", async () 
 
   await dom.el("export-ad").fire("click");
   assert.equal([...urls.values()].filter((t) => t.includes("<!doctype html>")).length, 0);
+});
+
+test("a depleted pool refuses to buy and says so plainly", async () => {
+  const { dom } = await start({ clipBytes, config: { ...config, grants: {} }, allocation: null });
+  await new Promise((r) => setTimeout(r, 40));
+  setBrief(dom, { use: "paid", market: "EU", term: 30 });
+  await dom.el("brief-use").fire("change");
+  assert.equal(dom.el("buy-missing").disabled, true);
+  assert.match(dom.el("buy-missing-fine").textContent, /no unsold creator-approved offer/i);
+  assert.match(dom.el("clip-status").textContent, /no offer available/i);
 });
