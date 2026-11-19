@@ -186,6 +186,43 @@ test("exporting produces an ad with the verified clip embedded", async () => {
   assert.match(html, /<video[^>]+src="data:video\/mp4;base64,/);
   assert.match(html, new RegExp(clipHash));
   assert.match(html, /matches the grant/);
+  assert.match(html, /Paid social · EU · 30 days/);
+  assert.match(html, /Purchase transaction/);
+  await dom.el("export-manifest").fire("click");
+  const parsed = JSON.parse([...urls.values()].find((value) => value.includes('"cleared.manifest/1"')));
+  assert.deepEqual(parsed.evaluation, {
+    brief: { use: "paid", market: "EU", termDays: 30 },
+    status: "covered",
+    additionalSpendMicroCcd: 0,
+  });
+  assert.equal(parsed.deployment.contract, config.contract);
+  const clip = parsed.assets.find((asset) => asset.id === "clip");
+  assert.equal(clip.grant.paidMicroCcd, config.grants.clip.paidMicroCcd);
+  assert.equal(clip.grant.expiry, config.grants.clip.expiry);
+  assert.equal(clip.briefDecision.status, "covered");
+  assert.ok(html.includes(clip.grant.transaction));
+  const originalMusic = parsed.assets.find((asset) => asset.id === "music");
+  assert.equal(originalMusic.state, "replaced");
+  assert.equal(originalMusic.licence, null);
+  assert.equal(originalMusic.briefDecision, undefined);
+  assert.match(originalMusic.decision, /Removed and replaced/);
+  assert.match(html, /Removed and replaced/);
+});
+
+test("the evidence download reflects a changed brief that the held grant cannot cover", async () => {
+  const { dom, urls } = await start({ clipBytes, config });
+  setBrief(dom, { use: "paid", market: "GB", term: 30 });
+  await dom.el("brief-market").fire("change");
+  assert.equal(dom.el("export-ad").disabled, true);
+  await dom.el("export-manifest").fire("click");
+
+  const manifest = JSON.parse([...urls.values()].find((value) => value.includes('"cleared.manifest/1"')));
+  assert.equal(manifest.evaluation.brief.market, "GB");
+  assert.equal(manifest.evaluation.status, "blocked");
+  assert.equal(manifest.evaluation.additionalSpendMicroCcd, 0);
+  const clip = manifest.assets.find((asset) => asset.id === "clip");
+  assert.equal(clip.briefDecision.status, "unsupported");
+  assert.equal(clip.grant.scope, "paid-social:EU:30d", "the archived grant remains available");
 });
 
 test("a click before the clip is verified cannot publish an unplayable ad", async () => {
