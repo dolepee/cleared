@@ -1102,3 +1102,32 @@ test("a purchase still goes through when the session holds the live claim but lo
   const out = await purchase(store, { sessionId: s1.id, brief: paidBrief, offerId: 9 }, d);
   assert.notEqual(out.status, 409, "the claim, not the cache, authorises the purchase");
 });
+
+test("registration is bounded by pool slots across overlapping runs", async () => {
+  const { handlePoolAdmin } = await import("../../server/routes.mjs");
+  process.env.CLEARED_ADMIN_TOKEN = "t";
+  process.env.CLEARED_POOL_TARGET = "2";
+  try {
+    const store = memStore({ intents: {} });
+    const d = deps({ readOffer: async (id) => ({ ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+    await Promise.all([
+      handlePoolAdmin(store, { token: "t", offers: [20, 21] }, d),
+      handlePoolAdmin(store, { token: "t", offers: [22, 23] }, d),
+    ]);
+    const pool = (await store.get("pool:offers"))?.offers ?? [];
+    assert.equal(pool.length, 2, "the target holds across concurrent registrations");
+  } finally {
+    delete process.env.CLEARED_ADMIN_TOKEN;
+    delete process.env.CLEARED_POOL_TARGET;
+  }
+});
+
+test("a sold offer returns its slot once", async () => {
+  const store = memStore({ intents: { "pool:offers": { offers: [9, 10] }, "pool:slots": { available: 0 } }, sessions: { ["s".repeat(32)]: { ...session(1_000_000), id: "s".repeat(32) } } });
+  const d = deps({ readOffer: async (id) => (Number(id) === 9 ? { ...liveOffer, offerId: 9, purchasedBy: "ab".repeat(32) } : { ...liveOffer, offerId: Number(id), creator: "cd".repeat(32), tokenId: 1294 }) });
+  await handleOffer(store, { sessionId: "s".repeat(32) }, d);
+  const slots = (await store.get("pool:slots"))?.available;
+  assert.equal(slots, 1, "the dead offer frees one slot");
+  await handleOffer(store, { sessionId: "s".repeat(32) }, d);
+  assert.equal((await store.get("pool:slots"))?.available, 1, "and only once");
+});
