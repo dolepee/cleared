@@ -4,6 +4,7 @@ const HASH = /^[a-f0-9]{64}$/;
 const HEX = /^(?:[a-f0-9]{2})+$/;
 const UNSIGNED = /^(?:0|[1-9]\d*)$/;
 const MAX_SENDER_TRANSACTIONS = 64n;
+const NOT_PAYABLE_REJECT = -2147483636;
 const kinds = {
   createMandate: 'mandate', createOffer: 'offer', redeem: 'redeem',
   cancel: 'cancel', refund: 'refund', revokeOffer: 'revokeOffer',
@@ -72,11 +73,23 @@ export function matchesApproval(summary, intent, deployment) {
 
 export function matchesApprovalRejection(summary, intent, deployment) {
   const reject = summary?.rejectReason;
-  return summary?.transactionType === 'failed' && !!summary.sender &&
+  return summary?.transactionType === 'failed' && summary.failedTransactionType === 'update' &&
+    AccountAddress.instanceOf(summary.sender) &&
     AccountAddress.equals(summary.sender, AccountAddress.fromBase58(intent.sender)) &&
-    reject?.tag === 'RejectedReceive' && ContractAddress.equals(reject.contractAddress, deployment.contract) &&
+    reject?.tag === 'RejectedReceive' && ContractAddress.instanceOf(reject.contractAddress) &&
+    ReceiveName.instanceOf(reject.receiveName) && Parameter.instanceOf(reject.parameter) &&
+    ContractAddress.equals(reject.contractAddress, deployment.contract) &&
     ReceiveName.toString(reject.receiveName) === `cleared.${intent.entrypoint}` &&
     Parameter.toHexString(reject.parameter) === intent.parameter;
+}
+
+function matchesRejectedHistory(summary, intent, deployment) {
+  // RejectedReceive omits the attached CCD. A nonpayable Cleared entrypoint
+  // only reaches its logic if zero CCD was attached. Funding needs a wallet hash.
+  return intent.entrypoint !== 'createMandate' && intent.amountMicroCcd === '0' &&
+    matchesApprovalRejection(summary, intent, deployment) &&
+    Number.isInteger(summary.rejectReason.rejectReason) && summary.rejectReason.rejectReason < 0 &&
+    summary.rejectReason.rejectReason !== NOT_PAYABLE_REJECT;
 }
 
 async function finalizedBlockAt(client, height) {
@@ -134,7 +147,9 @@ export async function searchApprovalHistory({ client, deployment, intent, latest
       if (typeof summary?.transactionType !== 'string' || !summary.sender ||
         !AccountAddress.isAlias(summary.sender, account)) continue;
       seen += 1n;
-      if (matchesApproval(summary, intent, deployment)) matches.push(TransactionHash.toHexString(summary.hash));
+      if (matchesApproval(summary, intent, deployment) || matchesRejectedHistory(summary, intent, deployment)) {
+        matches.push(TransactionHash.toHexString(summary.hash));
+      }
     }
     requireThat(seen === nextNonce - nonce, 'HISTORY_UNAVAILABLE', 'The node returned incomplete sender transactions. Keep this approval.');
     after = block.blockHeight;
