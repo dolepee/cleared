@@ -35,17 +35,19 @@ The corrected buyer-authority build allows one funded or settled mandate per age
 The operator can inspect a mandate from the repository root without a key.
 
 ```sh
-node scripts/exercise-mandate.mjs --mandate "$CLEARED_MANDATE_ID"
+node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandate "$CLEARED_MANDATE_ID"
 ```
 
 On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Set `CLEARED_AGENT_SIGNER_JSON` to a private `0600` JSON file outside the repo with `network` set to `testnet`, the delegate `address` and its test-only `signingKey` in hexadecimal.
 
 ```sh
-node scripts/exercise-mandate.mjs --mandate "$CLEARED_MANDATE_ID" --execute \
+node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandate "$CLEARED_MANDATE_ID" --execute \
   --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "$CLEARED_AGENT_FEE_BUDGET_CCD"
 ```
 
-The operator compares maximum transaction energy against the explicit fee budget at finalized exchange rates. The licence escrow is separate. For a large catalogue, pass `--offer-id <ID>` for each candidate to compare. The runner checks every candidate against the on-chain mandate.
+Use the deployment ID that recorded the mandate. The runner reports the chosen deployment and requires an explicit ID for execution when more than one trusted deployment supports purchases.
+
+Before loading the signing key, the runner simulates the exact redemption at a recent finalized block. It adds 20% execution headroom, quotes the full transaction at that block's exchange rates, and checks the fee budget and the delegate's spendable balance. This quote uses the finalized snapshot. Changes before execution can still cause a rejection that uses network energy. The licence escrow is separate. For a large catalogue, pass `--offer-id <ID>` for each candidate to compare. The runner checks every candidate against the on-chain mandate.
 
 The runner records the signed hash before sending and returns the brand verification path after finality. A repeat run checks the recorded hash without broadcasting. If the attempt was finalized as rejected or a later finalized block proves it expired with unused escrow, the runner reports whether a retry is available. Add `--retry` to the explicit execution command to authorize one further attempt, subject to the same fee budget. A settled mandate can recover its transaction and brand link from Concordium without the local journal.
 

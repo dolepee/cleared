@@ -5,16 +5,17 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  AccountAddress, AccountTransactionType, BlockHash, ContractAddress, Parameter, ReceiveName,
+  AccountAddress, AccountTransactionType, BlockHash, ContractAddress, Energy, Parameter, ReceiveName,
   TransactionExpiry, buildBasicAccountSigner, convertEnergyToMicroCcd,
   getAccountTransactionHash, getEnergyCost, signTransaction,
 } from '@concordium/web-sdk';
 import { createBuyerActions, encodePurchaseCall, parseCcd } from '../site/buyer.mjs';
 import { createReadClient, readMandate, readSnapshot, recoverMandateGrant, TESTNET_GENESIS } from '../site/chain.mjs';
-import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT } from '../site/deployments.mjs';
+import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '../site/deployments.mjs';
 
 const MAX_U64 = (1n << 64n) - 1n;
 const HASH = /^[a-f0-9]{64}$/;
+const MAX_PREFLIGHT_AGE_MS = 120_000;
 const keyDerPrefix = Buffer.from('302e020100300506032b657004220420', 'hex');
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const defaultStateDir = fileURLToPath(new URL('../var/delegate/', import.meta.url));
@@ -38,8 +39,34 @@ function publicError(error) {
   return typeof error?.code === 'string' && /^[A-Z_]{3,65}$/.test(error.code) ? error.code : 'AGENT_OPERATION_FAILED';
 }
 
-export function createJournal(directory = defaultStateDir) {
-  const path = (id, after) => resolve(directory, `${DEFAULT_DEPLOYMENT.moduleRef}-${canonicalId(id)}${after ? `-after-${after}` : ''}.json`);
+function contractAddress({ contract }) {
+  return `${contract.index}/${contract.subindex}`;
+}
+
+function deploymentDetails(deployment) {
+  return { deployment: deployment.id, contract: contractAddress(deployment), moduleRef: deployment.moduleRef };
+}
+
+function supportsExecution(deployment) {
+  return deployment.buyerAuthority === true && deployment.purchaseIndex === true;
+}
+
+export function createJournal(directory = defaultStateDir, deployment = DEFAULT_DEPLOYMENT) {
+  const address = contractAddress(deployment);
+  // Earlier runners only executed purchases on 13099/0. Keep that filename
+  // claim so a pending signature from an earlier runner still blocks a retry.
+  const existingJournal = address === '13099/0';
+  const namespace = existingJournal ? deployment.moduleRef : `${deployment.moduleRef}-${address.replace('/', '-')}`;
+  const path = (id, after) => resolve(directory, `${namespace}-${canonicalId(id)}${after ? `-after-${after}` : ''}.json`);
+
+  function validateRecord(record, id, after) {
+    requireThat(record?.network === 'testnet' && record.moduleRef === deployment.moduleRef &&
+      (record.contract === address || (existingJournal && record.contract === undefined)) &&
+      record.mandateId === id && HASH.test(record.txHash) && canonicalId(record.offerId) === record.offerId &&
+      (after === undefined || HASH.test(after)) && record.previousTxHash === after && record.txHash !== after &&
+      typeof record.expiresAt === 'string' && Number.isFinite(Date.parse(record.expiresAt)), 'INVALID_JOURNAL');
+  }
+
   async function readAttempt(id, after) {
     let raw;
     try { raw = await readFile(path(id, after), 'utf8'); }
@@ -47,10 +74,7 @@ export function createJournal(directory = defaultStateDir) {
     let record;
     try { record = JSON.parse(raw); }
     catch { throw new RunnerError('INVALID_JOURNAL'); }
-    requireThat(record?.network === 'testnet' && record.moduleRef === DEFAULT_DEPLOYMENT.moduleRef &&
-      record.mandateId === id && HASH.test(record.txHash) && canonicalId(record.offerId) === record.offerId &&
-      record.previousTxHash === after && record.txHash !== after && typeof record.expiresAt === 'string' &&
-      Number.isFinite(Date.parse(record.expiresAt)), 'INVALID_JOURNAL');
+    validateRecord(record, id, after);
     return record;
   }
 
@@ -66,6 +90,7 @@ export function createJournal(directory = defaultStateDir) {
   }
 
   async function begin(record) {
+    validateRecord(record, canonicalId(record.mandateId), record.previousTxHash);
     await mkdir(directory, { mode: 0o700, recursive: true });
     const temporary = resolve(directory, `.${randomUUID()}.tmp`);
     const handle = await open(temporary, 'wx', 0o600);
@@ -112,13 +137,13 @@ async function signerFromFile(path, signerAddress) {
   return { signer: buildBasicAccountSigner(data.signingKey), publicKey };
 }
 
-function chainOperations(client) {
-  const buyer = createBuyerActions(client, DEFAULT_DEPLOYMENT);
+function chainOperations(client, deployment) {
+  const buyer = createBuyerActions(client, deployment);
   return {
     ...buyer,
     async read(id) {
-      const snapshot = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
-      const record = await readMandate(id, { client, block: snapshot.block, deployment: DEFAULT_DEPLOYMENT.id });
+      const snapshot = await readSnapshot({ client, deployment: deployment.id });
+      const record = await readMandate(id, { client, block: snapshot.block, deployment: deployment.id });
       return { record, snapshot };
     },
     recoverGrant: (record, snapshot) => recoverMandateGrant(record, { client, snapshot }),
@@ -132,37 +157,69 @@ class Planned extends Error {
   constructor(offerId) { super('Planned without a signer'); this.offerId = offerId; }
 }
 
-function walletRequest(mandateId, agent, address, type, payload, params) {
+function walletRequest(deployment, mandateId, agent, address, type, payload, params) {
   requireThat(address === agent && type === AccountTransactionType.Update &&
-    ContractAddress.equals(payload.address, DEFAULT_DEPLOYMENT.contract) &&
+    ContractAddress.equals(payload.address, deployment.contract) &&
     ReceiveName.toString(payload.receiveName) === 'cleared.redeem' && payload.amount.microCcdAmount === 0n &&
     Array.isArray(params) && params.length === 2 && String(params[0]) === mandateId, 'UNEXPECTED_WRITE_REQUEST');
   return canonicalId(String(params[1]));
 }
 
-async function transaction({ client, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
+async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
   const sender = AccountAddress.fromBase58(account);
-  const key = await signerFromFile(signerPath, account);
-  const snapshot = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
-  const [accountInfo, nonce, rates] = await Promise.all([
-    client.getAccountInfo(sender, snapshot.block),
+  const { block, blockTimeMs } = await readSnapshot({ client, deployment: deployment.id });
+  requireThat(Number.isFinite(blockTimeMs) && now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
+  const message = Parameter.fromHexString(encodePurchaseCall('redeem', params));
+  const [simulation, rates] = await Promise.all([
+    client.invokeContract({
+      invoker: sender,
+      contract: payload.address,
+      method: payload.receiveName,
+      parameter: message,
+      amount: payload.amount,
+    }, block),
+    client.getBlockChainParameters(block),
+  ]).catch(() => { throw new RunnerError('FEE_PREFLIGHT_UNAVAILABLE'); });
+  requireThat(simulation?.tag !== 'failure', 'REDEEM_SIMULATION_REJECTED');
+  const usedEnergy = simulation?.usedEnergy?.value;
+  const blockLimit = rates?.blockEnergyLimit?.value;
+  requireThat(simulation?.tag === 'success' && typeof usedEnergy === 'bigint' && usedEnergy > 0n &&
+    typeof blockLimit === 'bigint' && blockLimit <= MAX_U64 && usedEnergy <= blockLimit, 'INVALID_FEE_PREFLIGHT');
+  // Leave twenty percent headroom for state changes between the finalized
+  // snapshot and execution. The SDK adds payload and one-signature overhead.
+  const executionLimit = usedEnergy + (usedEnergy + 4n) / 5n;
+  requireThat(executionLimit <= blockLimit, 'BLOCK_ENERGY_LIMIT_EXCEEDED');
+  const redemption = { ...payload, message, maxContractExecutionEnergy: Energy.create(executionLimit) };
+  const energy = getEnergyCost(AccountTransactionType.Update, redemption);
+  requireThat(energy.value <= blockLimit, 'BLOCK_ENERGY_LIMIT_EXCEEDED');
+  const feeQuote = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
+  requireThat(feeQuote <= maxFeeMicroCcd, 'NETWORK_FEE_BUDGET_EXCEEDED');
+
+  const [accountInfo, nonce] = await Promise.all([
+    client.getAccountInfo(sender, block),
     client.getNextAccountNonce(sender),
-    client.getBlockChainParameters(snapshot.block),
   ]);
+  requireThat(AccountAddress.instanceOf(accountInfo?.accountAddress) && AccountAddress.equals(sender, accountInfo.accountAddress),
+    'DELEGATE_ACCOUNT_MISMATCH');
+  const available = accountInfo.accountAvailableBalance?.microCcdAmount;
+  requireThat(typeof available === 'bigint' && available >= 0n, 'DELEGATE_BALANCE_UNAVAILABLE');
+  requireThat(available >= feeQuote, 'DELEGATE_INSUFFICIENT_BALANCE');
+  requireThat(nonce?.allFinal === true && typeof nonce.nonce?.value === 'bigint' && nonce.nonce.value > 0n &&
+    nonce.nonce.value <= MAX_U64 && nonce.nonce.value === accountInfo.accountNonce?.value, 'DELEGATE_NONCE_NOT_FINAL');
   const credential = accountInfo.accountCredentials?.[0]?.value?.contents?.credentialPublicKeys;
-  requireThat(AccountAddress.equals(sender, accountInfo.accountAddress) && accountInfo.accountThreshold === 1 &&
-    credential?.threshold === 1 && credential.keys?.[0]?.verifyKey?.toLowerCase() === key.publicKey, 'SIGNER_KEY_MISMATCH');
-  requireThat(nonce.allFinal, 'DELEGATE_NONCE_NOT_FINAL');
+  const verifyKey = credential?.keys?.[0]?.verifyKey;
+  requireThat(accountInfo.accountThreshold === 1 && credential?.threshold === 1 && typeof verifyKey === 'string',
+    'SIGNER_KEY_MISMATCH');
+  requireThat(now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
+  const key = await signerFromFile(signerPath, account);
+  requireThat(verifyKey.toLowerCase() === key.publicKey, 'SIGNER_KEY_MISMATCH');
   const expiresAt = new Date(Math.floor(Math.min(now() + 120_000, Number(mandate.redeemBy)) / 1000) * 1000);
   requireThat(+expiresAt > now() + 5000, 'MANDATE_DEADLINE_TOO_CLOSE');
   const tx = {
     header: { sender, nonce: nonce.nonce, expiry: TransactionExpiry.fromDate(expiresAt) },
     type: AccountTransactionType.Update,
-    payload: { ...payload, message: Parameter.fromHexString(encodePurchaseCall('redeem', params)) },
+    payload: redemption,
   };
-  const energy = getEnergyCost(tx.type, tx.payload);
-  const feeQuote = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
-  requireThat(feeQuote <= maxFeeMicroCcd, 'NETWORK_FEE_BUDGET_EXCEEDED');
   const signature = await signTransaction(tx, key.signer);
   return {
     tx, signature, hash: getAccountTransactionHash(tx, signature), expiresAt: expiresAt.toISOString(),
@@ -190,32 +247,38 @@ async function reconcile(record, ops, wait, attempts) {
   return { ...outcome, status: 'uncertain', reason: 'FINALITY_NOT_CONFIRMED' };
 }
 
-export async function runMandate({ mandate: id, execute = false, retry = false, signerPath, maxFee, offerIds }, {
-  client = createReadClient(), ops = chainOperations(client), journal = createJournal(), prepare = transaction,
-  now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = PURCHASE_DEPLOYMENT?.purchaseIndex === true,
+export async function runMandate({ mandate: id, deployment: deploymentId, execute = false, retry = false, signerPath, maxFee, offerIds }, {
+  client = createReadClient(), ops, journal, prepare = transaction,
+  now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = true, deployments = TRUSTED_DEPLOYMENTS,
 } = {}) {
   const mandateId = canonicalId(id);
-  requireThat(DEFAULT_DEPLOYMENT.buyerAuthority, 'BUYER_AUTHORITY_DEPLOYMENT_REQUIRED');
   requireThat(!retry || execute, 'RETRY_REQUIRES_EXECUTION');
+  requireThat(!execute || deploymentId !== undefined || deployments.filter(supportsExecution).length < 2,
+    'DEPLOYMENT_REQUIRED');
+  const deployment = deployments.find(({ id }) => id === (deploymentId ?? DEFAULT_DEPLOYMENT.id));
+  requireThat(deployment, 'UNKNOWN_DEPLOYMENT');
+  const target = deploymentDetails(deployment);
+  ops ??= chainOperations(client, deployment);
+  journal ??= createJournal(defaultStateDir, deployment);
   const prior = await journal.read(mandateId);
   if (!prior) requireThat(!retry, 'NO_PRIOR_ATTEMPT');
   const outcome = prior && await reconcile(prior, ops, wait, 1);
   const pastExpiry = outcome?.reason === 'FINALITY_NOT_CONFIRMED' && now() > Date.parse(prior.expiresAt);
-  if (outcome && outcome.status !== 'rejected' && !pastExpiry) return outcome;
+  if (outcome && outcome.status !== 'rejected' && !pastExpiry) return { ...target, ...outcome };
 
   requireThat(await ops.selectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK');
   const { record, snapshot } = await ops.read(mandateId);
   requireThat(record, 'MANDATE_NOT_FOUND');
   if (record.redeemedOffer !== null) {
     const grant = await ops.recoverGrant(record, snapshot);
-    return { status: 'already_redeemed', mandateId, offerId: grant.offerId, txHash: grant.tx, blockHash: grant.blockHash,
+    return { ...target, status: 'already_redeemed', mandateId, offerId: grant.offerId, txHash: grant.tx, blockHash: grant.blockHash,
       releasePath: `/workspace/?view=release&tx=${grant.tx}` };
   }
-  if (record.refunded) return { status: 'returned', mandateId };
+  if (record.refunded) return { ...target, status: 'returned', mandateId };
   if (outcome) {
-    if (pastExpiry && snapshot.blockTimeMs <= Date.parse(prior.expiresAt)) return outcome;
+    if (pastExpiry && snapshot.blockTimeMs <= Date.parse(prior.expiresAt)) return { ...target, ...outcome };
     const retryAvailable = Number(record.redeemBy) > Math.max(now(), snapshot.blockTimeMs);
-    if (!retry || !retryAvailable) return { ...outcome, status: pastExpiry ? 'expired' : 'rejected',
+    if (!retry || !retryAvailable) return { ...target, ...outcome, status: pastExpiry ? 'expired' : 'rejected',
       reason: pastExpiry ? 'SIGNED_ATTEMPT_EXPIRED' : outcome.reason, retryAvailable };
   }
 
@@ -223,16 +286,16 @@ export async function runMandate({ mandate: id, execute = false, retry = false, 
     getSelectedChain: () => ops.selectedChain(),
     requestAccounts: async () => [record.agent],
     async sendTransaction(address, type, payload, params) {
-      const offerId = walletRequest(mandateId, record.agent, address, type, payload, params);
+      const offerId = walletRequest(deployment, mandateId, record.agent, address, type, payload, params);
       if (!execute) throw new Planned(offerId);
-      requireThat(executionEnabled, 'CAMPAIGN_PURCHASE_GUARD_REQUIRED');
+      requireThat(executionEnabled && supportsExecution(deployment), 'CAMPAIGN_PURCHASE_GUARD_REQUIRED');
       requireThat(maxFee !== undefined, 'NETWORK_FEE_BUDGET_REQUIRED');
       const maxFeeMicroCcd = parseCcd(maxFee);
       requireThat(maxFeeMicroCcd > 0n, 'NETWORK_FEE_BUDGET_REQUIRED');
-      const signed = await prepare({ client, account: address, mandate: record, payload, params, signerPath, maxFeeMicroCcd, now });
+      const signed = await prepare({ client, deployment, account: address, mandate: record, payload, params, signerPath, maxFeeMicroCcd, now });
       requireThat(HASH.test(signed.hash) && signed.hash !== prior?.txHash, 'INVALID_SIGNED_TRANSACTION');
       const submission = {
-        network: 'testnet', moduleRef: DEFAULT_DEPLOYMENT.moduleRef, mandateId, offerId,
+        network: 'testnet', ...target, mandateId, offerId,
         txHash: signed.hash, expiresAt: signed.expiresAt,
         ...(prior && { previousTxHash: prior.txHash }),
         maximumFeeAtQuoteMicroCcd: signed.maximumFeeAtQuoteMicroCcd,
@@ -249,28 +312,28 @@ export async function runMandate({ mandate: id, execute = false, retry = false, 
     await ops.redeem({ wallet, account: record.agent, mandateId, offerIds });
   } catch (error) {
     if (error instanceof Planned) return {
-      status: 'ready', mandateId, offerId: error.offerId, delegate: record.agent, capMicroCcd: record.maxPrice,
+      ...target, status: 'ready', mandateId, offerId: error.offerId, delegate: record.agent, capMicroCcd: record.maxPrice,
       expiresAt: new Date(Number(record.redeemBy)).toISOString(),
     };
     throw error;
   }
   const submission = await journal.read(mandateId);
   requireThat(submission, 'SUBMISSION_JOURNAL_MISSING');
-  return reconcile(submission, ops, wait, finalityChecks);
+  return { ...target, ...await reconcile(submission, ops, wait, finalityChecks) };
 }
 
-const help = 'Usage: node scripts/exercise-mandate.mjs --mandate <ID> [--offer-id <ID> ...] [--execute --signer <private JSON path> --max-fee-ccd <test CCD> [--retry]]';
+const help = 'Usage: node scripts/exercise-mandate.mjs --mandate <ID> [--deployment <trusted ID>] [--offer-id <ID> ...] [--execute --signer <private JSON path> --max-fee-ccd <test CCD> [--retry]]';
 
 async function main() {
   const { values } = parseArgs({ options: {
-    mandate: { type: 'string' }, execute: { type: 'boolean' }, signer: { type: 'string' },
+    mandate: { type: 'string' }, deployment: { type: 'string' }, execute: { type: 'boolean' }, signer: { type: 'string' },
     'offer-id': { type: 'string', multiple: true }, retry: { type: 'boolean' },
     'max-fee-ccd': { type: 'string' }, help: { type: 'boolean' },
   } });
-  if (values.help) { console.log(help); return; }
+  if (values.help) { console.log(`${help}\nTrusted deployments: ${TRUSTED_DEPLOYMENTS.map(({ id }) => id).join(', ')}`); return; }
   requireThat(!values.signer || values.execute, 'SIGNER_ONLY_FOR_EXECUTION');
   if (values.execute) requireThat(values.signer, 'SIGNER_REQUIRED');
-  const outcome = await runMandate({ mandate: values.mandate, execute: values.execute, signerPath: values.signer,
+  const outcome = await runMandate({ mandate: values.mandate, deployment: values.deployment, execute: values.execute, signerPath: values.signer,
     maxFee: values['max-fee-ccd'], retry: values.retry, offerIds: values['offer-id'] });
   console.log(JSON.stringify(outcome));
   if (outcome.status === 'uncertain') process.exitCode = 2;
@@ -279,7 +342,11 @@ async function main() {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   main().catch((error) => {
-    console.error(JSON.stringify({ status: 'blocked', reason: publicError(error) }));
+    const reason = publicError(error);
+    const hint = ['DEPLOYMENT_REQUIRED', 'UNKNOWN_DEPLOYMENT', 'MANDATE_NOT_FOUND'].includes(reason)
+      ? { hint: 'Select the contract that created the mandate with --deployment.', deployments: TRUSTED_DEPLOYMENTS.map(deploymentDetails) }
+      : {};
+    console.error(JSON.stringify({ status: 'blocked', reason, ...hint }));
     process.exitCode = 1;
   });
 }

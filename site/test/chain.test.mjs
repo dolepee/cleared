@@ -206,6 +206,9 @@ test('checks the portable packet against the finalized grant rather than the sep
   };
   const outcome = await verifyEvidence({ ...scope, file, evidence: packet }, { client, now });
   assert.equal(outcome.proof.blockHash, packet.provenance.blockHash);
+  const unknown = { ...packet, provenance: { ...packet.provenance, deployment: 'other-instance' } };
+  await assert.rejects(verifyEvidence({ ...scope, file, evidence: unknown }, { client, now }),
+    { code: 'RECEIPT_DEPLOYMENT_UNTRUSTED' });
   const changes = [
     { scope: { ...scope, territory: 'US' } },
     { scope: { ...scope, licensee: 'A different agency' } },

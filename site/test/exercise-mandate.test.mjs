@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import {
-  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, Energy, ModuleReference,
-  ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
+  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractAddress, Energy, ModuleReference,
+  Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
+  getEnergyCost,
 } from '@concordium/web-sdk';
-import { DEFAULT_DEPLOYMENT } from '../deployments.mjs';
+import { DEFAULT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT } from '../deployments.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { createJournal, runMandate } from '../../scripts/exercise-mandate.mjs';
@@ -25,6 +26,10 @@ const fakeHash = '3f'.repeat(32);
 const basePayload = {
   address: DEFAULT_DEPLOYMENT.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
   amount: CcdAmount.zero(), maxContractExecutionEnergy: Energy.create(20_000n),
+};
+const unitFeeRates = {
+  euroPerEnergy: { numerator: 1n, denominator: 1n }, microGTUPerEuro: { numerator: 1n, denominator: 1n },
+  blockEnergyLimit: Energy.create(1_000_000n),
 };
 
 async function workspace(t) {
@@ -43,6 +48,25 @@ function fakeOps(overrides = {}) {
   };
 }
 
+function preflightClient(simulate = async () => ({ tag: 'success', usedEnergy: Energy.create(7609n) })) {
+  const registryBytes = Buffer.alloc(16);
+  registryBytes.writeBigUInt64LE(12802n);
+  return {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getBlockInfo() { return { blockHash: block, blockParent: block, blockSlotTime: new Date(), finalized: true }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(DEFAULT_DEPLOYMENT.moduleRef) }; },
+    async invokeContract(request, anchor) {
+      assert.equal(anchor, block);
+      if (ReceiveName.toString(request.method) === 'cleared.getRegistry') {
+        return { tag: 'success', returnValue: ReturnValue.fromBuffer(registryBytes) };
+      }
+      return simulate(request);
+    },
+    async getBlockChainParameters(anchor) { assert.equal(anchor, block); return unitFeeRates; },
+    async sendAccountTransaction() { assert.fail('blocked preflight cannot broadcast'); },
+  };
+}
+
 test('default inspection runs through the approved redemption call with no signer or broadcast', async (t) => {
   const { journal } = await workspace(t);
   const outcome = await runMandate({ mandate: mandateId, signerPath: '/never/open' }, {
@@ -50,6 +74,8 @@ test('default inspection runs through the approved redemption call with no signe
     journal, ops: fakeOps(), prepare: () => assert.fail('inspect cannot prepare a signature'),
   });
   assert.equal(outcome.status, 'ready');
+  assert.equal(outcome.deployment, DEFAULT_DEPLOYMENT.id);
+  assert.equal(outcome.contract, '13099/0');
   assert.equal(outcome.offerId, offerId);
   assert.equal(outcome.capMicroCcd, '1500000');
   assert.equal(await journal.read(mandateId), null);
@@ -81,34 +107,47 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   await writeFile(signerPath, JSON.stringify({ network: 'testnet', address: deposit.agent, signingKey }), { mode: 0o600 });
   let signedHash;
   let broadcasts = 0;
-  const registryBytes = Buffer.alloc(16);
-  registryBytes.writeBigUInt64LE(12802n);
+  const invocation = { message: encodePurchaseCall('redeem', [4n, 8n]), limit: 9131n };
+  const simulated = preflightClient(async ({ invoker, contract, method, parameter, amount }) => {
+    assert.ok(AccountAddress.equals(invoker, delegate));
+    assert.equal(contract, basePayload.address);
+    assert.equal(method, basePayload.receiveName);
+    assert.equal(Parameter.toHexString(parameter), invocation.message);
+    assert.equal(amount.microCcdAmount, 0n);
+    return { tag: 'success', usedEnergy: Energy.create(7609n) };
+  });
+  const expectedEnergy = getEnergyCost(AccountTransactionType.Update, {
+    ...basePayload, message: Parameter.fromHexString(invocation.message), maxContractExecutionEnergy: Energy.create(invocation.limit),
+  }).value;
   const client = {
-    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
-    async getBlockInfo() { return { blockHash: block, blockParent: block, blockSlotTime: new Date(), finalized: true }; },
-    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(DEFAULT_DEPLOYMENT.moduleRef) }; },
-    async invokeContract() { return { tag: 'success', returnValue: ReturnValue.fromBuffer(registryBytes) }; },
-    async getAccountInfo() { return {
-      accountAddress: delegate, accountThreshold: 1,
-      accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey } } } } } } },
-    }; },
+    ...simulated,
+    async getAccountInfo(sender, anchor) {
+      assert.ok(AccountAddress.equals(sender, delegate));
+      assert.equal(anchor, block);
+      return {
+        accountAddress: delegate, accountThreshold: 1,
+        accountNonce: SequenceNumber.create(1), accountAvailableBalance: CcdAmount.fromMicroCcd(expectedEnergy),
+        accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey } } } } } } },
+      };
+    },
     async getNextAccountNonce() { return { nonce: SequenceNumber.create(1), allFinal: true }; },
-    async getBlockChainParameters() { return {
-      euroPerEnergy: { numerator: 1n, denominator: 1n }, microGTUPerEuro: { numerator: 1n, denominator: 1n },
-    }; },
     async sendAccountTransaction(tx, signature) {
       ++broadcasts;
       signedHash = getAccountTransactionHash(tx, signature);
       assert.equal((await journal.read(mandateId)).txHash, signedHash);
       assert.equal(tx.payload.amount.microCcdAmount, 0n);
+      assert.equal(Parameter.toHexString(tx.payload.message), invocation.message);
+      assert.equal(tx.payload.maxContractExecutionEnergy.value, invocation.limit);
       return TransactionHash.fromHexString(signedHash);
     },
   };
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.001' }, {
+  // This covers the execution allowance but omits the transaction overhead.
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.009131' }, {
     client, journal, executionEnabled: true, ops: fakeOps(),
   }), { code: 'NETWORK_FEE_BUDGET_EXCEEDED' });
   assert.equal(await journal.read(mandateId), null);
-  const outcome = await runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '1' }, {
+  // The former fixed allowance exceeds this budget. The exact quotation fits.
+  const outcome = await runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.010' }, {
     client, journal, executionEnabled: true,
     ops: fakeOps({ checkTransaction: async ({ txHash }) => {
       assert.equal(txHash, signedHash);
@@ -119,10 +158,109 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   const text = await readFile(join(directory, 'state', entry), 'utf8');
   assert.equal(outcome.status, 'finalized');
   assert.equal(outcome.txHash, signedHash);
+  assert.equal(outcome.maximumFeeAtQuoteMicroCcd, expectedEnergy.toString());
   assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${signedHash}`);
   assert.equal(broadcasts, 1);
   assert.ok(!text.includes(signingKey));
   assert.doesNotMatch(text, /signature|signingKey|payload/);
+});
+
+test('fee preflight fails closed before opening the signer or journaling', async (t) => {
+  const { journal } = await workspace(t);
+  const request = { mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
+  const options = { journal, executionEnabled: true, ops: fakeOps() };
+  for (const [simulate, code] of [
+    [async () => { throw Error('node offline'); }, 'FEE_PREFLIGHT_UNAVAILABLE'],
+    [async () => ({ tag: 'failure', usedEnergy: Energy.create(900n) }), 'REDEEM_SIMULATION_REJECTED'],
+    [async () => ({ tag: 'success' }), 'INVALID_FEE_PREFLIGHT'],
+    [async () => ({ tag: 'success', usedEnergy: Energy.create(0n) }), 'INVALID_FEE_PREFLIGHT'],
+    [async () => ({ tag: 'success', usedEnergy: Energy.create(1_000_001n) }), 'INVALID_FEE_PREFLIGHT'],
+    // The margin fits on its own, but the signed transaction would not.
+    [async () => ({ tag: 'success', usedEnergy: Energy.create(833_333n) }), 'BLOCK_ENERGY_LIMIT_EXCEEDED'],
+  ]) {
+    await assert.rejects(runMandate(request, { ...options, client: preflightClient(simulate) }), { code });
+  }
+  assert.equal(await journal.read(mandateId), null);
+});
+
+test('execution checks available balance and the finalized account before loading a signer', async (t) => {
+  const { journal } = await workspace(t);
+  const request = { mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
+  const accountInfo = {
+    accountAddress: delegate, accountAmount: CcdAmount.fromCcd(10),
+    accountNonce: SequenceNumber.create(1), accountAvailableBalance: CcdAmount.fromCcd(10),
+  };
+  for (const [accountOverride, liveNonce, code] of [
+    [{ accountAvailableBalance: CcdAmount.fromMicroCcd(9131n) }, 1, 'DELEGATE_INSUFFICIENT_BALANCE'],
+    [{ accountAvailableBalance: undefined }, 1, 'DELEGATE_BALANCE_UNAVAILABLE'],
+    [{ accountAddress: AccountAddress.fromBuffer(Buffer.alloc(32, 8)) }, 1, 'DELEGATE_ACCOUNT_MISMATCH'],
+    [{}, 2, 'DELEGATE_NONCE_NOT_FINAL'],
+  ]) {
+    const client = {
+      ...preflightClient(),
+      async getAccountInfo() { return { ...accountInfo, ...accountOverride }; },
+      async getNextAccountNonce() { return { nonce: SequenceNumber.create(liveNonce), allFinal: true }; },
+    };
+    await assert.rejects(runMandate(request, { client, journal, ops: fakeOps() }), { code });
+  }
+  const stale = {
+    ...preflightClient(),
+    async getBlockInfo() {
+      return { blockHash: block, blockParent: block, blockSlotTime: new Date(Date.now() - 121_000), finalized: true };
+    },
+  };
+  await assert.rejects(runMandate(request, { client: stale, journal, ops: fakeOps() }), { code: 'FEE_PREFLIGHT_STALE' });
+  assert.equal(await journal.read(mandateId), null);
+});
+
+test('duplicate numeric IDs and module references stay scoped to explicitly selected execution contracts', async (t) => {
+  const { directory, journal } = await workspace(t);
+  const another = { ...DEFAULT_DEPLOYMENT, id: 'keyed-purchase-fixture', contract: ContractAddress.create(13100, 0) };
+  const deployments = [DEFAULT_DEPLOYMENT, another];
+  const otherJournal = createJournal(join(directory, 'state'), another);
+  await claimInterruptedAttempt(journal, Date.now() + 60_000);
+  const request = { mandate: mandateId, execute: true, maxFee: '1' };
+  await assert.rejects(runMandate(request, { deployments, journal, client: {}, ops: fakeOps() }), { code: 'DEPLOYMENT_REQUIRED' });
+  await assert.rejects(runMandate({ ...request, deployment: 'unknown' }, { deployments, journal, client: {}, ops: fakeOps() }),
+    { code: 'UNKNOWN_DEPLOYMENT' });
+  assert.equal(await otherJournal.read(mandateId), null);
+  const otherHash = '4f'.repeat(32);
+  const outcome = await runMandate({ ...request, deployment: another.id }, {
+    deployments, journal: otherJournal, client: { async sendAccountTransaction() {} }, finalityChecks: 1,
+    ops: fakeOps({ redeem: ({ wallet, account }) => wallet.sendTransaction(account, AccountTransactionType.Update,
+      { ...basePayload, address: another.contract }, [4n, 8n]) }),
+    prepare: async ({ deployment }) => {
+      assert.equal(deployment, another);
+      return { hash: otherHash, expiresAt: new Date(Date.now() + 60_000).toISOString() };
+    },
+  });
+  assert.equal(outcome.contract, '13100/0');
+  assert.equal((await otherJournal.read(mandateId)).txHash, otherHash);
+  assert.equal((await journal.read(mandateId)).txHash, fakeHash);
+});
+
+test('an explicitly selected legacy mandate can be inspected or recovered without authorizing execution', async (t) => {
+  const { directory } = await workspace(t);
+  const deployment = LEGACY_V2_DEPLOYMENT;
+  const journal = createJournal(join(directory, 'state'), deployment);
+  const request = { mandate: mandateId, deployment: deployment.id };
+  const deps = { client: {}, journal, prepare: () => assert.fail('legacy mandate must not sign') };
+  const ops = fakeOps({ redeem: ({ wallet, account }) => wallet.sendTransaction(account, AccountTransactionType.Update,
+    { ...basePayload, address: deployment.contract }, [4n, 8n]) });
+  const ready = await runMandate(request, { ...deps, ops });
+  assert.equal(ready.status, 'ready');
+  assert.equal(ready.deployment, deployment.id);
+  await assert.rejects(runMandate({ ...request, execute: true, maxFee: '1' }, { ...deps, ops }),
+    { code: 'CAMPAIGN_PURCHASE_GUARD_REQUIRED' });
+  const recovered = await runMandate(request, {
+    ...deps, ops: fakeOps({
+      read: async () => ({ record: { ...deposit, redeemedOffer: offerId }, snapshot: { blockTimeMs: Date.now() } }),
+      recoverGrant: async () => ({ offerId, tx: fakeHash, blockHash: BlockHash.toHexString(block) }),
+    }),
+  });
+  assert.equal(recovered.status, 'already_redeemed');
+  assert.equal(recovered.contract, '13096/0');
+  assert.equal(recovered.txHash, fakeHash);
 });
 
 test('ambiguous broadcasts and simultaneous operators reconcile one stored hash without another send', async (t) => {
