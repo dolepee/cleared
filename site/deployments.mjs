@@ -16,8 +16,13 @@ export const BUYER_AUTHORITY_DEPLOYMENT = Object.freeze({
   buyerAuthority: true,
 });
 
-// Set the pin in a local release candidate. Publish that candidate after the test purchase in DEPLOY.md.
-export const PURCHASE_DEPLOYMENT = null;
+export const PURCHASE_DEPLOYMENT = Object.freeze({
+  id: 'campaign-purchase',
+  contract: Object.freeze(ContractAddress.create(13099, 0)),
+  moduleRef: '8ae7275ef0a7ec343b0a94e758509999dcee71e110c5639508cf680a29705d86',
+  buyerAuthority: true,
+  purchaseIndex: true,
+});
 export const DEFAULT_DEPLOYMENT = PURCHASE_DEPLOYMENT ?? BUYER_AUTHORITY_DEPLOYMENT;
 
 // Imported receipts cannot add to the trusted list.
