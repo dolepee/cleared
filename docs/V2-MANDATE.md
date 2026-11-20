@@ -117,8 +117,14 @@ Run against mandate 5 over offers 0-10 with the creative bound:
 | 9 | 1.0 CCD | eligible, chosen |
 
 Purchase `f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba`
-(mandate 5, offer 9). Every decision read is pinned to one finalized block, named
-in the selector's output.
+(mandate 5, offer 9). The selector reads one finalized state and evaluates
+offer expiry as of that block. To reproduce the decision before purchase,
+run the selector without `--execute`. It needs no signing key.
+
+```sh
+node scripts/agent-select.mjs --mandate 5 --from 7 --to 9 \
+  --block 00e7c85227aeec8bab2e1443cbf64dad4613b475d57bd4e149a6e5adb64b0d8e
+```
 
 Before signing, the selector re-reads the mandate live and refuses if it is
 already redeemed, refunded or expired. Exercised on mandate 6 against offer 10:
@@ -142,20 +148,33 @@ Contract `13096/0`, module
 Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
 untouched before a valid redemption.
 
-## Verifier scope
+## Verify the release
+
+Run `npm ci` from the repository root. The following command reads the
+finalized grant from a Concordium testnet node and checks the delivered file
+and approved terms. Supply the creator account and intended campaign from
+your own brief. The end date is exclusive and the dates are UTC.
+
+```sh
+node scripts/verify-release.mjs --bundle verify/bundle.json \
+  --file demo/assets/v2-demo-creative.mp4 \
+  --creator 2yABXbKLU6g1MukCqSCorvkXPwBqS8Q569ze9fSVDiApLf1E5q \
+  --licensee 'Shadow Demo Agency Ltd' --channel paid-social --territory EU \
+  --start 2026-12-01 --end-exclusive 2026-12-31
+```
 
 `verify/index.html` is static and dependency-free. Load `verify/bundle.json` and
 the delivered file.
 
-**It is a file-to-bundle check, not verification of a grant.** It recomputes the
+The browser checks only the files you supply. It recomputes the
 document digest, rebuilds the digest from the grant fields, checks the grant
 against the document, re-encodes the creator address in Concordium's display form
 and hashes the file you actually have. It never contacts a node, resolves
 `13096/0` or reads a block, so a pass means the two artefacts you supplied agree
 with each other — not that the grant exists on chain or that its purchase is
 final. The receiver can type their own expected licensee, channel, territory and
-run window; anything left blank is reported as unchecked, never as a pass. An
-independent read of a finalized grant is the separate check the owner is running.
+run window. Blank fields are reported as unchecked. Use the command above to
+verify the grant directly on testnet.
 
 ## Media evidence
 
