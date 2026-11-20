@@ -4,13 +4,16 @@ import { test } from 'node:test';
 import {
   AccountAddress, BlockHash, CcdAmount, ContractAddress, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
 } from '@concordium/web-sdk';
-import { TESTNET_GENESIS, getFinalizedGrant, readMandate, verifyRelease } from '../chain.mjs';
+import { TESTNET_GENESIS, getFinalizedGrant, readMandate, verifyRelease as verifyOnChainRelease } from '../chain.mjs';
 import { BUYER_AUTHORITY_DEPLOYMENT, LEGACY_V2_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
+import { PAID_EVIDENCE, releaseProvenance, verifyEvidence } from '../release-evidence.mjs';
 
 const evidence = JSON.parse(await readFile(new URL('../../verify/bundle.json', import.meta.url)));
 const ad = new Blob([await readFile(new URL('../../demo/assets/v2-demo-creative.mp4', import.meta.url))]);
 const [purchaseHash, blockHash] = [TransactionHash.fromHexString(evidence.purchaseTx), BlockHash.fromHexString('ab'.repeat(32))];
 const grant = evidence.grant;
+const now = Date.parse('2026-11-20T00:00:00Z');
+const verifyRelease = (input, options) => verifyOnChainRelease(input, { now, ...options });
 const account = (value) => AccountAddress.fromBase58(value);
 const creator = account(grant.creator);
 const principal = account(grant.principal);
@@ -57,7 +60,7 @@ function encodeMandate(fields, cap) {
 function nodeFixture({
   fields = grant, network = TESTNET_GENESIS, deployment = LEGACY_V2_DEPLOYMENT, module = deployment.moduleRef,
   status = 'finalized', registry = TESTNET_REGISTRY, eventContract = deployment.contract,
-  mandate = fields, cap = 1_500_000n,
+  mandate = fields, cap = 1_500_000n, lastFinalizedTime,
 } = {}) {
   const transfer = (to, amount) => ({ tag: 'Transferred', from: eventContract, to, amount: CcdAmount.fromMicroCcd(amount) });
   const summary = {
@@ -73,7 +76,7 @@ function nodeFixture({
     }],
   };
   return {
-    getConsensusStatus: async () => ({ genesisBlock: BlockHash.fromHexString(network) }),
+    getConsensusStatus: async () => ({ genesisBlock: BlockHash.fromHexString(network), lastFinalizedTime }),
     getBlockItemStatus: async () => ({ status, outcome: { blockHash, summary } }),
     getInstanceInfo: async (contract, block) => {
       assert.ok(ContractAddress.equals(contract, deployment.contract));
@@ -111,13 +114,14 @@ const brief = {
 };
 
 test('reads the grant at the finalized purchase block and verifies the full approved release', async () => {
-  const proof = await verifyRelease(brief, { client: nodeFixture() });
+  const proof = await verifyRelease(brief, { client: nodeFixture(), now });
   assert.equal(proof.assetHash, evidence.media.sha256);
   assert.equal(proof.licensee, evidence.licenseeName);
   assert.equal(proof.paidMicroCcd, '1000000');
   assert.equal(proof.refundMicroCcd, '500000');
   assert.equal(proof.deployment, LEGACY_V2_DEPLOYMENT.id);
   assert.equal(proof.buyerTokenId, null);
+  assert.equal(proof.grantedAtMs, grant.grantedAt);
 });
 
 test('rejects a substituted file, licensee, territory or campaign end', async () => {
@@ -128,7 +132,7 @@ test('rejects a substituted file, licensee, territory or campaign end', async ()
     [{ endExclusive: '2027-01-01' }, 'SCOPE_MISMATCH'],
   ];
   for (const [change, code] of cases) {
-    await assert.rejects(verifyRelease({ ...brief, ...change }, { client: nodeFixture() }), { code });
+    await assert.rejects(verifyRelease({ ...brief, ...change }, { client: nodeFixture(), now }), { code });
   }
 });
 
@@ -159,7 +163,7 @@ test('checks the buyer-authority grant against its own finalized mandate and tru
   const fields = { ...grant, buyerTokenId: '20', buyerWalletNonce: '53' };
   const deployment = BUYER_AUTHORITY_DEPLOYMENT;
   const client = nodeFixture({ fields, deployment });
-  const proof = await verifyRelease(brief, { client });
+  const proof = await verifyRelease(brief, { client, now });
   assert.equal(proof.deployment, deployment.id);
   assert.equal(proof.buyerTokenId, '20');
   assert.equal(proof.buyerWalletNonce, '53');
@@ -175,4 +179,50 @@ test('checks the buyer-authority grant against its own finalized mandate and tru
   await assert.rejects(verifyRelease(brief, { client: wrongCap }), { code: 'INVALID_PROOF' });
   const missingBuyerPin = nodeFixture({ fields: grant, deployment, mandate: fields });
   await assert.rejects(verifyRelease(brief, { client: missingBuyerPin }), { code: 'INVALID_PROOF' });
+});
+
+test('rejects a grant issued at expiry and separates planned release from historical proof', async () => {
+  const end = Date.parse(`${brief.endExclusive}T00:00:00Z`);
+  const late = nodeFixture({ fields: { ...grant, grantedAt: grant.runEnd } });
+  for (const mode of ['release', 'historical']) {
+    await assert.rejects(verifyRelease(brief, { client: late, mode, now: end }), { code: 'INVALID_PROOF' });
+  }
+  const client = nodeFixture();
+  await assert.rejects(verifyRelease(brief, { client, now: end }), { code: 'EXPIRED' });
+  await assert.rejects(verifyRelease(brief, { client: nodeFixture({ lastFinalizedTime: new Date(end) }), now: end - 1 }),
+    { code: 'EXPIRED' });
+  assert.equal((await verifyRelease(brief, { client, now: end - 1 })).mode, 'release');
+  assert.equal((await verifyRelease(brief, { client, now: end, mode: 'historical' })).mode, 'historical');
+});
+
+test('checks the portable packet against the finalized grant rather than the separately entered brief', async () => {
+  const client = nodeFixture();
+  const proof = await verifyRelease(brief, { client, now });
+  const { file, tx, ...scope } = brief;
+  const packet = {
+    format: 'cleared.release/1', network: 'concordium-testnet', evidence: PAID_EVIDENCE,
+    purchaseTx: tx, assetHash: proof.assetHash, scope,
+    provenance: releaseProvenance(proof, PAID_EVIDENCE),
+  };
+  const outcome = await verifyEvidence({ ...scope, file, evidence: packet }, { client, now });
+  assert.equal(outcome.proof.blockHash, packet.provenance.blockHash);
+  const changes = [
+    { scope: { ...scope, territory: 'US' } },
+    { scope: { ...scope, licensee: 'A different agency' } },
+    { scope: { ...scope, endExclusive: '2027-01-01' } },
+    { assetHash: '0'.repeat(64) },
+    { evidence: 'signed existing rights' },
+    { provenance: { ...packet.provenance, blockHash: 'de'.repeat(32) } },
+  ];
+  for (const change of changes) {
+    await assert.rejects(verifyEvidence({ ...scope, file, evidence: { ...packet, ...change } }, { client, now }), { code: 'INVALID_PROOF' });
+  }
+  const { provenance, ...legacy } = packet;
+  const { blockHash, ...withoutBlock } = provenance;
+  for (const mode of ['release', 'historical']) {
+    for (const invalid of [legacy, { ...packet, provenance: withoutBlock }, { ...packet, provenance: { ...provenance, blockHash: '' } }]) {
+      await assert.rejects(verifyEvidence({ ...scope, file, evidence: invalid }, { client, now, mode }), { code: 'INVALID_PROOF' });
+    }
+    assert.equal((await verifyEvidence({ ...scope, file, tx }, { client, now, mode })).proof.blockHash, blockHash);
+  }
 });

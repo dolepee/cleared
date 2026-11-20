@@ -157,6 +157,9 @@ fn set_agent_wallet(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResu
     let param: SetAgentWalletParam = ctx.parameter_cursor().get()?;
     let agent = host.state_mut().agents.iter_mut().find(|agent| agent.token_id == param.token_id)
         .ok_or(RegistryError::NotFound(param.token_id, 0))?;
+    // CIS-8004 invalidates the prior wallet pin after every successful set,
+    // including when the owner later restores a previously registered wallet.
+    agent.wallet_nonce = agent.wallet_nonce.checked_add(1).ok_or(RegistryError::Malformed)?;
     agent.wallet = param.wallet;
     Ok(())
 }
