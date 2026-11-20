@@ -139,11 +139,18 @@ Contract `13096/0`, module
 | Case | Result | Tx |
 | --- | --- | --- |
 | Grant bound to the shipped MP4 | success | `79869c0868698145dbe90b047d2b2d3f89aa4c7896a11dea9dc57673f9b3d11f` |
-| Wrong territory, cheaper offer | code 10 `TermsMismatch` | `2bb74809453948730a81019264536a304a6bf7855f3472c8bd69b2fdb3b40736` |
-| Over cap | code 11 `PriceAboveCap` | `e778bd07e4ffd5e5fcec8dfcbd4d0b97f2ecca47684abc9a175a4fe48302192d` |
-| Replay of a redeemed mandate | code 4 `AlreadyRedeemed` | `179cb2d2be398229e11bda8e89421e61fadf27c4fac5348d845fda1d90807147` |
+| Wrong territory, cheaper offer (fixture rejection) | refused, node reason -11 `TermsMismatch` | `2bb74809453948730a81019264536a304a6bf7855f3472c8bd69b2fdb3b40736` |
+| Over cap (fixture rejection) | refused, node reason -12 `PriceAboveCap` | `e778bd07e4ffd5e5fcec8dfcbd4d0b97f2ecca47684abc9a175a4fe48302192d` |
+| Replay of a redeemed mandate | refused, node reason -5 `AlreadyRedeemed` | `179cb2d2be398229e11bda8e89421e61fadf27c4fac5348d845fda1d90807147` |
 | Refund after deadline | principal paid, caller not | `5ba955cc757353d97ab2020123ac911b7168eb113b51650657d637370f846e5e` |
-| Redeem after refund | code 5 `MandateRefunded` | `f78167473a59fc133a2645435e383d5dc7dc6a7fc1ce770698ec9ab75cf77027` |
+| Redeem after refund | refused, node reason -6 `MandateRefunded` | `f78167473a59fc133a2645435e383d5dc7dc6a7fc1ce770698ec9ab75cf77027` |
+
+The values are the finalized node's own reject reasons, not the contract's codes.
+A contract rejection arrives as `-(code + 1)`, so codes 10, 11, 4 and 5 read as
+-11, -12, -5 and -6. The wrong-territory and over-cap runs are staged fixture
+rejections: they exist to prove the guard refuses and were never purchase
+attempts, and `verify/bundle.json` marks both with `fixture: true` alongside each
+`nodeReject` value.
 
 Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
 untouched before a valid redemption.
