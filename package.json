@@ -1,11 +1,13 @@
 {
   "name": "cleared",
   "version": "1.0.0",
-  "description": "Cleared \u2014 creator-approved licence extensions on Concordium.",
+  "description": "Cleared — creator-approved licence extensions on Concordium.",
   "main": "index.js",
   "scripts": {
     "check:sdk": "node scripts/check-sdk.mjs",
-    "test:demo": "node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs"
+    "test:demo": "node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs",
+    "build:site": "node scripts/build-site.mjs",
+    "test:site": "node --test site/test/*.test.mjs"
   },
   "keywords": [],
   "author": "",
@@ -15,7 +17,14 @@
     "@concordium/node-sdk": "9.4.0",
     "@concordium/web-sdk": "11.0.0",
     "@grpc/grpc-js": "^1.14.7",
-    "@supabase/supabase-js": "^2.119.2"
+    "@supabase/supabase-js": "^2.119.2",
+    "fflate": "0.8.3",
+    "mediabunny": "1.66.2"
   },
-  "private": true
+  "private": true,
+  "devDependencies": {
+    "@fontsource-variable/manrope": "5.3.0",
+    "@fontsource/instrument-serif": "5.3.0",
+    "esbuild": "0.28.2"
+  }
 }

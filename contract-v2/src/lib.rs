@@ -16,6 +16,9 @@
 //! redemption deadline (`redeemBy`) is a property of the mandate. They are
 //! separate fields and never interchangeable: one says when the ad may run, the
 //! other says how long the agency's money may be claimed.
+//!
+//! The buyer-authority build adds a registry pin to the mandate and grant. It
+//! uses a new contract instance with its own state and mandate schema.
 
 #![no_std]
 use concordium_std::*;
@@ -51,6 +54,13 @@ pub struct Offer {
     pub purchased_by: Option<AccountAddress>,
 }
 
+#[cfg(feature = "buyer-authority")]
+#[derive(Serial, Deserial, SchemaType, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuyerAuthority {
+    pub token_id: u64,
+    pub wallet_nonce: u64,
+}
+
 /// Agency-funded, single-use authority to buy one matching offer.
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct Mandate {
@@ -64,6 +74,8 @@ pub struct Mandate {
     pub redeem_by: Timestamp,
     pub redeemed_offer: Option<OfferId>,
     pub refunded: bool,
+    #[cfg(feature = "buyer-authority")]
+    pub buyer: BuyerAuthority,
 }
 
 /// The record a client verifies before releasing the ad.
@@ -88,6 +100,8 @@ pub struct Grant {
     pub run_end: Timestamp,
     pub paid: Amount,
     pub granted_at: Timestamp,
+    #[cfg(feature = "buyer-authority")]
+    pub buyer: BuyerAuthority,
 }
 
 #[derive(Serial, Deserial, SchemaType)]
@@ -249,6 +263,8 @@ pub struct CreateMandateParam {
     pub terms: Terms,
     pub agent: AccountAddress,
     pub redeem_by: Timestamp,
+    #[cfg(feature = "buyer-authority")]
+    pub buyer: BuyerAuthority,
 }
 
 #[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
@@ -261,6 +277,8 @@ pub enum CreateMandateError {
     ZeroAmount,
     DigestMismatch,
     ContractSender,
+    #[cfg(feature = "buyer-authority")]
+    BuyerAuthority(BuyerAuthorityError),
 }
 
 #[receive(contract = "cleared", name = "createMandate", parameter = "CreateMandateParam", payable, error = "CreateMandateError", mutable)]
@@ -294,6 +312,12 @@ fn create_mandate(
         Address::Account(a) => a,
         Address::Contract(_) => return Err(CreateMandateError::ContractSender),
     };
+    #[cfg(feature = "buyer-authority")]
+    {
+        let registry = host.state().registry;
+        check_buyer_authority(host, &registry, principal, param.agent, param.buyer)
+            .map_err(CreateMandateError::BuyerAuthority)?;
+    }
     let id = host.state().next_mandate;
     host.state_mut().mandates.push(Mandate {
         principal,
@@ -303,6 +327,8 @@ fn create_mandate(
         redeem_by: param.redeem_by,
         redeemed_offer: None,
         refunded: false,
+        #[cfg(feature = "buyer-authority")]
+        buyer: param.buyer,
     });
     host.state_mut().next_mandate = id + 1;
     Ok(())
@@ -335,6 +361,8 @@ pub enum RedeemError {
     NonceMismatch,
     ContractSender,
     TransferFailed,
+    #[cfg(feature = "buyer-authority")]
+    BuyerAuthority(BuyerAuthorityError),
 }
 
 impl From<PurchaseError> for RedeemError {
@@ -417,6 +445,10 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
 
     // The registry read is the gate: same execution as payment, no fallback.
     let registry = host.state().registry;
+    #[cfg(feature = "buyer-authority")]
+    check_buyer_authority(host, &registry, mandate.principal, sender, mandate.buyer)
+        .map_err(RedeemError::BuyerAuthority)?;
+
     let agent = read_agent(host, &registry, offer.terms.agent_token_id)?;
     if agent.status != 0 {
         return Err(RedeemError::AgentNotActive);
@@ -459,6 +491,8 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
         run_end: terms.run_end,
         paid,
         granted_at: now,
+        #[cfg(feature = "buyer-authority")]
+        buyer: mandate.buyer,
     });
 
     host.invoke_transfer(&creator, paid)
@@ -507,14 +541,43 @@ fn refund(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RefundErro
     if now < mandate.redeem_by {
         return Err(RefundError::NotYetRefundable);
     }
-    let principal = mandate.principal;
-    let escrow = mandate.max_price;
-    if let Some(m) = host.state_mut().mandates.get_mut(index) {
-        m.refunded = true;
+    return_escrow(host, index, &mandate).map_err(|_| RefundError::TransferFailed)
+}
+
+fn return_escrow(host: &mut Host<State>, index: usize, mandate: &Mandate) -> TransferResult {
+    host.state_mut().mandates[index].refunded = true;
+    host.invoke_transfer(&mandate.principal, mandate.max_price)
+}
+
+#[cfg(feature = "buyer-authority")]
+#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
+pub enum CancelError {
+    MalformedParameter,
+    UnknownMandate,
+    NotPrincipal,
+    AlreadyRedeemed,
+    AlreadyRefunded,
+    TransferFailed,
+}
+
+// A principal can close its unspent delegation immediately, including when
+// the registry rotates or revokes the token before the deadline.
+#[cfg(feature = "buyer-authority")]
+#[receive(contract = "cleared", name = "cancel", parameter = "u64", error = "CancelError", mutable)]
+fn cancel(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), CancelError> {
+    let mandate_id: u64 = ctx.parameter_cursor().get().map_err(|_| CancelError::MalformedParameter)?;
+    let index = mandate_index(mandate_id).ok_or(CancelError::UnknownMandate)?;
+    let mandate = host.state().mandates.get(index).cloned().ok_or(CancelError::UnknownMandate)?;
+    if ctx.sender() != Address::Account(mandate.principal) {
+        return Err(CancelError::NotPrincipal);
     }
-    host.invoke_transfer(&principal, escrow)
-        .map_err(|_| RefundError::TransferFailed)?;
-    Ok(())
+    if mandate.redeemed_offer.is_some() {
+        return Err(CancelError::AlreadyRedeemed);
+    }
+    if mandate.refunded {
+        return Err(CancelError::AlreadyRefunded);
+    }
+    return_escrow(host, index, &mandate).map_err(|_| CancelError::TransferFailed)
 }
 
 // --- offer revocation -----------------------------------------------------
@@ -696,6 +759,54 @@ fn read_agent(
         }
         _ => Err(PurchaseError::AgentDecodeFailed),
     }
+}
+
+#[cfg(feature = "buyer-authority")]
+#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType)]
+pub enum BuyerAuthorityError {
+    RegistryReadFailed,
+    Inactive,
+    WrongOwner,
+    WalletNotSet,
+    WrongWallet,
+    StaleNonce,
+}
+
+#[cfg(feature = "buyer-authority")]
+fn check_buyer_authority(
+    host: &mut Host<State>,
+    registry: &ContractAddress,
+    principal: AccountAddress,
+    delegate: AccountAddress,
+    pin: BuyerAuthority,
+) -> Result<(), BuyerAuthorityError> {
+    let agent = read_agent(host, registry, pin.token_id).map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
+    if agent.status != 0 {
+        return Err(BuyerAuthorityError::Inactive);
+    }
+    if agent.owner != principal {
+        return Err(BuyerAuthorityError::WrongOwner);
+    }
+
+    // The live getter returns an exact Concordium Option<AccountAddress>.
+    // Ownership and nonce do not imply a wallet is set.
+    let mut response = invoke_call(host, registry, "getAgentWallet", token_param(pin.token_id))
+        .map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
+    let wallet: Option<AccountAddress> = response.get().map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
+    let trailing: Result<u8, _> = response.get();
+    if trailing.is_ok() {
+        return Err(BuyerAuthorityError::RegistryReadFailed);
+    }
+    let wallet = wallet.ok_or(BuyerAuthorityError::WalletNotSet)?;
+    if wallet != delegate {
+        return Err(BuyerAuthorityError::WrongWallet);
+    }
+
+    let nonce = read_wallet_nonce(host, registry, pin.token_id).map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
+    if nonce != pin.wallet_nonce {
+        return Err(BuyerAuthorityError::StaleNonce);
+    }
+    Ok(())
 }
 
 fn read_wallet_nonce(
