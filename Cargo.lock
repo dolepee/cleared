@@ -469,6 +469,14 @@ version = "0.1.0"
 dependencies = [
  "concordium-smart-contract-testing",
  "concordium-std",
+]
+
+[[package]]
+name = "cleared-v2"
+version = "0.1.0"
+dependencies = [
+ "concordium-smart-contract-testing",
+ "concordium-std",
  "sha2",
 ]
 

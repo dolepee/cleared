@@ -1,91 +1,35 @@
-//! Cleared v2 — delegated licence purchase.
+//! Cleared — creator-approved licence extension.
 //!
-//! Two parties, two authorities, one transaction.
-//!
-//! * A creator publishes a fixed offer for an asset and a term set, and the
-//!   offer carries the SHA-256 digest of the creator's terms document.
-//! * An agency funds a single-use mandate: escrow, an approved term set, a
-//!   price cap, a named agent account, and a redemption deadline.
-//! * The agent redeems one offer that reproduces the approved terms exactly,
-//!   at or below the cap, before the deadline. Inside that same execution the
-//!   contract reads the creator's CIS-8004 agent: still owned by the creator,
-//!   still active, wallet-set nonce unchanged. Only then is the grant written
-//!   and the creator paid.
-//!
-//! The licence window (`runStart`–`runEnd`) is a property of the terms. The
-//! redemption deadline (`redeemBy`) is a property of the mandate. They are
-//! separate fields and never interchangeable: one says when the ad may run, the
-//! other says how long the agency's money may be claimed.
+//! A creator publishes a fixed offer. A buyer purchases it. Inside that same
+//! transaction the contract reads the creator's CIS-8004 agent: still owned by
+//! the creator, still active, wallet-set nonce unchanged. Only then is the grant
+//! written and the creator paid.
 
 #![no_std]
 use concordium_std::*;
 
 pub type OfferId = u64;
-pub type MandateId = u64;
 
-/// The exact grant of rights both sides agree to.
-///
-/// `terms_digest` is the SHA-256 of the canonical `cleared.terms/1` bytes built
-/// from the other fields, and the contract recomputes it on every submission:
-/// an offer or mandate whose digest does not match its own fields is refused.
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
-pub struct Terms {
+pub struct Offer {
     pub creator: AccountAddress,
     pub agent_token_id: u64,
     pub expected_wallet_nonce: u64,
     pub asset_hash: [u8; 32],
-    pub licensee: [u8; 32],
-    pub channel: String,
-    pub territory: String,
-    pub run_start: Timestamp,
-    pub run_end: Timestamp,
-    pub terms_digest: [u8; 32],
-}
-
-#[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
-pub struct Offer {
-    pub terms: Terms,
+    pub scope: String,
     pub price: Amount,
     pub expiry: Timestamp,
     pub active: bool,
     pub purchased_by: Option<AccountAddress>,
 }
 
-/// Agency-funded, single-use authority to buy one matching offer.
-#[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
-pub struct Mandate {
-    /// Pays the escrow and receives any refund. Never the agent.
-    pub principal: AccountAddress,
-    /// The only account that may redeem this mandate.
-    pub agent: AccountAddress,
-    pub terms: Terms,
-    pub max_price: Amount,
-    /// Deadline for redemption. Separate from the licence window in `terms`.
-    pub redeem_by: Timestamp,
-    pub redeemed_offer: Option<OfferId>,
-    pub refunded: bool,
-}
-
-/// The record a client verifies before releasing the ad.
 #[derive(Serial, Deserial, SchemaType, Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
     pub offer_id: OfferId,
-    pub mandate_id: MandateId,
-    pub principal: AccountAddress,
-    pub agent: AccountAddress,
+    pub buyer: AccountAddress,
     pub creator: AccountAddress,
-    /// The seller agent the contract read at redemption, and the wallet nonce it
-    /// pinned. Both are inside `terms_digest`; carrying them here lets a verifier
-    /// rebuild the digest from the grant alone, without a second chain read.
-    pub agent_token_id: u64,
-    pub expected_wallet_nonce: u64,
-    pub licensee: [u8; 32],
     pub asset_hash: [u8; 32],
-    pub terms_digest: [u8; 32],
-    pub channel: String,
-    pub territory: String,
-    pub run_start: Timestamp,
-    pub run_end: Timestamp,
+    pub scope: String,
     pub paid: Amount,
     pub granted_at: Timestamp,
 }
@@ -94,10 +38,8 @@ pub struct Grant {
 pub struct State {
     pub registry: ContractAddress,
     pub offers: Vec<Offer>,
-    pub mandates: Vec<Mandate>,
     pub grants: Vec<Grant>,
     pub next_offer: OfferId,
-    pub next_mandate: MandateId,
 }
 
 #[derive(Serial, Deserial, SchemaType)]
@@ -114,83 +56,17 @@ fn init(ctx: &InitContext, _state_builder: &mut StateBuilder) -> InitResult<Stat
     Ok(State {
         registry: param.registry,
         offers: Vec::new(),
-        mandates: Vec::new(),
         grants: Vec::new(),
         next_offer: 0,
-        next_mandate: 0,
     })
 }
 
-// --- canonical terms bytes ------------------------------------------------
-
-/// The `cleared.terms/1` document, byte for byte.
-///
-/// ```text
-/// "CLEAREDTERMS1\n"            14 bytes
-/// version                      u8   = 1
-/// creator                      32   raw account address
-/// agent_token_id               u64  little-endian
-/// expected_wallet_nonce        u64  little-endian
-/// asset_hash                   32
-/// licensee                     32
-/// channel_len                  u32  little-endian
-/// channel                      channel_len bytes, UTF-8
-/// territory_len                u32  little-endian
-/// territory                    territory_len bytes, UTF-8
-/// run_start_ms                 u64  little-endian
-/// run_end_ms                   u64  little-endian
-/// ```
-///
-/// SHA-256 of exactly these bytes is `terms_digest`. Anything not listed here —
-/// price, expiry, principal, agent, the document's own signature — is outside
-/// the digest on purpose, so the same creator-approved terms can back several
-/// offers at different prices and several mandates from different agencies.
-pub const TERMS_MAGIC: &[u8; 14] = b"CLEAREDTERMS1\n";
-pub const TERMS_VERSION: u8 = 1;
-
-fn terms_bytes(terms: &Terms) -> Vec<u8> {
-    let mut out = Vec::with_capacity(160);
-    out.extend_from_slice(TERMS_MAGIC);
-    out.push(TERMS_VERSION);
-    out.extend_from_slice(terms.creator.as_ref());
-    out.extend_from_slice(&terms.agent_token_id.to_le_bytes());
-    out.extend_from_slice(&terms.expected_wallet_nonce.to_le_bytes());
-    out.extend_from_slice(&terms.asset_hash);
-    out.extend_from_slice(&terms.licensee);
-    let channel = terms.channel.as_bytes();
-    out.extend_from_slice(&(channel.len() as u32).to_le_bytes());
-    out.extend_from_slice(channel);
-    let territory = terms.territory.as_bytes();
-    out.extend_from_slice(&(territory.len() as u32).to_le_bytes());
-    out.extend_from_slice(territory);
-    out.extend_from_slice(&terms.run_start.timestamp_millis().to_le_bytes());
-    out.extend_from_slice(&terms.run_end.timestamp_millis().to_le_bytes());
-    out
-}
-
-/// Recompute the digest and compare.
-///
-/// The chain provides SHA-256 as a host function, so the digest is checked here
-/// rather than trusted: an offer or mandate whose digest does not match its own
-/// fields is refused at creation.
-fn digest_matches(terms: &Terms) -> bool {
-    let digest = ExternCryptoPrimitives.hash_sha2_256(&terms_bytes(terms));
-    digest.0 == terms.terms_digest
-}
-
-fn terms_well_formed(terms: &Terms) -> bool {
-    terms.channel.len() <= 32
-        && terms.territory.len() <= 32
-        && !terms.channel.is_empty()
-        && !terms.territory.is_empty()
-        && terms.run_start.timestamp_millis() < terms.run_end.timestamp_millis()
-}
-
-// --- createOffer ----------------------------------------------------------
-
 #[derive(Serial, Deserial, SchemaType)]
 pub struct CreateOfferParam {
-    pub terms: Terms,
+    pub agent_token_id: u64,
+    pub expected_wallet_nonce: u64,
+    pub asset_hash: [u8; 32],
+    pub scope: String,
     pub price: Amount,
     pub expiry: Timestamp,
 }
@@ -199,10 +75,7 @@ pub struct CreateOfferParam {
 pub enum CreateOfferError {
     MalformedParameter,
     ExpiryInPast,
-    RunWindowInvalid,
-    StringTooLong,
-    CreatorMismatch,
-    TermsDigestMismatch,
+    ScopeTooLong,
     ContractSender,
 }
 
@@ -215,24 +88,20 @@ fn create_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Crea
     if param.expiry <= ctx.metadata().slot_time() {
         return Err(CreateOfferError::ExpiryInPast);
     }
-    if !terms_well_formed(&param.terms) {
-        return Err(CreateOfferError::RunWindowInvalid);
+    if param.scope.len() > 128 {
+        return Err(CreateOfferError::ScopeTooLong);
     }
     let creator = match ctx.sender() {
         Address::Account(a) => a,
         Address::Contract(_) => return Err(CreateOfferError::ContractSender),
     };
-    // The offer's creator is the sender, not a claim in the parameter. A creator
-    // is the only account that can publish terms for its own agent.
-    if param.terms.creator != creator {
-        return Err(CreateOfferError::CreatorMismatch);
-    }
-    if !digest_matches(&param.terms) {
-        return Err(CreateOfferError::TermsDigestMismatch);
-    }
     let id = host.state().next_offer;
     host.state_mut().offers.push(Offer {
-        terms: param.terms,
+        creator,
+        agent_token_id: param.agent_token_id,
+        expected_wallet_nonce: param.expected_wallet_nonce,
+        asset_hash: param.asset_hash,
+        scope: param.scope,
         price: param.price,
         expiry: param.expiry,
         active: true,
@@ -242,88 +111,13 @@ fn create_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Crea
     Ok(())
 }
 
-// --- createMandate --------------------------------------------------------
-
-#[derive(Serial, Deserial, SchemaType)]
-pub struct CreateMandateParam {
-    pub terms: Terms,
-    pub agent: AccountAddress,
-    pub redeem_by: Timestamp,
-}
-
 #[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum CreateMandateError {
-    MalformedParameter,
-    RunWindowInvalid,
-    StringTooLong,
-    RedeemByInPast,
-    RedeemByAfterRunEnd,
-    ZeroAmount,
-    DigestMismatch,
-    ContractSender,
-}
-
-#[receive(contract = "cleared", name = "createMandate", parameter = "CreateMandateParam", payable, error = "CreateMandateError", mutable)]
-fn create_mandate(
-    ctx: &ReceiveContext,
-    host: &mut Host<State>,
-    amount: Amount,
-) -> Result<(), CreateMandateError> {
-    let param: CreateMandateParam = ctx
-        .parameter_cursor()
-        .get()
-        .map_err(|_| CreateMandateError::MalformedParameter)?;
-    let now = ctx.metadata().slot_time();
-    if !terms_well_formed(&param.terms) {
-        return Err(CreateMandateError::RunWindowInvalid);
-    }
-    if param.redeem_by <= now {
-        return Err(CreateMandateError::RedeemByInPast);
-    }
-    // There is nothing left to buy once the licence window has closed.
-    if param.redeem_by > param.terms.run_end {
-        return Err(CreateMandateError::RedeemByAfterRunEnd);
-    }
-    if amount.micro_ccd() == 0 {
-        return Err(CreateMandateError::ZeroAmount);
-    }
-    if !digest_matches(&param.terms) {
-        return Err(CreateMandateError::DigestMismatch);
-    }
-    let principal = match ctx.sender() {
-        Address::Account(a) => a,
-        Address::Contract(_) => return Err(CreateMandateError::ContractSender),
-    };
-    let id = host.state().next_mandate;
-    host.state_mut().mandates.push(Mandate {
-        principal,
-        agent: param.agent,
-        terms: param.terms,
-        max_price: amount,
-        redeem_by: param.redeem_by,
-        redeemed_offer: None,
-        refunded: false,
-    });
-    host.state_mut().next_mandate = id + 1;
-    Ok(())
-}
-
-// --- redeem ---------------------------------------------------------------
-
-#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum RedeemError {
-    MalformedParameter,
-    UnknownMandate,
+pub enum PurchaseError {
     UnknownOffer,
-    NotAgent,
-    AlreadyRedeemed,
-    MandateRefunded,
-    MandateExpired,
-    OfferExpired,
-    OfferInactive,
-    OfferAlreadySold,
-    TermsMismatch,
-    PriceAboveCap,
+    NotActive,
+    Expired,
+    AlreadyPurchased,
+    WrongAmount,
     RegistryCallFailed,
     AgentDecodeFailed,
     HostCallError,
@@ -337,270 +131,176 @@ pub enum RedeemError {
     TransferFailed,
 }
 
-impl From<PurchaseError> for RedeemError {
-    fn from(e: PurchaseError) -> Self {
-        match e {
-            PurchaseError::UnknownOffer => RedeemError::UnknownOffer,
-            PurchaseError::NotActive => RedeemError::OfferInactive,
-            PurchaseError::Expired => RedeemError::OfferExpired,
-            PurchaseError::AlreadyPurchased => RedeemError::OfferAlreadySold,
-            PurchaseError::RegistryCallFailed => RedeemError::RegistryCallFailed,
-            PurchaseError::AgentDecodeFailed => RedeemError::AgentDecodeFailed,
-            PurchaseError::HostCallError => RedeemError::HostCallError,
-            PurchaseError::CalleeRejected => RedeemError::CalleeRejected,
-            PurchaseError::MissingEntrypoint => RedeemError::MissingEntrypoint,
-            PurchaseError::NoResponse => RedeemError::NoResponse,
-            PurchaseError::AgentNotActive => RedeemError::AgentNotActive,
-            PurchaseError::OwnerMismatch => RedeemError::OwnerMismatch,
-            PurchaseError::NonceMismatch => RedeemError::NonceMismatch,
-            PurchaseError::ContractSender => RedeemError::ContractSender,
-            PurchaseError::TransferFailed => RedeemError::TransferFailed,
-            PurchaseError::WrongAmount => RedeemError::PriceAboveCap,
-            PurchaseError::MalformedParameter => RedeemError::MalformedParameter,
-        }
-    }
+/// The wire shape of the registry's agent record, in its own order.
+#[derive(Deserial)]
+pub struct AgentViewWire {
+    pub version: u8,
+    pub token_tag: u8,
+    pub token_id: u64,
+    pub owner: AccountAddress,
+    pub agent_uri: Option<String>,
+    pub metadata_hash: Option<[u8; 32]>,
+    pub external_reference: Option<(ContractAddress, u8, String)>,
+    pub agent_wallet: Option<AccountAddress>,
+    pub status: u8,
+    pub registered_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
+    pub revocation_reason: Option<String>,
 }
 
-#[receive(contract = "cleared", name = "redeem", parameter = "(u64, u64)", error = "RedeemError", mutable)]
-fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemError> {
-    let (mandate_id, offer_id): (u64, u64) = ctx
+/// Same record without a leading version byte.
+#[derive(Deserial)]
+pub struct AgentViewPlain {
+    pub token_tag: u8,
+    pub token_id: u64,
+    pub owner: AccountAddress,
+    pub agent_uri: Option<String>,
+    pub metadata_hash: Option<[u8; 32]>,
+    pub external_reference: Option<(ContractAddress, u8, String)>,
+    pub agent_wallet: Option<AccountAddress>,
+    pub status: u8,
+    pub registered_at: Timestamp,
+    pub revoked_at: Option<Timestamp>,
+    pub revocation_reason: Option<String>,
+}
+
+/// The two facts this contract relies on.
+pub struct AgentFacts {
+    pub owner: AccountAddress,
+    pub status: u8,
+}
+
+#[receive(contract = "cleared", name = "purchase", parameter = "u64", payable, error = "PurchaseError", mutable)]
+fn purchase(ctx: &ReceiveContext, host: &mut Host<State>, amount: Amount) -> Result<(), PurchaseError> {
+    let offer_id: u64 = ctx
         .parameter_cursor()
         .get()
-        .map_err(|_| RedeemError::MalformedParameter)?;
+        .map_err(|_| PurchaseError::UnknownOffer)?;
     let now = ctx.metadata().slot_time();
-    let sender = match ctx.sender() {
-        Address::Account(a) => a,
-        Address::Contract(_) => return Err(RedeemError::ContractSender),
+
+    let (creator, token_id, expected_nonce, price, scope, asset_hash) = {
+        let index = offer_index(offer_id)?;
+        let offer = host
+            .state()
+            .offers
+            .get(index)
+            .ok_or(PurchaseError::UnknownOffer)?;
+        if offer.purchased_by.is_some() {
+            return Err(PurchaseError::AlreadyPurchased);
+        }
+        if !offer.active {
+            return Err(PurchaseError::NotActive);
+        }
+        if offer.expiry <= now {
+            return Err(PurchaseError::Expired);
+        }
+        (
+            offer.creator,
+            offer.agent_token_id,
+            offer.expected_wallet_nonce,
+            offer.price,
+            offer.scope.clone(),
+            offer.asset_hash,
+        )
     };
 
-    let mandate_index = mandate_index(mandate_id).ok_or(RedeemError::UnknownMandate)?;
-    let mandate = host
-        .state()
-        .mandates
-        .get(mandate_index)
-        .cloned()
-        .ok_or(RedeemError::UnknownMandate)?;
-    if mandate.agent != sender {
-        return Err(RedeemError::NotAgent);
-    }
-    if mandate.redeemed_offer.is_some() {
-        return Err(RedeemError::AlreadyRedeemed);
-    }
-    if mandate.refunded {
-        return Err(RedeemError::MandateRefunded);
-    }
-    if now > mandate.redeem_by {
-        return Err(RedeemError::MandateExpired);
-    }
-
-    let offer_index = offer_index(offer_id).ok_or(RedeemError::UnknownOffer)?;
-    let offer = host
-        .state()
-        .offers
-        .get(offer_index)
-        .cloned()
-        .ok_or(RedeemError::UnknownOffer)?;
-    if offer.purchased_by.is_some() || !offer.active {
-        return Err(RedeemError::OfferAlreadySold);
-    }
-    if offer.expiry <= now {
-        return Err(RedeemError::OfferExpired);
-    }
-    // Every field of the approved terms, including the document digest, must
-    // match. Price is deliberately outside the term set; the cap governs it.
-    if offer.terms != mandate.terms {
-        return Err(RedeemError::TermsMismatch);
-    }
-    if offer.price.micro_ccd() > mandate.max_price.micro_ccd() {
-        return Err(RedeemError::PriceAboveCap);
+    if amount != price {
+        return Err(PurchaseError::WrongAmount);
     }
 
     // The registry read is the gate: same execution as payment, no fallback.
     let registry = host.state().registry;
-    let agent = read_agent(host, &registry, offer.terms.agent_token_id)?;
+    let agent = read_agent(host, &registry, token_id)?;
     if agent.status != 0 {
-        return Err(RedeemError::AgentNotActive);
+        return Err(PurchaseError::AgentNotActive);
     }
-    if agent.owner != offer.terms.creator {
-        return Err(RedeemError::OwnerMismatch);
+    if agent.owner != creator {
+        return Err(PurchaseError::OwnerMismatch);
     }
-    let nonce = read_wallet_nonce(host, &registry, offer.terms.agent_token_id)?;
-    if nonce != offer.terms.expected_wallet_nonce {
-        return Err(RedeemError::NonceMismatch);
+    let nonce = read_wallet_nonce(host, &registry, token_id)?;
+    if nonce != expected_nonce {
+        return Err(PurchaseError::NonceMismatch);
     }
 
-    let paid = offer.price;
-    let change = Amount::from_micro_ccd(mandate.max_price.micro_ccd() - paid.micro_ccd());
+    let buyer = match ctx.sender() {
+        Address::Account(a) => a,
+        Address::Contract(_) => return Err(PurchaseError::ContractSender),
+    };
 
-    // State writes finish before any transfer. The mandate flips to redeemed in
-    // the same execution that pays, so a refund can never race a redemption.
-    let (principal, terms, creator) = (mandate.principal, mandate.terms.clone(), offer.terms.creator);
-    if let Some(m) = host.state_mut().mandates.get_mut(mandate_index) {
-        m.redeemed_offer = Some(offer_id);
-    }
-    if let Some(o) = host.state_mut().offers.get_mut(offer_index) {
-        o.purchased_by = Some(sender);
-        o.active = false;
-    }
     host.state_mut().grants.push(Grant {
         offer_id,
-        mandate_id,
-        principal,
-        agent: sender,
+        buyer,
         creator,
-        agent_token_id: terms.agent_token_id,
-        expected_wallet_nonce: terms.expected_wallet_nonce,
-        licensee: terms.licensee,
-        asset_hash: terms.asset_hash,
-        terms_digest: terms.terms_digest,
-        channel: terms.channel.clone(),
-        territory: terms.territory.clone(),
-        run_start: terms.run_start,
-        run_end: terms.run_end,
-        paid,
+        asset_hash,
+        scope,
+        paid: price,
         granted_at: now,
     });
-
-    host.invoke_transfer(&creator, paid)
-        .map_err(|_| RedeemError::TransferFailed)?;
-    if change.micro_ccd() > 0 {
-        host.invoke_transfer(&principal, change)
-            .map_err(|_| RedeemError::TransferFailed)?;
+    if let Ok(index) = offer_index(offer_id) {
+        if let Some(offer) = host.state_mut().offers.get_mut(index) {
+            offer.purchased_by = Some(buyer);
+            offer.active = false;
+        }
     }
+    host.invoke_transfer(&creator, price)
+        .map_err(|_| PurchaseError::TransferFailed)?;
     Ok(())
 }
 
-// --- refund ---------------------------------------------------------------
-
-#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum RefundError {
-    MalformedParameter,
-    UnknownMandate,
-    AlreadyRedeemed,
-    AlreadyRefunded,
-    NotYetRefundable,
-    TransferFailed,
-}
-
-/// Anyone may push the refund, but the money can only go back to the principal,
-/// and only after the redemption deadline has passed unredeemed.
-#[receive(contract = "cleared", name = "refund", parameter = "u64", error = "RefundError", mutable)]
-fn refund(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RefundError> {
-    let mandate_id: u64 = ctx
-        .parameter_cursor()
-        .get()
-        .map_err(|_| RefundError::MalformedParameter)?;
-    let now = ctx.metadata().slot_time();
-    let index = mandate_index(mandate_id).ok_or(RefundError::UnknownMandate)?;
-    let mandate = host
-        .state()
-        .mandates
-        .get(index)
-        .cloned()
-        .ok_or(RefundError::UnknownMandate)?;
-    if mandate.redeemed_offer.is_some() {
-        return Err(RefundError::AlreadyRedeemed);
-    }
-    if mandate.refunded {
-        return Err(RefundError::AlreadyRefunded);
-    }
-    if now < mandate.redeem_by {
-        return Err(RefundError::NotYetRefundable);
-    }
-    let principal = mandate.principal;
-    let escrow = mandate.max_price;
-    if let Some(m) = host.state_mut().mandates.get_mut(index) {
-        m.refunded = true;
-    }
-    host.invoke_transfer(&principal, escrow)
-        .map_err(|_| RefundError::TransferFailed)?;
-    Ok(())
-}
-
-// --- offer revocation -----------------------------------------------------
-
-#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum RevokeOfferError {
-    UnknownOffer,
-    OwnerMismatch,
-    AlreadySold,
-    ContractSender,
-}
-
-#[receive(contract = "cleared", name = "revokeOffer", parameter = "u64", error = "RevokeOfferError", mutable)]
-fn revoke_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RevokeOfferError> {
+#[receive(contract = "cleared", name = "revokeOffer", parameter = "u64", error = "PurchaseError", mutable)]
+fn revoke_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), PurchaseError> {
     let offer_id: u64 = ctx
         .parameter_cursor()
         .get()
-        .map_err(|_| RevokeOfferError::UnknownOffer)?;
+        .map_err(|_| PurchaseError::UnknownOffer)?;
     let sender = match ctx.sender() {
         Address::Account(a) => a,
-        Address::Contract(_) => return Err(RevokeOfferError::ContractSender),
+        Address::Contract(_) => return Err(PurchaseError::ContractSender),
     };
-    let index = offer_index(offer_id).ok_or(RevokeOfferError::UnknownOffer)?;
+    let index = offer_index(offer_id)?;
     let offer = host
         .state_mut()
         .offers
         .get_mut(index)
-        .ok_or(RevokeOfferError::UnknownOffer)?;
-    if offer.terms.creator != sender {
-        return Err(RevokeOfferError::OwnerMismatch);
+        .ok_or(PurchaseError::UnknownOffer)?;
+    if offer.creator != sender {
+        return Err(PurchaseError::OwnerMismatch);
     }
     if offer.purchased_by.is_some() {
-        return Err(RevokeOfferError::AlreadySold);
+        return Err(PurchaseError::AlreadyPurchased);
     }
     offer.active = false;
     Ok(())
 }
 
-// --- reads ----------------------------------------------------------------
-
-#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum ReadError {
-    MalformedParameter,
-    NotFound,
-}
-
-#[receive(contract = "cleared", name = "getGrant", parameter = "u64", return_value = "Grant", error = "ReadError")]
-fn get_grant(ctx: &ReceiveContext, host: &Host<State>) -> Result<Grant, ReadError> {
+#[receive(contract = "cleared", name = "getGrant", parameter = "u64", return_value = "Grant", error = "PurchaseError")]
+fn get_grant(ctx: &ReceiveContext, host: &Host<State>) -> Result<Grant, PurchaseError> {
     let offer_id: u64 = ctx
         .parameter_cursor()
         .get()
-        .map_err(|_| ReadError::MalformedParameter)?;
+        .map_err(|_| PurchaseError::UnknownOffer)?;
+    // Grants are appended in purchase order, which need not match offer ids:
+    // find the grant by its offer id rather than by position.
     host.state()
         .grants
         .iter()
         .find(|g| g.offer_id == offer_id)
         .cloned()
-        .ok_or(ReadError::NotFound)
+        .ok_or(PurchaseError::UnknownOffer)
 }
 
-#[receive(contract = "cleared", name = "getOffer", parameter = "u64", return_value = "Offer", error = "ReadError")]
-fn get_offer(ctx: &ReceiveContext, host: &Host<State>) -> Result<Offer, ReadError> {
+#[receive(contract = "cleared", name = "getOffer", parameter = "u64", return_value = "Offer", error = "PurchaseError")]
+fn get_offer(ctx: &ReceiveContext, host: &Host<State>) -> Result<Offer, PurchaseError> {
     let offer_id: u64 = ctx
         .parameter_cursor()
         .get()
-        .map_err(|_| ReadError::MalformedParameter)?;
-    let index = offer_index(offer_id).ok_or(ReadError::NotFound)?;
+        .map_err(|_| PurchaseError::UnknownOffer)?;
+    let index = offer_index(offer_id)?;
     host.state()
         .offers
         .get(index)
         .cloned()
-        .ok_or(ReadError::NotFound)
-}
-
-#[receive(contract = "cleared", name = "getMandate", parameter = "u64", return_value = "Mandate", error = "ReadError")]
-fn get_mandate(ctx: &ReceiveContext, host: &Host<State>) -> Result<Mandate, ReadError> {
-    let mandate_id: u64 = ctx
-        .parameter_cursor()
-        .get()
-        .map_err(|_| ReadError::MalformedParameter)?;
-    let index = mandate_index(mandate_id).ok_or(ReadError::NotFound)?;
-    host.state()
-        .mandates
-        .get(index)
-        .cloned()
-        .ok_or(ReadError::NotFound)
+        .ok_or(PurchaseError::UnknownOffer)
 }
 
 #[receive(contract = "cleared", name = "getRegistry", return_value = "ContractAddress")]
@@ -643,12 +343,8 @@ fn probe(ctx: &ReceiveContext, host: &Host<State>) -> ReceiveResult<u8> {
 
 /// Offer ids are u64 on the wire but index a vector, so reject anything that
 /// does not fit rather than truncating and addressing a different offer.
-fn offer_index(offer_id: u64) -> Option<usize> {
-    usize::try_from(offer_id).ok()
-}
-
-fn mandate_index(mandate_id: u64) -> Option<usize> {
-    usize::try_from(mandate_id).ok()
+fn offer_index(offer_id: u64) -> Result<usize, PurchaseError> {
+    usize::try_from(offer_id).map_err(|_| PurchaseError::UnknownOffer)
 }
 
 /// AgentTokenId wire form: 1 byte with value 8, then the id as a u64.
@@ -740,6 +436,8 @@ const NONCE_FRAME_VERSION: u8 = 1;
 /// either buys against a stale pin or rejects a purchase that should go through.
 /// A bare 8-byte u64 is still accepted: that is the pre-framing shape older
 /// registry builds answer with.
+///
+/// Exported so the tests can pin every shape without a chain that can emit them.
 pub fn decode_wallet_nonce_response(bytes: &[u8]) -> Result<u64, PurchaseError> {
     match bytes.len() {
         9 if bytes[0] == NONCE_FRAME_VERSION => {
@@ -754,68 +452,4 @@ pub fn decode_wallet_nonce_response(bytes: &[u8]) -> Result<u64, PurchaseError> 
         }
         _ => Err(PurchaseError::AgentDecodeFailed),
     }
-}
-
-// --- registry wire shapes -------------------------------------------------
-
-/// The wire shape of the registry's agent record, in its own order.
-#[derive(Deserial)]
-pub struct AgentViewWire {
-    pub version: u8,
-    pub token_tag: u8,
-    pub token_id: u64,
-    pub owner: AccountAddress,
-    pub agent_uri: Option<String>,
-    pub metadata_hash: Option<[u8; 32]>,
-    pub external_reference: Option<(ContractAddress, u8, String)>,
-    pub agent_wallet: Option<AccountAddress>,
-    pub status: u8,
-    pub registered_at: Timestamp,
-    pub revoked_at: Option<Timestamp>,
-    pub revocation_reason: Option<String>,
-}
-
-/// Same record without a leading version byte.
-#[derive(Deserial)]
-pub struct AgentViewPlain {
-    pub token_tag: u8,
-    pub token_id: u64,
-    pub owner: AccountAddress,
-    pub agent_uri: Option<String>,
-    pub metadata_hash: Option<[u8; 32]>,
-    pub external_reference: Option<(ContractAddress, u8, String)>,
-    pub agent_wallet: Option<AccountAddress>,
-    pub status: u8,
-    pub registered_at: Timestamp,
-    pub revoked_at: Option<Timestamp>,
-    pub revocation_reason: Option<String>,
-}
-
-/// The two facts this contract relies on.
-pub struct AgentFacts {
-    pub owner: AccountAddress,
-    pub status: u8,
-}
-
-/// Legacy error enum kept so the registry helpers keep one error vocabulary.
-/// It no longer names an entrypoint of its own.
-#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
-pub enum PurchaseError {
-    UnknownOffer,
-    NotActive,
-    Expired,
-    AlreadyPurchased,
-    WrongAmount,
-    RegistryCallFailed,
-    AgentDecodeFailed,
-    HostCallError,
-    CalleeRejected,
-    MissingEntrypoint,
-    NoResponse,
-    AgentNotActive,
-    OwnerMismatch,
-    NonceMismatch,
-    ContractSender,
-    TransferFailed,
-    MalformedParameter,
 }
