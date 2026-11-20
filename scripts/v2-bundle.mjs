@@ -67,7 +67,8 @@ const bundle = {
   refundTx: byLabel(flow.steps, 'refund-1').hash,
   escrow: { afterFunding: escrow.amountAfterEscrow, afterRefusals: escrow.amountAfterRefusals },
   paid: { creatorDeltaMicro: redeem.delta.creator, agencyDeltaMicro: redeem.delta.agency },
-  label: 'All accounts are build-team credentials derived from one seed. Address separation only; not independent operators.',
+  label: 'All accounts are build-team credentials derived from one seed. Address separation only; not independent operators.'
+    + ' The bound media is a three-second title card kept as fixture evidence; the original creator-approved MP4 will be staged against the v2 contract separately.',
 };
 
 // Self-check: rebuild the canonical bytes from the decoded grant and compare.

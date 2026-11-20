@@ -1,5 +1,7 @@
-// Binds the real demo MP4: the grant's asset hash is the SHA-256 of the file as
-// shipped. Contract 13096; offers 0-2 and mandates 0-2 already exist.
+// Binds the committed demo asset: the grant's asset hash is the SHA-256 of the
+// file as shipped. That file is a three-second title card, kept as fixture
+// evidence only — it is not the creator-approved video. Contract 13096; offers
+// 0-2 and mandates 0-2 already exist.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { AccountTransactionType, CcdAmount, ContractAddress, ReceiveName, Parameter, AccountAddress } from '@concordium/web-sdk';
