@@ -11,7 +11,7 @@ import {
 } from '@concordium/web-sdk';
 import { createBuyerActions, encodePurchaseCall, parseCcd } from '../site/buyer.mjs';
 import { createReadClient, readMandate, readSnapshot, TESTNET_GENESIS } from '../site/chain.mjs';
-import { ACTIVE_DEPLOYMENT } from '../site/deployments.mjs';
+import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT } from '../site/deployments.mjs';
 
 const MAX_U64 = (1n << 64n) - 1n;
 const HASH = /^[a-f0-9]{64}$/;
@@ -39,7 +39,7 @@ function publicError(error) {
 }
 
 export function createJournal(directory = defaultStateDir) {
-  const path = (id) => resolve(directory, `${ACTIVE_DEPLOYMENT.moduleRef}-${canonicalId(id)}.json`);
+  const path = (id) => resolve(directory, `${DEFAULT_DEPLOYMENT.moduleRef}-${canonicalId(id)}.json`);
   async function read(id) {
     let raw;
     try { raw = await readFile(path(id), 'utf8'); }
@@ -47,7 +47,7 @@ export function createJournal(directory = defaultStateDir) {
     let record;
     try { record = JSON.parse(raw); }
     catch { throw new RunnerError('INVALID_JOURNAL'); }
-    requireThat(record?.network === 'testnet' && record.moduleRef === ACTIVE_DEPLOYMENT.moduleRef &&
+    requireThat(record?.network === 'testnet' && record.moduleRef === DEFAULT_DEPLOYMENT.moduleRef &&
       record.mandateId === id && HASH.test(record.txHash) && canonicalId(record.offerId) === record.offerId &&
       typeof record.expiresAt === 'string' && Number.isFinite(Date.parse(record.expiresAt)), 'INVALID_JOURNAL');
     return record;
@@ -101,12 +101,12 @@ async function signerFromFile(path, signerAddress) {
 }
 
 function chainOperations(client) {
-  const buyer = createBuyerActions(client, ACTIVE_DEPLOYMENT);
+  const buyer = createBuyerActions(client, DEFAULT_DEPLOYMENT);
   return {
     ...buyer,
     async read(id) {
-      const anchor = await readSnapshot({ client, deployment: ACTIVE_DEPLOYMENT.id });
-      return readMandate(id, { client, block: anchor.block, deployment: ACTIVE_DEPLOYMENT.id });
+      const anchor = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
+      return readMandate(id, { client, block: anchor.block, deployment: DEFAULT_DEPLOYMENT.id });
     },
     async selectedChain() {
       return BlockHash.toHexString((await client.getConsensusStatus()).genesisBlock);
@@ -120,7 +120,7 @@ class Planned extends Error {
 
 function walletRequest(mandateId, agent, address, type, payload, params) {
   requireThat(address === agent && type === AccountTransactionType.Update &&
-    ContractAddress.equals(payload.address, ACTIVE_DEPLOYMENT.contract) &&
+    ContractAddress.equals(payload.address, DEFAULT_DEPLOYMENT.contract) &&
     ReceiveName.toString(payload.receiveName) === 'cleared.redeem' && payload.amount.microCcdAmount === 0n &&
     Array.isArray(params) && params.length === 2 && String(params[0]) === mandateId, 'UNEXPECTED_WRITE_REQUEST');
   return canonicalId(String(params[1]));
@@ -129,7 +129,7 @@ function walletRequest(mandateId, agent, address, type, payload, params) {
 async function transaction({ client, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
   const sender = AccountAddress.fromBase58(account);
   const key = await signerFromFile(signerPath, account);
-  const snapshot = await readSnapshot({ client, deployment: ACTIVE_DEPLOYMENT.id });
+  const snapshot = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
   const [accountInfo, nonce, rates] = await Promise.all([
     client.getAccountInfo(sender, snapshot.block),
     client.getNextAccountNonce(sender),
@@ -178,10 +178,10 @@ async function reconcile(record, ops, wait, attempts) {
 
 export async function runMandate({ mandate: id, execute = false, signerPath, maxFee }, {
   client = createReadClient(), ops = chainOperations(client), journal = createJournal(), prepare = transaction,
-  now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = ACTIVE_DEPLOYMENT.purchaseIndex === true,
+  now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = PURCHASE_DEPLOYMENT?.purchaseIndex === true,
 } = {}) {
   const mandateId = canonicalId(id);
-  requireThat(ACTIVE_DEPLOYMENT.buyerAuthority, 'BUYER_AUTHORITY_DEPLOYMENT_REQUIRED');
+  requireThat(DEFAULT_DEPLOYMENT.buyerAuthority, 'BUYER_AUTHORITY_DEPLOYMENT_REQUIRED');
   const prior = await journal.read(mandateId);
   if (prior) return reconcile(prior, ops, wait, 1);
   requireThat(await ops.selectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK');
@@ -204,7 +204,7 @@ export async function runMandate({ mandate: id, execute = false, signerPath, max
       const signed = await prepare({ client, account: address, mandate: record, payload, params, signerPath, maxFeeMicroCcd, now });
       requireThat(HASH.test(signed.hash), 'INVALID_SIGNED_TRANSACTION');
       const submission = {
-        network: 'testnet', moduleRef: ACTIVE_DEPLOYMENT.moduleRef, mandateId, offerId,
+        network: 'testnet', moduleRef: DEFAULT_DEPLOYMENT.moduleRef, mandateId, offerId,
         txHash: signed.hash, expiresAt: signed.expiresAt,
         maximumFeeAtQuoteMicroCcd: signed.maximumFeeAtQuoteMicroCcd,
       };

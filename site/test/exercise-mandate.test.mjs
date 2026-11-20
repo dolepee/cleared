@@ -8,7 +8,7 @@ import {
   AccountAddress, AccountTransactionType, BlockHash, CcdAmount, Energy, ModuleReference,
   ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
 } from '@concordium/web-sdk';
-import { ACTIVE_DEPLOYMENT } from '../deployments.mjs';
+import { DEFAULT_DEPLOYMENT } from '../deployments.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { createJournal, runMandate } from '../../scripts/exercise-mandate.mjs';
@@ -23,7 +23,7 @@ const mandateId = '4';
 const offerId = '8';
 const fakeHash = '3f'.repeat(32);
 const basePayload = {
-  address: ACTIVE_DEPLOYMENT.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
+  address: DEFAULT_DEPLOYMENT.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
   amount: CcdAmount.zero(), maxContractExecutionEnergy: Energy.create(20_000n),
 };
 
@@ -86,7 +86,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   const client = {
     async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
     async getBlockInfo() { return { blockHash: block, blockParent: block, blockSlotTime: new Date(), finalized: true }; },
-    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(ACTIVE_DEPLOYMENT.moduleRef) }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(DEFAULT_DEPLOYMENT.moduleRef) }; },
     async invokeContract() { return { tag: 'success', returnValue: ReturnValue.fromBuffer(registryBytes) }; },
     async getAccountInfo() { return {
       accountAddress: delegate, accountThreshold: 1,

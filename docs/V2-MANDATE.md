@@ -1,12 +1,12 @@
 # Cleared v2 — delegated purchase
 
-Status: spike, testnet only. Branch `feat/v2-mandate`. The live preview, contract
-13087 and registry token 1294 are untouched.
+Testnet only. This page records the original v2 deployment and the later
+buyer-authority build. The v1 preview still uses contract `13087/0`.
 
-This is a separate workspace member (`contract-v2/`, package `cleared-v2`, built
-to `build/cleared_v2.wasm.v1`). `contract/` keeps the v1 `purchase` ABI that the
-Node service still calls, and both test suites run in CI. Merging this branch is
-not a release until the service is wired to v2 deliberately.
+The `contract-v2/` workspace member (`cleared-v2`) builds the original mandate
+ABI to `build/cleared_v2.wasm.v1` and the buyer-authority ABI to
+`build/cleared_v3.wasm.v1`. The Node service still calls the v1 `purchase`
+ABI in `contract/`.
 
 ## What changed
 
@@ -71,18 +71,32 @@ rebuild the digest from `getGrant` alone, without a second read at a different
 block. The offer is not returned: it is mutable state, and a verifier should not
 depend on it.
 
-## What this build does not claim
+## Buyer authority and evidence
 
-* **No buyer agent token.** Redemption ties the signer to the mandate's `agent`
-  account address. There is no CIS-8004 record and no wallet pin on the buyer
-  side. The guarantee is a named delegate, one redemption, capped and
-  deadline-bounded.
-* **Role separation is address separation.** The testnet accounts are
-  build-team credentials from one seed.
-* **Rotation is fixture evidence.** The mock registry rotates the seller and
-  proves new purchases fail while completed grants still read; token 1294 was not
-  touched.
-* No MCP, no LLM, no editing claims. One clip, one licence, one receipt.
+The original v2 mandate names a delegate account. The buyer-authority build
+also checks its CIS-8004 token owner, active status, bound delegate wallet and
+wallet nonce when the agency funds the mandate and when the delegate redeems
+it. The funding principal can cancel unused escrow immediately, including
+after buyer authority changes. The testnet accounts are build-team credentials.
+
+- **Finalized testnet registry rotation.** The delegate wallet for CIS-8004
+  token `1321` moved from A to B and back to A. Its wallet nonce advanced from
+  `2` to `3` to `4`. [Finalized return to wallet A](https://ccdexplorer.io/testnet/transaction/c470014e243518b683dccc88a73d66561c505f26b8c3c133781f87a1d6393f6f).
+- **Contract regression fixtures.** The buyer-authority tests exercise an
+  away-and-back wallet rotation, a change of owner and an inactive status.
+  They check that stale redemption leaves the mandate, offer, escrow and
+  creator balance unchanged and creates no grant. Separate tests check that
+  cancellation returns unused escrow only to its funding principal and that
+  changes in buyer authority leave completed grants intact. The original v2
+  seller owner change is also a fixture. These settlement and payout assertions
+  run against the mock registry.
+
+From the repository root, `./scripts/ci.sh` rebuilds the contract and mock
+registry Wasm artifacts and runs both mandate variants. To rerun the
+buyer-authority suite against those fresh artifacts, use
+`cargo test -p cleared-v2 --features buyer-authority`. The integration harness
+loads Wasm from disk, so rebuild through `./scripts/ci.sh` after changing the
+contract or mock registry.
 
 ## Creative
 
@@ -131,7 +145,7 @@ already redeemed, refunded or expired. Exercised on mandate 6 against offer 10:
 the pinned read said eligible, the live read said expired, and the run ended
 `refuse before signing` with no transaction.
 
-## Testnet evidence
+## Original v2 testnet evidence
 
 Contract `13096/0`, module
 `a975493e9f2141ec98379363d628540e8eb8880c71c6b147ef326164409b2fa1`.

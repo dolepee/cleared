@@ -16,6 +16,12 @@ export const BUYER_AUTHORITY_DEPLOYMENT = Object.freeze({
   buyerAuthority: true,
 });
 
+// Set this after a purchase has finalized on the corrected deployment.
+export const PURCHASE_DEPLOYMENT = null;
+export const DEFAULT_DEPLOYMENT = PURCHASE_DEPLOYMENT ?? BUYER_AUTHORITY_DEPLOYMENT;
+
 // Imported receipts cannot add to the trusted list.
-export const TRUSTED_DEPLOYMENTS = Object.freeze([LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT]);
-export const ACTIVE_DEPLOYMENT = BUYER_AUTHORITY_DEPLOYMENT;
+export const TRUSTED_DEPLOYMENTS = Object.freeze([
+  LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT,
+  ...(PURCHASE_DEPLOYMENT ? [PURCHASE_DEPLOYMENT] : []),
+]);
