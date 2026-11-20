@@ -1,0 +1,42 @@
+import { build } from 'esbuild';
+import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
+const root = new URL('../', import.meta.url);
+const paths = (entry) => new URL(entry, root);
+
+// Allow only intentional public assets. Never copy repository roots, account
+// material, test fixtures, proposals, or the existing preview into this build.
+const assets = {
+  'site/index.html': 'index.html',
+  'site/workspace/index.html': 'workspace/index.html',
+  'site/style.css': 'style.css',
+  'site/_headers': '_headers',
+  'site/assets/creative.webp': 'assets/creative.webp',
+  'site/assets/favicon.png': 'favicon.png',
+  'node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2': 'assets/manrope.woff2',
+  'node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2': 'assets/instrument.woff2',
+  'node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2': 'assets/instrument-italic.woff2',
+  'node_modules/@fontsource/instrument-serif/LICENSE': 'licenses/instrument-serif.txt',
+  'node_modules/@fontsource-variable/manrope/LICENSE': 'licenses/manrope.txt',
+  'node_modules/mediabunny/LICENSE': 'licenses/mediabunny.txt',
+  'node_modules/fflate/LICENSE': 'licenses/fflate.txt',
+};
+
+await rm(paths('build/site/'), { recursive: true, force: true });
+await mkdir(paths('build/site/workspace/'), { recursive: true });
+await mkdir(paths('build/site/assets/'), { recursive: true });
+await mkdir(paths('build/site/licenses/'), { recursive: true });
+await Promise.all(Object.entries(assets).map(([from, to]) => cp(paths(from), paths(`build/site/${to}`))));
+await writeFile(paths('build/site/404.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found — Cleared</title><p>Page not found. <a href="/">Return to Cleared</a>.</p></html>\n');
+await build({
+  entryPoints: { workspace: fileURLToPath(paths('site/workspace.mjs')) },
+  outdir: fileURLToPath(paths('build/site/')),
+  bundle: true,
+  splitting: true,
+  chunkNames: 'assets/[name]-[hash]',
+  format: 'esm',
+  platform: 'browser',
+  target: ['chrome110', 'firefox115', 'safari17'],
+  minify: true,
+});
