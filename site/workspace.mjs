@@ -1,4 +1,4 @@
-import { createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
+import { canonicalOfferIds, createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
 import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
@@ -184,7 +184,11 @@ async function withWalletAction(group, { description, subject }, execute) {
   try { signed = await execute(beforeApproval); }
   catch (error) {
     if (!record) throw error;
+    const dismissed = error.code === 'WALLET_DISMISSED' && await allowTerminalRetry(record);
     showRecoveries(group);
+    if (dismissed) {
+      throw new Error('Wallet request dismissed. You can check and retry the same action. Its saved record remains available, and a second transaction may still incur a testnet network fee.');
+    }
     throw new Error('The wallet did not return a transaction reference. Use the recorded approval to check what happened.');
   }
   if (!record) throw new Error('This operation needs an approval record before the wallet opens.');
@@ -194,6 +198,11 @@ async function withWalletAction(group, { description, subject }, execute) {
   }
   showRecoveries(group);
   return resume(group, record);
+}
+
+async function allowTerminalRetry(record, rejectedTxHash) {
+  const update = () => journal().allowTerminalRetry(record, rejectedTxHash);
+  return navigator.locks ? navigator.locks.request(record.key, update) : update();
 }
 
 async function existingEvidence(input, tx, mode = 'release') {
@@ -260,7 +269,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     ? 'The supplied evidence does not cover this file and scope. Set a cap to compare new offers.'
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
-  const offerIds = input.offerIds ? input.offerIds.split(',').map((id) => id.trim()) : undefined;
+  const offerIds = parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision) return;
   listOffers(plan);
@@ -269,7 +278,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     setNotice('campaign-status', 'Ask the creator for a matching offer before authorizing payment.', true);
     return;
   }
-  states.campaign = { brief, plan };
+  states.campaign = { brief, plan, offerIds };
   const quote = `Offer ${plan.selected.id} currently matches at ${formatCcd(plan.selected.price)}. The mandate authorizes one exact-scope offer up to ${formatCcd(brief.capMicroCcd)}. Network fees are separate.`;
   byId('decision-summary').textContent = scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
   byId('fund-controls').hidden = !purchasesAvailable;
@@ -295,7 +304,7 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   if (!purchasesAvailable) throw new Error('Funding requires the updated testnet deployment.');
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
-  const { brief, plan } = current;
+  const { brief, plan, offerIds } = current;
   const useWallet = await getWallet();
   if (states.campaign !== current) throw new Error('The brief changed while the wallet was opening. Check it again.');
   const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runEnd));
@@ -306,13 +315,43 @@ handleForm('fund-form', 'campaign-status', async (form) => {
         return beforeApproval(intent);
       },
     }));
-  if (outcome?.status === 'finalized') setNotice('campaign-status', `Mandate ${outcome.id} confirmed under Rights decision.`);
-  else setNotice('campaign-status', 'Review the approval status under Rights decision.');
+  if (outcome?.status === 'finalized') {
+    if (states.mandate?.id === outcome.id && states.mandate.deployment === DEFAULT_DEPLOYMENT.id &&
+        states.campaign === current && offerIds) {
+      mandateOfferField.value = offerIds.join(', ');
+    }
+    setNotice('campaign-status', `Mandate ${outcome.id} confirmed under Rights decision.`);
+  } else setNotice('campaign-status', 'Review the approval status under Rights decision.');
 });
+
+function parseOfferIds(value = '') {
+  return value.trim() ? canonicalOfferIds(value.split(',').map((id) => id.trim())) : undefined;
+}
+
+const mandateOfferField = byId('mandate-offer-ids');
+function redemptionOfferIds() {
+  try {
+    return parseOfferIds(mandateOfferField.value);
+  } catch (error) {
+    mandateOfferField.setAttribute('aria-invalid', 'true');
+    mandateOfferField.setAttribute('aria-describedby', 'mandate-offer-help mandate-status');
+    mandateOfferField.focus();
+    throw error;
+  }
+}
+
+function clearOfferError() {
+  mandateOfferField.removeAttribute('aria-invalid');
+  mandateOfferField.setAttribute('aria-describedby', 'mandate-offer-help');
+}
+
+mandateOfferField.addEventListener('input', clearOfferError);
 
 function clearMandate() {
   states.mandateRevision += 1;
   states.mandate = null;
+  mandateOfferField.value = '';
+  clearOfferError();
   byId('mandate-controls').hidden = true;
   byId('mandate-details').hidden = true;
   byId('delegate-handoff').hidden = true;
@@ -339,6 +378,7 @@ async function showMandate(id, deployment) {
     ['State', mandate.refunded ? 'Refunded' : mandate.redeemedOffer !== null ? `Redeemed · offer ${mandate.redeemedOffer}` : expired ? 'Expired' : 'Open'],
   ]);
   byId('redeem-button').hidden = !canRedeem;
+  byId('mandate-offer-field').hidden = !canRedeem;
   byId('cancel-button').hidden = !isOpen || !deployment.buyerAuthority;
   byId('refund-button').hidden = !isOpen || !expired || deployment.buyerAuthority;
   byId('delegate-handoff').hidden = !canRedeem;
@@ -355,7 +395,8 @@ handleForm('mandate-form', 'mandate-status', (form) => {
 const copyDelegate = byId('copy-delegate-command');
 copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', async () => {
   if (!states.mandate || byId('delegate-handoff').hidden) throw new Error('Look up an open mandate first.');
-  const command = `node scripts/exercise-mandate.mjs --mandate ${states.mandate.id}`;
+  const offerArguments = (redemptionOfferIds() ?? []).map((id) => ` --offer-id ${id}`).join('');
+  const command = `node scripts/exercise-mandate.mjs --mandate ${states.mandate.id}${offerArguments}`;
   if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
   else { setNotice('mandate-status', command); return; }
   setNotice('mandate-status', 'Inspection command copied. It reads this mandate without signing.');
@@ -370,11 +411,18 @@ for (const kind of ['redeem', 'refund', 'cancel']) {
     if (kind === 'redeem' && (!purchasesAvailable || deployment !== PURCHASE_DEPLOYMENT)) {
       throw new Error('Redemption requires a mandate on the updated testnet deployment.');
     }
+    const offerText = mandateOfferField.value;
+    const offerIds = kind === 'redeem' ? redemptionOfferIds() : undefined;
+    const checkSelection = () => {
+      if (states.mandate !== mandate || (kind === 'redeem' && mandateOfferField.value !== offerText)) {
+        throw new Error('The selected mandate or offers changed. Check them before approving.');
+      }
+    };
     const useWallet = await getWallet(kind === 'redeem' ? mandate.agent : mandate.principal);
-    if (states.mandate !== mandate) throw new Error('The selected mandate changed. Check it before approving.');
+    checkSelection();
     await withWalletAction('campaign', { description: `${kind} mandate ${mandate.id} on ${contractLabel(deployment)}`, subject: mandate.id },
-      (beforeApproval) => buyerFor(deployment)[kind]({ ...useWallet, mandateId: mandate.id, beforeApproval: (intent) => {
-        if (states.mandate !== mandate) throw new Error('The selected mandate changed. Check it before approving.');
+      (beforeApproval) => buyerFor(deployment)[kind]({ ...useWallet, mandateId: mandate.id, offerIds, beforeApproval: (intent) => {
+        checkSelection();
         return beforeApproval(intent);
       } }));
   }));
@@ -428,7 +476,8 @@ function showRecoveries(group) {
     const title = document.createElement('strong');
     title.textContent = record.description;
     label.append(title, document.createElement('br'), record.txHash
-      ? transactionLink(record.txHash) : 'Waiting for a transaction reference');
+      ? transactionLink(record.txHash) : record.terminalRetryAllowed
+        ? 'Same action can be retried. Earlier outcome still unconfirmed.' : 'Waiting for a transaction reference');
     const button = document.createElement('button');
     button.className = 'button button-outline';
     button.type = 'button';
@@ -459,7 +508,7 @@ async function resume(group, record) {
   const readBuyer = buyerFor(deployment);
   const kind = record.intent?.kind ?? record.kind;
   const outcome = record.intent
-    ? await readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash })
+    ? await readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash, repeated: record.repeated })
     : kind === 'offer' || kind === 'mandate'
       ? await readBuyer.recoverCreation({ txHash: record.txHash, kind })
       : await readBuyer.checkTransaction({ txHash: record.txHash, entrypoint: kind });
@@ -479,6 +528,8 @@ async function resume(group, record) {
   if (record.previousKey) {
     const previous = JSON.parse(localStorage.getItem(record.previousKey));
     if (previous?.txHash === record.txHash) localStorage.removeItem(record.previousKey);
+  } else if (record.repeated && outcome.status === 'rejected') {
+    await allowTerminalRetry(record, txHash);
   } else journal().clear(record);
   showRecoveries(group);
 
@@ -530,6 +581,40 @@ byId('release-form').addEventListener('input', () => {
   byId('release-summary').textContent = 'A valid grant must cover the intended creator, file, licensee, placement, market and full run window.';
   clearRelease();
 });
+
+const releaseSample = Object.freeze({
+  tx: '98aba3d4cedfb1dc9e31bc8fc409b652fe62704bd3ee0e54827f665466483c2b',
+  creator: '4qCWBe1dVy33XKjsb1EQHSNiQy7A19R5iQa47LaJFjfvtkbozn',
+  licensee: 'Shadow Demo Agency Ltd',
+  channel: 'paid-social',
+  territory: 'EU',
+  start: '2026-12-01',
+  endExclusive: '2026-12-31',
+});
+
+const sampleButton = byId('load-release-sample');
+sampleButton.addEventListener('click', action(sampleButton, 'release-status', async () => {
+  const revision = states.releaseRevision;
+  const response = await fetch('/assets/release-sample.mp4');
+  if (!response.ok) throw new Error('The testnet sample could not be loaded. Try again shortly.');
+  const file = new File([await response.blob()], 'cleared-testnet-sample.mp4', { type: 'video/mp4' });
+  validateMedia(file);
+  if (revision !== states.releaseRevision) return;
+
+  const form = byId('release-form');
+  const files = new DataTransfer();
+  files.items.add(file);
+  form.elements.file.files = files.files;
+  for (const [field, value] of Object.entries(releaseSample)) form.elements[field].value = value;
+  form.elements.authorization.value = '';
+  form.elements.agreementRef.value = '';
+  const ended = Date.now() >= Date.parse(`${releaseSample.endExclusive}T00:00:00Z`);
+  form.elements.verificationMode.value = ended ? 'historical' : 'release';
+  form.dispatchEvent(new Event('input', { bubbles: true }));
+  setNotice('release-status', ended
+    ? 'Sample loaded for historical review. Choose Verify grant to check the settlement.'
+    : 'Sample loaded. Check or edit the campaign details, then choose Verify grant.');
+}));
 
 handleForm('release-form', 'release-status', async (form) => {
   clearRelease();

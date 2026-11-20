@@ -83,10 +83,16 @@
             <div class="actions"><button class="button button-outline" type="submit">Look up mandate</button></div>
           </form>
           <dl id="mandate-details" class="records" hidden></dl>
-          <div id="mandate-controls" class="actions" hidden>
-            <button class="button button-dark" id="redeem-button" type="button">Redeem as delegate</button>
-            <button class="button button-outline" id="cancel-button" type="button" hidden>Cancel unused mandate</button>
-            <button class="button button-outline" id="refund-button" type="button">Return expired escrow</button>
+          <div id="mandate-controls" hidden>
+            <label class="field" id="mandate-offer-field" hidden>Offer IDs for redemption
+              <input id="mandate-offer-ids" autocomplete="off" spellcheck="false" placeholder="e.g. 17, 22, 31" aria-describedby="mandate-offer-help">
+              <small id="mandate-offer-help">Enter the comma-separated IDs from the agency or creator. Leave blank to search the catalogue.</small>
+            </label>
+            <div class="actions">
+              <button class="button button-dark" id="redeem-button" type="button">Redeem as delegate</button>
+              <button class="button button-outline" id="cancel-button" type="button" hidden>Cancel unused mandate</button>
+              <button class="button button-outline" id="refund-button" type="button">Return expired escrow</button>
+            </div>
           </div>
           <div class="well" id="delegate-handoff" hidden>
             <h3>Pass the mandate to the registered delegate</h3>
@@ -193,6 +199,8 @@
       <div class="panel">
         <h2 id="release-title">Verify the delivered file</h2>
         <p class="panel-intro">Use your own release brief. Cleared hashes the MP4 in this browser and reads the finalized testnet grant directly from a Concordium node.</p>
+        <div class="actions"><button class="button" id="load-release-sample" type="button" aria-describedby="release-sample-description">Load testnet sample</button></div>
+        <p class="panel-intro" id="release-sample-description">Try a synthetic clip with an editable brief and a finalized testnet purchase. No wallet needed.</p>
         <form id="release-form">
           <fieldset>
             <label class="field">Check purpose <select name="verificationMode"><option value="release">Release or schedule an ad</option><option value="historical">Review a past purchase</option></select></label>

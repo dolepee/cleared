@@ -289,12 +289,22 @@ async function sign(wallet, account, contract, entrypoint, params, attached = 0n
   // passed to the wallet so the user can inspect all transaction parameters.
   const parameter = Parameter.toHexString(serialized(entrypoint, params));
   if (record) await record(parameter);
-  const txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
-    address: contract,
-    receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
-    amount: CcdAmount.fromMicroCcd(attached),
-    maxContractExecutionEnergy: Energy.create(20_000n),
-  }, params, { type: 'parameter', value: btoa(String.fromCharCode(...schemaFor(entrypoint, params))) });
+  let txHash;
+  try {
+    txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
+      address: contract,
+      receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
+      amount: CcdAmount.fromMicroCcd(attached),
+      maxContractExecutionEnergy: Energy.create(20_000n),
+    }, params, { type: 'parameter', value: btoa(String.fromCharCode(...schemaFor(entrypoint, params))) });
+  } catch (error) {
+    // Wallet for Web 2.12.2 returns this untyped error from its Reject callback.
+    // Reject is also available while sending, so this is not proof of non-submission.
+    if (error instanceof Error && error.message === 'Signing was rejected') {
+      throw new PurchaseError('WALLET_DISMISSED', 'The Concordium wallet dismissed the request.', { cause: error });
+    }
+    throw error;
+  }
   return hashField(txHash, 'the wallet transaction');
 }
 
@@ -369,15 +379,20 @@ async function countRecords(read) {
   return high;
 }
 
+export function canonicalOfferIds(offerIds) {
+  if (offerIds === undefined) return undefined;
+  const ids = [...new Set(offerIds.map((id) => uint64(id, 'offer ID').toString()))];
+  requireThat(ids.length <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', `Compare up to ${MAX_DISCOVERY} offers at once.`);
+  return ids;
+}
+
 async function availableOffers(options, offerIds) {
-  const ids = offerIds === undefined ? null : [...new Set(offerIds.map((id) => uint64(id, 'offer ID').toString()))];
-  let requested = ids;
-  if (!requested) {
+  let requested = canonicalOfferIds(offerIds);
+  if (requested === undefined) {
     const count = await countRecords(async (id) => (await readOffers([id], options))[0]);
-    requireThat(count <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', 'Enter offer IDs to compare this larger catalogue.');
+    requireThat(count <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', 'Enter the specific offer IDs for this larger catalogue.');
     requested = Array.from({ length: count }, (_value, index) => index);
   }
-  requireThat(requested.length <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', `Compare up to ${MAX_DISCOVERY} offers at once.`);
   const offers = [];
   for (let start = 0; start < requested.length; start += MAX_IO) {
     offers.push(...await readOffers(requested.slice(start, start + MAX_IO), options));
@@ -661,7 +676,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     requireThat(expiry === BigInt(intent.expiresAtMs), 'INVALID_APPROVAL', 'The saved deadline does not match the contract rules for this approval.');
   }
 
-  async function recoverApproval({ intent, txHash }) {
+  async function recoverApproval({ intent, txHash, repeated }) {
     validateApproval(intent, deployment);
     const resolve = (tx) => intent.kind === 'offer' || intent.kind === 'mandate' ? resolveCreation(tx, intent.kind) : tx;
     if (txHash) {
@@ -688,7 +703,12 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
       }
       return { ...recovered, ...(txHash ? { txHash } : {}), ...(existingMandateId !== null ? { existingMandateId } : {}) };
     }
-    return resolve(await checkTransaction({ txHash: recovered.txHash, entrypoint: intent.entrypoint, intent }));
+    const checked = await checkTransaction({ txHash: recovered.txHash, entrypoint: intent.entrypoint, intent });
+    if (repeated && checked.status === 'rejected') {
+      // A history match could be an earlier attempt, rather than the latest one.
+      return { status: 'pending', ...(txHash ? { txHash } : {}) };
+    }
+    return resolve(checked);
   }
 
   return { plan, publishOffer, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval };

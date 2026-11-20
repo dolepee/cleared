@@ -36,7 +36,7 @@ async function workspace(t) {
 function fakeOps(overrides = {}) {
   return {
     selectedChain: async () => TESTNET_GENESIS,
-    read: async () => deposit,
+    read: async () => ({ record: deposit, snapshot: { blockTimeMs: Date.now() } }),
     redeem: async ({ wallet, account }) => wallet.sendTransaction(account, AccountTransactionType.Update, basePayload, [4n, 8n]),
     checkTransaction: async () => ({ status: 'pending' }),
     ...overrides,
@@ -157,4 +157,103 @@ test('execution requires duplicate protection and an explicit network-fee budget
   await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
     ...deps, executionEnabled: true,
   }), { code: 'NETWORK_FEE_BUDGET_REQUIRED' });
+});
+
+async function claimInterruptedAttempt(journal, expiresAt) {
+  assert.equal(await journal.begin({
+    network: 'testnet', moduleRef: DEFAULT_DEPLOYMENT.moduleRef, mandateId, offerId,
+    txHash: fakeHash, expiresAt: new Date(expiresAt).toISOString(),
+  }), true);
+}
+
+test('a crash before broadcast can be retried only after a finalized post-expiry snapshot proves unused escrow', async (t) => {
+  const { journal } = await workspace(t);
+  const expiresAt = Date.now() - 1000;
+  await claimInterruptedAttempt(journal, expiresAt);
+  let finalizedTime = expiresAt;
+  let broadcasts = 0;
+  const newHash = '4f'.repeat(32);
+  const deps = {
+    client: { async sendAccountTransaction() { ++broadcasts; } },
+    ops: fakeOps({
+      read: async () => ({ record: deposit, snapshot: { blockTimeMs: finalizedTime } }),
+      checkTransaction: async ({ txHash }) => txHash === fakeHash ? { status: 'pending' } : {
+        status: 'finalized', blockHash: '44'.repeat(32), parameter: encodePurchaseCall('redeem', [4n, 8n]),
+      },
+    }),
+    journal, finalityChecks: 1, executionEnabled: true,
+    prepare: async () => ({ hash: newHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
+  };
+  const command = { mandate: mandateId, execute: true, maxFee: '1', retry: true };
+  assert.equal((await runMandate(command, deps)).status, 'uncertain');
+  assert.equal(broadcasts, 0);
+  finalizedTime += 1;
+  const expired = await runMandate({ ...command, retry: false }, deps);
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.retryAvailable, true);
+  assert.equal(broadcasts, 0);
+  const results = await Promise.all([runMandate(command, deps), runMandate(command, deps)]);
+  assert.ok(results.every((result) => result.status === 'finalized' && result.txHash === newHash));
+  assert.equal((await journal.read(mandateId)).previousTxHash, fakeHash);
+  assert.equal(broadcasts, 1);
+});
+
+test('a finalized rejection exposes paid retry only with explicit execution and unused escrow', async (t) => {
+  const { journal } = await workspace(t);
+  await claimInterruptedAttempt(journal, Date.now() + 10000);
+  let broadcasts = 0;
+  const newHash = '9f'.repeat(32);
+  const ops = fakeOps({
+    checkTransaction: async ({ txHash }) => txHash === fakeHash
+      ? { status: 'rejected', reason: 'RejectedReceive' } : { status: 'pending' },
+  });
+  const deps = {
+    client: { async sendAccountTransaction() { ++broadcasts; } },
+    journal, ops, executionEnabled: true, finalityChecks: 1,
+    prepare: async () => ({ hash: newHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
+  };
+  const request = { mandate: mandateId, execute: true, maxFee: '1' };
+  assert.equal((await runMandate(request, deps)).retryAvailable, true);
+  assert.equal(broadcasts, 0);
+  const returned = await runMandate({ ...request, retry: true }, {
+    ...deps, ops: { ...ops, read: async () => ({ record: { ...deposit, refunded: true }, snapshot: { blockTimeMs: Date.now() } }) },
+  });
+  assert.equal(returned.status, 'returned');
+  assert.equal(broadcasts, 0);
+  assert.equal((await runMandate({ ...request, retry: true }, deps)).txHash, newHash);
+  assert.equal(broadcasts, 1);
+});
+
+test('a settled mandate can return its verified brand link on a clean machine', async (t) => {
+  const { journal } = await workspace(t);
+  const record = { ...deposit, redeemedOffer: offerId };
+  const snapshot = { blockTimeMs: Date.now() };
+  const outcome = await runMandate({ mandate: mandateId, execute: true }, {
+    client: {}, journal, prepare: () => assert.fail('brand recovery cannot sign'),
+    ops: fakeOps({
+      read: async () => ({ record, snapshot }),
+      recoverGrant: async (actual, anchor) => {
+        assert.equal(actual, record);
+        assert.equal(anchor, snapshot);
+        return { offerId, tx: fakeHash, blockHash: '44'.repeat(32) };
+      },
+    }),
+  });
+  assert.equal(outcome.status, 'already_redeemed');
+  assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${fakeHash}`);
+});
+
+test('the delegate forwards explicit offer candidates when inspecting a large catalogue', async (t) => {
+  const { journal } = await workspace(t);
+  const offerIds = ['256', '257'];
+  const outcome = await runMandate({ mandate: mandateId, offerIds }, {
+    client: {}, journal,
+    ops: fakeOps({
+      redeem: async (args) => {
+        assert.deepEqual(args.offerIds, offerIds);
+        return fakeOps().redeem(args);
+      },
+    }),
+  });
+  assert.equal(outcome.status, 'ready');
 });

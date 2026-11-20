@@ -6,7 +6,7 @@ const root = new URL('../', import.meta.url);
 const paths = (entry) => new URL(entry, root);
 
 // Allow only intentional public assets. Never copy repository roots, account
-// material, test fixtures, proposals, or the existing preview into this build.
+// material, internal test fixtures, proposals, or the existing preview into this build.
 const assets = {
   'site/index.html': 'index.html',
   'site/workspace/index.html': 'workspace/index.html',
@@ -14,6 +14,7 @@ const assets = {
   'site/_headers': '_headers',
   'site/assets/creative.webp': 'assets/creative.webp',
   'site/assets/favicon.png': 'favicon.png',
+  'site/assets/release-sample.mp4': 'assets/release-sample.mp4',
   'node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2': 'assets/manrope.woff2',
   'node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2': 'assets/instrument.woff2',
   'node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-italic.woff2': 'assets/instrument-italic.woff2',

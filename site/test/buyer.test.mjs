@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { AccountAddress, BlockHash, CcdAmount, ContractAddress, ModuleReference, Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash } from '@concordium/web-sdk';
 import { TESTNET_GENESIS } from '../chain.mjs';
-import { LEGACY_V2_DEPLOYMENT } from '../deployments.mjs';
+import { LEGACY_V2_DEPLOYMENT, PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
 import { buildTerms, connectWallet, createBuyerActions, encodePurchaseCall, parseCcd, rankOffers, validateBrief } from '../buyer.mjs';
 
 const proof = JSON.parse(await readFile(new URL('../../verify/bundle.json', import.meta.url), 'utf8'));
@@ -82,6 +82,88 @@ test('offer selection rejects terms, authority and cap mismatch before picking t
   assert.deepEqual(result.choices.map((offer) => offer.reason), [
     'wrong territory', 'over cap', 'sold', 'different dates', 'creator authority changed', 'eligible', 'eligible', 'eligible',
   ]);
+});
+
+test('funds and redeems a known offer in a catalogue of 257 lifetime records', async (t) => {
+  const now = Date.parse('2026-11-23T12:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const deployment = PURCHASE_DEPLOYMENT;
+  const principal = proof.grant.principal;
+  const delegate = proof.grant.agent;
+  const nonce = BigInt(proof.grant.expectedWalletNonce);
+  const sellerId = BigInt(proof.grant.agentTokenId);
+  const buyerId = sellerId + 1n;
+  const knownOffer = '256';
+  const cap = 1_500_000n;
+  const price = 1_000_000n;
+  const deadline = now + 60_000;
+  const hash = BlockHash.fromHexString('12'.repeat(32));
+  const txHash = '44'.repeat(32);
+  const u64 = (value) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64LE(BigInt(value));
+    return bytes;
+  };
+  const bytesOf = (account) => Buffer.from(AccountAddress.toBuffer(AccountAddress.fromBase58(account)));
+  const terms = Buffer.from(proof.termsDocumentHex.slice(30) + proof.grant.termsDigest, 'hex');
+  const offer = Buffer.concat([terms, u64(price), u64(now + 120_000), Buffer.from([1, 0])]);
+  const historicalOffer = Buffer.concat([offer.subarray(0, -2), Buffer.from([0, 0])]);
+  let mandate;
+  const success = (bytes) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(bytes) });
+  const client = {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(deployment.moduleRef) }; },
+    async getBlockInfo() { return { blockHash: hash, blockParent: hash, blockSlotTime: new Date(now), finalized: true }; },
+    async getAccountInfo(account) { return { accountAddress: account }; },
+    async invokeContract({ contract, method, parameter }) {
+      const name = ReceiveName.toString(method);
+      if (name === 'cleared.getRegistry') return success(Buffer.concat([u64(TESTNET_REGISTRY.index), u64(TESTNET_REGISTRY.subindex)]));
+      if (name === 'cleared.getMandateByPurchase') return success(Buffer.from([0]));
+      const query = Buffer.from(Parameter.toBuffer(parameter));
+      if (name === 'CIS-8004.agentOf') {
+        const id = query.readBigUInt64LE(1);
+        const isBuyer = id === buyerId;
+        return success(Buffer.concat([Buffer.from([8]), u64(id), bytesOf(isBuyer ? principal : input.creator),
+          Buffer.from([0, 0, 0]), isBuyer ? Buffer.concat([Buffer.from([1]), bytesOf(delegate)]) : Buffer.from([0]),
+          Buffer.from([0])]));
+      }
+      if (name === 'CIS-8004.getAgentWalletNonce') return success(Buffer.concat([Buffer.from([1]), u64(nonce)]));
+      const id = query.readBigUInt64LE();
+      if (name === 'cleared.getOffer' && id <= BigInt(knownOffer)) return success(id === BigInt(knownOffer) ? offer : historicalOffer);
+      if (name === 'cleared.getMandate' && id === 0n && mandate) return success(mandate);
+      return { tag: 'failure', reason: { tag: 'RejectedReceive', contractAddress: contract, receiveName: method, rejectReason: -2 } };
+    },
+  };
+  const requested = [];
+  const wallet = {
+    getSelectedChain: async () => TESTNET_GENESIS,
+    requestAccounts: async () => [principal, delegate],
+    async sendTransaction(account, _type, payload, params) {
+      const entrypoint = ReceiveName.toString(payload.receiveName);
+      requested.push([account, entrypoint, payload.amount.microCcdAmount]);
+      if (entrypoint === 'cleared.createMandate') {
+        assert.deepEqual(params.buyer, { token_id: buyerId, wallet_nonce: nonce });
+        mandate = Buffer.concat([bytesOf(principal), bytesOf(delegate), terms, u64(cap), u64(deadline),
+          Buffer.from([0, 0]), u64(buyerId), u64(nonce)]);
+      } else {
+        assert.deepEqual(params, [0n, BigInt(knownOffer)]);
+      }
+      return txHash;
+    },
+  };
+
+  const buyer = createBuyerActions(client, deployment);
+  const brief = await validateBrief(input);
+  await assert.rejects(buyer.plan(brief), { code: 'DISCOVERY_LIMIT' });
+  const plan = await buyer.plan(brief, { offerIds: [knownOffer] });
+  assert.equal(plan.selected.id, knownOffer);
+  await buyer.fundMandate({ wallet, account: principal, delegate, buyerTokenId: buyerId, brief, plan, redeemBy: deadline });
+  const redeem = { wallet, account: delegate, mandateId: '0' };
+  await assert.rejects(buyer.redeem(redeem), { code: 'DISCOVERY_LIMIT' });
+  await assert.rejects(buyer.redeem({ ...redeem, offerIds: ['255'] }), { code: 'NO_MATCH' });
+  assert.deepEqual(await buyer.redeem({ ...redeem, offerIds: ['255', knownOffer] }),
+    { txHash, mandateId: '0', offerId: knownOffer });
+  assert.deepEqual(requested, [[principal, 'cleared.createMandate', cap], [delegate, 'cleared.redeem', 0n]]);
 });
 
 test('wallet checks the testnet genesis before requesting accounts', async () => {
