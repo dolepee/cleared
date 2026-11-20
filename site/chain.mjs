@@ -9,14 +9,14 @@ import {
   ReturnValue,
   TransactionHash,
 } from '@concordium/web-sdk';
-import { ACTIVE_DEPLOYMENT, TESTNET_REGISTRY, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { DEFAULT_DEPLOYMENT, TESTNET_REGISTRY, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { checkReleaseWindow, ensure, normalizeRightsScope, utcDay, VerificationError } from './rights-scope.mjs';
 
 export { VerificationError } from './rights-scope.mjs';
 
 export const TESTNET_NODE = 'https://grpc.testnet.concordium.com:20000';
 export const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
-export const CLEARED_CONTRACT = ACTIVE_DEPLOYMENT.contract;
+export const CLEARED_CONTRACT = DEFAULT_DEPLOYMENT.contract;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -179,7 +179,7 @@ function displayDay(milliseconds) {
   return date.toISOString().slice(0, 10);
 }
 
-function deploymentById(id = ACTIVE_DEPLOYMENT.id) {
+function deploymentById(id = DEFAULT_DEPLOYMENT.id) {
   const deployment = TRUSTED_DEPLOYMENTS.find((candidate) => candidate.id === id);
   ensure(deployment, 'WRONG_CONTRACT', 'Cleared does not recognize this contract deployment.');
   return deployment;

@@ -7,7 +7,7 @@ import {
   TESTNET_GENESIS, createReadClient, invokeBytes,
   readMandate, readOffers, readSnapshot,
 } from './chain.mjs';
-import { ACTIVE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { MAX_LICENSEE_BYTES } from './limits.mjs';
 import { matchesApproval, matchesApprovalRejection, recordApproval, searchApprovalHistory, validateApproval } from './transaction-recovery.mjs';
 
@@ -433,7 +433,7 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
   throw new PurchaseError('RECOVERY_UNAVAILABLE', 'Could not identify a unique record for this transaction. Keep the transaction reference.');
 }
 
-export function createBuyerActions(client = createReadClient(), deployment = ACTIVE_DEPLOYMENT) {
+export function createBuyerActions(client = createReadClient(), deployment = DEFAULT_DEPLOYMENT) {
   requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
   const readOptions = { client, deployment: deployment.id };
   function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, targetId, expiresAtMs } = {}) {
