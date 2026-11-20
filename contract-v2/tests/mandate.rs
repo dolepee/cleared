@@ -12,6 +12,8 @@
 //! fixture evidence.
 
 use cleared_v2::{Grant, Mandate, Offer, Terms};
+#[cfg(feature = "buyer-authority")]
+use cleared_v2::{BuyerAuthority, BuyerAuthorityError, CancelError, CreateMandateError, RedeemError};
 use concordium_std::{Deserial, Serial};
 use concordium_smart_contract_testing::*;
 use concordium_smart_contract_testing::{ContractInvokeError, ContractInvokeSuccess};
@@ -22,13 +24,18 @@ const AGENCY: AccountAddress = AccountAddress([2; 32]);
 const AGENT: AccountAddress = AccountAddress([3; 32]);
 const STRANGER: AccountAddress = AccountAddress([4; 32]);
 
+#[cfg(not(feature = "buyer-authority"))]
 const CLEARED_WASM: &str = "../build/cleared_v2.wasm.v1";
+#[cfg(feature = "buyer-authority")]
+const CLEARED_WASM: &str = "../build/cleared_v3.wasm.v1";
 const REGISTRY_WASM: &str = "../build/mock_registry.wasm.v1";
 
 const PRICE: u64 = 1_000_000; // 1 CCD in microCCD
 const CAP: u64 = 1_500_000; // agency escrow, 1.5 CCD
 const CHEAP_WRONG: u64 = 600_000; // cheaper, wrong territory
 const TOKEN: u64 = 1;
+#[cfg(feature = "buyer-authority")]
+const BUYER: BuyerAuthority = BuyerAuthority { token_id: 2, wallet_nonce: 7 };
 
 const RUN_START: u64 = 1_000;
 const RUN_END: u64 = 2_592_000_000; // 30 days
@@ -143,7 +150,15 @@ fn setup() -> Fixture {
         .expect("init cleared")
         .contract_address;
 
-    Fixture { chain, cleared, registry }
+    let fixture = Fixture { chain, cleared, registry };
+    #[cfg(feature = "buyer-authority")]
+    let fixture = {
+        let mut fixture = fixture;
+        set_agent(&mut fixture, BUYER.token_id, AGENCY, 0, BUYER.wallet_nonce);
+        set_buyer_wallet(&mut fixture, Some(AGENT));
+        fixture
+    };
+    fixture
 }
 
 fn set_agent(f: &mut Fixture, token_id: u64, owner: AccountAddress, status: u8, nonce: u64) {
@@ -162,6 +177,22 @@ fn set_agent(f: &mut Fixture, token_id: u64, owner: AccountAddress, status: u8, 
             },
         )
         .expect("set agent");
+}
+
+#[cfg(feature = "buyer-authority")]
+fn set_buyer_wallet(f: &mut Fixture, wallet: Option<AccountAddress>) {
+    f.chain.contract_update(
+        Signer::with_one_key(),
+        AGENCY,
+        Address::Account(AGENCY),
+        Energy::from(50_000),
+        UpdateContractPayload {
+            address: f.registry,
+            receive_name: OwnedReceiveName::new_unchecked("mock_registry.setAgentWallet".into()),
+            message: OwnedParameter::from_serial(&(BUYER.token_id, wallet)).unwrap(),
+            amount: Amount::zero(),
+        },
+    ).expect("set buyer wallet");
 }
 
 fn create_offer(f: &mut Fixture, t: Terms, price: u64) -> Result<ContractInvokeSuccess, ContractInvokeError> {
@@ -187,7 +218,21 @@ fn create_mandate(
     redeem_by: u64,
     escrow: u64,
 ) -> Result<ContractInvokeSuccess, ContractInvokeError> {
-    let param = OwnedParameter::from_serial(&(t, agent, Timestamp::from_timestamp_millis(redeem_by))).unwrap();
+    let param = cleared_v2::CreateMandateParam {
+        terms: t,
+        agent,
+        redeem_by: Timestamp::from_timestamp_millis(redeem_by),
+        #[cfg(feature = "buyer-authority")]
+        buyer: BUYER,
+    };
+    submit_mandate(f, &param, escrow)
+}
+
+fn submit_mandate(
+    f: &mut Fixture,
+    param: &impl Serial,
+    escrow: u64,
+) -> Result<ContractInvokeSuccess, ContractInvokeError> {
     f.chain.contract_update(
         Signer::with_one_key(),
         AGENCY,
@@ -196,7 +241,7 @@ fn create_mandate(
         UpdateContractPayload {
             address: f.cleared,
             receive_name: OwnedReceiveName::new_unchecked("cleared.createMandate".into()),
-            message: param,
+            message: OwnedParameter::from_serial(param).unwrap(),
             amount: Amount::from_micro_ccd(escrow),
         },
     )
@@ -237,10 +282,8 @@ fn decode<T: Deserial>(bytes: &[u8]) -> T {
     T::deserial(&mut cursor).expect("decodes")
 }
 
-fn read<T: Deserial>(f: &mut Fixture, name: &str, param: impl Serial) -> T {
-    let res = f
-        .chain
-        .contract_invoke(
+fn read_raw(f: &mut Fixture, name: &str, param: impl Serial) -> Result<ContractInvokeSuccess, ContractInvokeError> {
+    f.chain.contract_invoke(
             STRANGER,
             Address::Account(STRANGER),
             Energy::from(50_000),
@@ -250,9 +293,11 @@ fn read<T: Deserial>(f: &mut Fixture, name: &str, param: impl Serial) -> T {
                 message: OwnedParameter::from_serial(&param).unwrap(),
                 amount: Amount::zero(),
             },
-        )
-        .expect("read succeeds");
-    decode(&res.return_value)
+    )
+}
+
+fn read<T: Deserial>(f: &mut Fixture, name: &str, param: impl Serial) -> T {
+    decode(&read_raw(f, name, param).expect("read succeeds").return_value)
 }
 
 fn escrow(f: &Fixture) -> u64 {
@@ -300,6 +345,11 @@ fn agent_redeems_matching_offer_and_creator_is_paid_once() {
 
     let mandate: Mandate = read(&mut f, "cleared.getMandate", 0u64);
     assert_eq!(mandate.redeemed_offer, Some(eu_offer));
+    #[cfg(feature = "buyer-authority")]
+    {
+        assert_eq!(mandate.buyer, BUYER);
+        assert_eq!(grant.buyer, BUYER);
+    }
     let offer: Offer = read(&mut f, "cleared.getOffer", eu_offer);
     assert_eq!(offer.purchased_by, Some(AGENT));
 }
@@ -462,4 +512,130 @@ fn rotation_blocks_new_redemptions_and_leaves_completed_grants_intact() {
 
     let after: Grant = read(&mut f, "cleared.getGrant", 0u64);
     assert_eq!(before, after, "a completed grant is a fixed record, not a live claim");
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn creation_refuses_legacy_parameters_without_a_buyer_pin() {
+    let mut f = setup();
+    let legacy = (terms("paid-social", "EU"), AGENT, Timestamp::from_timestamp_millis(REDEEM_BY));
+    let error = submit_mandate(&mut f, &legacy, CAP).expect_err("buyer pin is mandatory");
+    assert_eq!(error.parse_return_value(), Ok(CreateMandateError::MalformedParameter));
+    assert_eq!(escrow(&f), 0);
+    assert_eq!(read_raw(&mut f, "cleared.getMandate", 0u64).unwrap_err().reject_code(), Some(-2));
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn creation_requires_an_active_token_owned_by_the_funder_and_bound_to_the_delegate() {
+    let mut f = setup();
+    let cases = [
+        (AGENCY, 1, Some(AGENT), BUYER.wallet_nonce, BuyerAuthorityError::Inactive),
+        (STRANGER, 0, Some(AGENT), BUYER.wallet_nonce, BuyerAuthorityError::WrongOwner),
+        (AGENCY, 0, None, BUYER.wallet_nonce, BuyerAuthorityError::WalletNotSet),
+        (AGENCY, 0, Some(STRANGER), BUYER.wallet_nonce, BuyerAuthorityError::WrongWallet),
+        (AGENCY, 0, Some(AGENT), BUYER.wallet_nonce + 1, BuyerAuthorityError::StaleNonce),
+    ];
+    for (owner, status, wallet, nonce, expected) in cases {
+        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
+        set_buyer_wallet(&mut f, wallet);
+        let error = create_mandate(&mut f, terms("paid-social", "EU"), AGENT, REDEEM_BY, CAP)
+            .expect_err("wrong buyer authority must not reserve escrow");
+        assert_eq!(error.parse_return_value(), Ok(CreateMandateError::BuyerAuthority(expected)));
+        assert_eq!(escrow(&f), 0);
+        assert_eq!(read_raw(&mut f, "cleared.getMandate", 0u64).unwrap_err().reject_code(), Some(-2));
+    }
+
+    let missing = cleared_v2::CreateMandateParam {
+        terms: terms("paid-social", "EU"),
+        agent: AGENT,
+        redeem_by: Timestamp::from_timestamp_millis(REDEEM_BY),
+        buyer: BuyerAuthority { token_id: 3, ..BUYER },
+    };
+    let error = submit_mandate(&mut f, &missing, CAP).expect_err("missing registry token");
+    assert_eq!(error.parse_return_value(), Ok(CreateMandateError::BuyerAuthority(BuyerAuthorityError::RegistryReadFailed)));
+    assert_eq!(escrow(&f), 0);
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn redeem_rechecks_changed_buyer_authority_before_state_writes_or_payment() {
+    let mut f = setup();
+    let (offer, _) = stage_eu_with_us_distractor(&mut f);
+    let mandate_before: Mandate = read(&mut f, "cleared.getMandate", 0u64);
+    let offer_before: Offer = read(&mut f, "cleared.getOffer", offer);
+    let cases = [
+        (AGENCY, 1, Some(AGENT), BUYER.wallet_nonce, BuyerAuthorityError::Inactive),
+        (STRANGER, 0, Some(AGENT), BUYER.wallet_nonce, BuyerAuthorityError::WrongOwner),
+        (AGENCY, 0, None, BUYER.wallet_nonce, BuyerAuthorityError::WalletNotSet),
+        (AGENCY, 0, Some(STRANGER), BUYER.wallet_nonce, BuyerAuthorityError::WrongWallet),
+        (AGENCY, 0, Some(AGENT), BUYER.wallet_nonce + 1, BuyerAuthorityError::StaleNonce),
+    ];
+    for (owner, status, wallet, nonce, expected) in cases {
+        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
+        set_buyer_wallet(&mut f, wallet);
+        let creator_before = f.chain.account_balance_available(CREATOR).unwrap();
+        let error = redeem(&mut f, AGENT, 0, offer).expect_err("named delegate cannot use stale authority");
+        assert_eq!(error.parse_return_value(), Ok(RedeemError::BuyerAuthority(expected)));
+        assert_eq!(escrow(&f), CAP);
+        assert_eq!(f.chain.account_balance_available(CREATOR).unwrap(), creator_before);
+        assert_eq!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64), mandate_before);
+        assert_eq!(read::<Offer>(&mut f, "cleared.getOffer", offer), offer_before);
+        assert_eq!(read_raw(&mut f, "cleared.getGrant", offer).unwrap_err().reject_code(), Some(-2));
+    }
+}
+
+#[cfg(feature = "buyer-authority")]
+fn cancel(f: &mut Fixture, caller: AccountAddress, mandate: u64) -> Result<ContractInvokeSuccess, ContractInvokeError> {
+    f.chain.contract_update(
+        Signer::with_one_key(), caller, Address::Account(caller), Energy::from(50_000),
+        UpdateContractPayload {
+            address: f.cleared,
+            receive_name: OwnedReceiveName::new_unchecked("cleared.cancel".into()),
+            message: OwnedParameter::from_serial(&mandate).unwrap(),
+            amount: Amount::zero(),
+        },
+    )
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn principal_can_cancel_before_deadline_even_after_buyer_authority_changes() {
+    let mut f = setup();
+    let (offer, _) = stage_eu_with_us_distractor(&mut f);
+    set_agent(&mut f, BUYER.token_id, STRANGER, 1, BUYER.wallet_nonce + 1);
+    set_buyer_wallet(&mut f, None);
+    for caller in [STRANGER, AGENT] {
+        let error = cancel(&mut f, caller, 0).expect_err("only the funding principal can cancel");
+        assert_eq!(error.parse_return_value(), Ok(CancelError::NotPrincipal));
+        assert_eq!(escrow(&f), CAP);
+    }
+
+    let principal_before = f.chain.account_balance_available(AGENCY).unwrap();
+    let cancellation = cancel(&mut f, AGENCY, 0).expect("principal recovers immediately");
+    let principal_after = f.chain.account_balance_available(AGENCY).unwrap();
+    assert_eq!(principal_after + cancellation.transaction_fee, principal_before + Amount::from_micro_ccd(CAP));
+    assert_eq!(escrow(&f), 0);
+    assert!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64).refunded);
+    assert!(read::<Offer>(&mut f, "cleared.getOffer", offer).active);
+    assert_eq!(redeem(&mut f, AGENT, 0, offer).unwrap_err().parse_return_value(), Ok(RedeemError::MandateRefunded));
+    assert_eq!(cancel(&mut f, AGENCY, 0).unwrap_err().parse_return_value(), Ok(CancelError::AlreadyRefunded));
+    assert_eq!(refund(&mut f, 0).unwrap_err().reject_code(), Some(-4));
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn completed_grant_survives_buyer_rotation_and_cannot_be_cancelled() {
+    let mut f = setup();
+    let (offer, _) = stage_eu_with_us_distractor(&mut f);
+    redeem(&mut f, AGENT, 0, offer).expect("settlement with valid buyer pin");
+    let before: Grant = read(&mut f, "cleared.getGrant", offer);
+    assert_eq!(before.buyer, BUYER);
+
+    set_agent(&mut f, BUYER.token_id, STRANGER, 1, BUYER.wallet_nonce + 1);
+    set_buyer_wallet(&mut f, None);
+    let error = cancel(&mut f, AGENCY, 0).expect_err("a completed grant cannot be cancelled");
+    assert_eq!(error.parse_return_value(), Ok(CancelError::AlreadyRedeemed));
+    assert_eq!(read::<Grant>(&mut f, "cleared.getGrant", offer), before);
+    assert_eq!(escrow(&f), 0);
 }

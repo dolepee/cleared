@@ -7,6 +7,9 @@ description = "Cleared v2: delegated licence purchase on a single-use mandate (t
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+buyer-authority = []
+
 [dependencies]
 concordium-std = "11"
 
