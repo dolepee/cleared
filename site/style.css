@@ -100,6 +100,10 @@ h1,h2 { font:400 1em/.96 var(--serif); text-wrap:balance; }
 .offer-list { margin:14px 0 0; padding:0; list-style:none; }
 .offer-list li { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-top:1px solid var(--line); font-size:.84rem; }
 .offer-list small { color:var(--muted); font-size:.78rem; }
+.approval-list { display:grid; gap:10px; margin:10px 0 0; padding:0; list-style:none; }
+.approval-list li { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:.82rem; }
+.approval-list li > div { min-width:0; overflow-wrap:anywhere; }
+.approval-list button { min-height:38px; padding:7px 10px; }
 .release-video { display:block; width:min(100%,310px); max-height:465px; margin:18px auto 0; border-radius:8px; background:var(--ink); }
 .steps { margin:0; padding-left:20px; color:var(--muted); font-size:.86rem; }
 .steps li + li { margin-top:10px; }

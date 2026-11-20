@@ -2,10 +2,13 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { AccountAddress, BlockHash, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
+import { unzipSync } from 'fflate';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import {
-  EXISTING_RIGHTS_FORMAT, prepareExistingRights, signExistingRights, verifyExistingRights,
+  EXISTING_RIGHTS_FORMAT, prepareExistingRights, signExistingRights, verifyExistingRights as verifySignedApproval,
 } from '../existing-rights.mjs';
+import { parseEvidenceAttachment, verifyEvidence } from '../release-evidence.mjs';
+import { packageAssembly, packageRelease } from '../release-package.mjs';
 
 function keys() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -22,6 +25,8 @@ const accountAddress = AccountAddress.fromBuffer(new Uint8Array(32).fill(7));
 const creator = AccountAddress.toBase58(accountAddress);
 const otherCreator = AccountAddress.toBase58(AccountAddress.fromBuffer(new Uint8Array(32).fill(9)));
 const block = BlockHash.fromHexString('be'.repeat(32));
+const now = Date.parse('2026-11-20T00:00:00Z');
+const verifyExistingRights = (input, options) => verifySignedApproval(input, { now, ...options });
 const scope = {
   file: new Blob(['the bytes of the final ad'], { type: 'video/mp4' }),
   creator,
@@ -34,12 +39,12 @@ const scope = {
 };
 
 function nodeClient({ credentials = original, finalized = true, genesis = TESTNET_GENESIS,
-  observedBlock = block, accountThreshold = 1, credentialThreshold = 1 } = {}) {
+  observedBlock = block, accountThreshold = 1, credentialThreshold = 1, blockTimeMs = now } = {}) {
   return {
     getConsensusStatus: async () => ({ genesisBlock: BlockHash.fromHexString(genesis), lastFinalizedBlock: block }),
     getBlockInfo: async (reference) => {
-      assert.equal(reference, block);
-      return { finalized, blockHash: observedBlock };
+      assert.equal(BlockHash.toHexString(reference), BlockHash.toHexString(block));
+      return { finalized, blockHash: observedBlock, blockSlotTime: new Date(blockTimeMs) };
     },
     getAccountInfo: async (address, reference) => {
       assert.equal(AccountAddress.toBase58(address), creator);
@@ -108,6 +113,86 @@ test('a replacement between 100 and 128 MiB reaches the authenticated file misma
   const tooLarge = Object.defineProperty(new Blob(['a replaced ad']), 'size', { value: 129 * 1024 * 1024 });
   await assert.rejects(verifyExistingRights({ ...scope, file: tooLarge, evidence }, { client: nodeClient() }),
     { code: 'INVALID_INPUT' });
+});
+
+test('rejects an empty or non-object evidence attachment and treats only omission as no evidence', async () => {
+  for (const content of ['', 'null', 'false', '42', '"text"', '[]', '{']) {
+    await assert.rejects(parseEvidenceAttachment(new Blob([content])), { code: 'INVALID_PROOF' });
+  }
+  await assert.rejects(verifyEvidence({ ...scope, evidence: null }, { now }), { code: 'INVALID_PROOF' });
+  await assert.rejects(verifyEvidence({ ...scope, evidence: await sign(), tx: 'ab'.repeat(32) }, { now }), { code: 'INVALID_PROOF' });
+  assert.equal(await parseEvidenceAttachment(undefined), undefined);
+  assert.equal(await verifyEvidence(scope, { now }), null);
+});
+
+test('accepts a scheduled signed approval and refuses current release at the exclusive deadline', async () => {
+  const evidence = await sign();
+  const client = nodeClient();
+  const end = Date.parse(`${scope.endExclusive}T00:00:00Z`);
+  const proof = await verifyExistingRights({ ...scope, evidence }, { client, now: end - 1 });
+  assert.equal(proof.blockTimeMs, now);
+  await assert.rejects(verifyExistingRights({ ...scope, evidence }, { client, now: end }), { code: 'EXPIRED' });
+  await assert.rejects(verifyExistingRights({ ...scope, evidence }, { client, mode: 'historical', now: end }), { code: 'HISTORICAL_UNAVAILABLE' });
+});
+
+test('uses the same canonical text for a browser or CLI intended campaign', async () => {
+  const accented = { ...scope, licensee: 'Piné Creative' };
+  const terms = await prepareExistingRights(accented);
+  const evidence = await signExistingRights({ wallet: wallet(), terms }, { client: nodeClient() });
+  const verified = await verifyEvidence({ ...accented, licensee: '  Pine\u0301 Creative ', evidence }, { client: nodeClient(), now });
+  assert.equal(verified.proof.licensee, accented.licensee);
+});
+
+test('packs exactly the rechecked media and refuses a changed file or creator key at download', async () => {
+  const evidence = await sign();
+  const client = nodeClient();
+  const result = await verifyEvidence({ ...scope, evidence }, { client, now });
+  const release = { ...result, file: scope.file, scope };
+  const zip = await packageRelease(release, { client, now });
+  const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+  const packed = JSON.parse(new TextDecoder().decode(files['cleared-rights.json']));
+  assert.deepEqual(files['campaign.mp4'], new Uint8Array(await scope.file.arrayBuffer()));
+  assert.equal(packed.provenance.blockHash, BlockHash.toHexString(block));
+  assert.equal(packed.provenance.blockTimeMs, now);
+  assert.equal((await verifyEvidence({ ...scope, evidence: packed }, { client, now })).proof.assetHash, packed.assetHash);
+  const { provenance, ...withoutProvenance } = packed;
+  const { blockHash, ...withoutBlock } = provenance;
+  for (const mode of ['release', 'historical']) {
+    for (const invalid of [withoutProvenance, { ...packed, provenance: withoutBlock }, { ...packed, provenance: { ...provenance, blockHash: '' } }]) {
+      await assert.rejects(verifyEvidence({ ...scope, evidence: invalid }, { client, now, mode }), { code: 'INVALID_PROOF' });
+    }
+  }
+  assert.equal((await verifyEvidence({ ...scope, evidence }, { client, now })).proof.blockHash, blockHash);
+  const relabelled = { ...packed, scope: { ...packed.scope, territory: 'US' } };
+  await assert.rejects(verifyEvidence({ ...scope, evidence: relabelled }, { client, now }), { code: 'INVALID_PROOF' });
+  await assert.rejects(packageRelease(release, { client: nodeClient({ credentials: rotated }), now }), { code: 'INVALID_SIGNATURE' });
+
+  const different = { arrayBuffer: async () => new Blob(['changed at download']).arrayBuffer() };
+  await assert.rejects(packageRelease({ ...release, file: different }, { client, now }), { code: 'FILE_MISMATCH' });
+  await assert.rejects(packageAssembly(different, { outputSha256: result.proof.assetHash }), { code: 'FILE_MISMATCH' });
+});
+
+test('a signed packet verifies its recorded snapshot separately from the latest credential block', async () => {
+  const evidence = await sign();
+  const client = nodeClient();
+  const result = await verifyEvidence({ ...scope, evidence }, { client, now });
+  const zip = await packageRelease({ ...result, file: scope.file, scope }, { client, now });
+  const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+  const packet = JSON.parse(new TextDecoder().decode(files['cleared-rights.json']));
+  const latest = BlockHash.fromHexString('ef'.repeat(32));
+  const currentNode = {
+    ...client,
+    getConsensusStatus: async () => ({ genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS), lastFinalizedBlock: latest }),
+    getBlockInfo: async (ref) => {
+      const current = BlockHash.toHexString(ref) === BlockHash.toHexString(latest);
+      return { finalized: true, blockHash: ref, blockSlotTime: new Date(current ? now + 60_000 : now) };
+    },
+    getAccountInfo: async (address) => client.getAccountInfo(address, block),
+  };
+  const checked = await verifyEvidence({ ...scope, evidence: packet }, { client: currentNode, now });
+  assert.equal(checked.proof.blockHash, BlockHash.toHexString(latest));
+  const relabelled = { ...packet, provenance: { ...packet.provenance, blockTimeMs: now - 1 } };
+  await assert.rejects(verifyEvidence({ ...scope, evidence: relabelled }, { client: currentNode, now }), { code: 'INVALID_PROOF' });
 });
 
 test('fails closed after creator key rotation or when chain credentials are unavailable', async () => {

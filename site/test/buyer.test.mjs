@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash } from '@concordium/web-sdk';
+import { AccountAddress, BlockHash, CcdAmount, ContractAddress, ModuleReference, Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash } from '@concordium/web-sdk';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { LEGACY_V2_DEPLOYMENT } from '../deployments.mjs';
 import { buildTerms, connectWallet, createBuyerActions, encodePurchaseCall, parseCcd, rankOffers, validateBrief } from '../buyer.mjs';
@@ -135,4 +135,109 @@ test('recovers the correct creation ID when identical transactions finalize toge
   const result = await createBuyerActions(client, LEGACY_V2_DEPLOYMENT).recoverCreation({ txHash: hashes[1], kind: 'offer' });
   assert.equal(result.id, '1');
   assert.equal(result.txHash, hashes[1]);
+});
+
+test('persists exact approval before signing and recovers a funded mandate after the response is lost', async () => {
+  const agency = AccountAddress.fromBase58(proof.grant.principal);
+  const delegate = AccountAddress.fromBase58(proof.grant.agent);
+  const issuer = AccountAddress.fromBase58(input.creator);
+  const sender = AccountAddress.toBase58(agency);
+  const agentToken = BigInt(proof.grant.agentTokenId);
+  const nonce = BigInt(proof.grant.expectedWalletNonce);
+  const price = 1_000_000n;
+  const cap = 1_500_000n;
+  const expiry = Date.parse('2026-11-25T12:00:00Z');
+  const deadline = Date.parse('2026-11-24T12:00:00Z');
+  const blocks = [0, 1, 2].map((index) => ({
+    blockHash: BlockHash.fromHexString((index + 16).toString(16).repeat(32)),
+    blockParent: BlockHash.fromHexString('10'.repeat(32)),
+    blockHeight: BigInt(index + 10),
+    blockSlotTime: new Date(index < 2 ? `2026-11-23T12:00:0${index}Z` : deadline + 1),
+    finalized: true,
+  }));
+  const registry = ContractAddress.create(12802, 0);
+  const toU64 = (value) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64LE(BigInt(value));
+    return bytes;
+  };
+  const terms = Buffer.from(proof.termsDocumentHex.slice(30) + proof.grant.termsDigest, 'hex');
+  const offerBytes = Buffer.concat([terms, toU64(price), toU64(expiry), Buffer.from([1, 0])]);
+  const authorityBytes = Buffer.concat([Buffer.from([8]), toU64(agentToken), Buffer.from(AccountAddress.toBuffer(issuer)), Buffer.alloc(5)]);
+  const txHash = '44'.repeat(32);
+  let summary;
+  let mandateBytes;
+  let journal;
+  let walletPrompts = 0;
+  let head = blocks[0];
+
+  const client = {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(proof.module) }; },
+    async getBlockInfo(hash) { return hash ? blocks.find((block) => BlockHash.equals(block.blockHash, hash)) : head; },
+    async getBlocksAtHeight(height) { return [blocks[Number(height - 10n)].blockHash]; },
+    async getAccountInfo(account, hash) {
+      const advanced = AccountAddress.equals(account, agency) && !BlockHash.equals(hash, blocks[0].blockHash);
+      return { accountAddress: account, accountNonce: SequenceNumber.create(advanced ? 10 : 9) };
+    },
+    async getBlockItemStatus(hash) {
+      assert.equal(TransactionHash.toHexString(hash), txHash);
+      return { status: 'finalized', outcome: { blockHash: blocks[1].blockHash, summary } };
+    },
+    async *getBlockTransactionEvents(hash) { if (BlockHash.equals(hash, blocks[1].blockHash)) yield summary; },
+    async invokeContract({ contract, method, parameter }, block) {
+      const name = ReceiveName.toString(method);
+      const id = name.startsWith('cleared.') && Buffer.from(Parameter.toBuffer(parameter)).readBigUInt64LE();
+      let output;
+      if (ContractAddress.equals(contract, registry)) output = name.endsWith('agentOf') ? authorityBytes : toU64(nonce);
+      if (name === 'cleared.getOffer' && id === 0n) output = offerBytes;
+      if (name === 'cleared.getMandate' && id === 0n && BlockHash.equals(block, blocks[1].blockHash)) output = mandateBytes;
+      return output ? { tag: 'success', returnValue: ReturnValue.fromBuffer(output) }
+        : { tag: 'failure', reason: { tag: 'RejectedReceive', contractAddress: contract, receiveName: method, rejectReason: -2 } };
+    },
+  };
+
+  const wallet = {
+    getSelectedChain: async () => TESTNET_GENESIS,
+    requestAccounts: async () => [sender],
+    async sendTransaction(account, _type, payload, object) {
+      walletPrompts += 1;
+      assert.equal(account, sender);
+      assert(journal, 'approval must be durable before the wallet is called');
+      const intent = JSON.parse(journal);
+      assert.equal(intent.parameter, encodePurchaseCall('createMandate', object));
+      assert.deepEqual([intent.sender, intent.accountNonce, intent.amountMicroCcd], [sender, '9', '1500000']);
+      mandateBytes = Buffer.concat([
+        Buffer.from(AccountAddress.toBuffer(agency)), Buffer.from(AccountAddress.toBuffer(delegate)),
+        terms, toU64(cap), toU64(deadline), Buffer.from([0, 0]),
+      ]);
+      summary = {
+        sender: agency, transactionType: 'update', hash: TransactionHash.fromHexString(txHash),
+        events: [{ tag: 'Updated', address: payload.address, receiveName: payload.receiveName, amount: payload.amount,
+          message: Parameter.fromBuffer(Buffer.from(intent.parameter, 'hex')), instigator: { type: 'AddressAccount', address: agency } }],
+      };
+      head = blocks[1];
+      throw new Error('wallet channel disconnected after submission');
+    },
+  };
+
+  const browser = createBuyerActions(client, LEGACY_V2_DEPLOYMENT);
+  const brief = await validateBrief(input);
+  await assert.rejects(browser.fundMandate({
+    wallet, account: sender, delegate: AccountAddress.toBase58(delegate), brief, plan: await browser.plan(brief), redeemBy: deadline,
+    beforeApproval(intent) { journal = JSON.stringify(intent); },
+  }), /wallet channel disconnected/);
+
+  const reload = createBuyerActions(client, LEGACY_V2_DEPLOYMENT);
+  const intent = JSON.parse(journal);
+  const result = await reload.recoverApproval({ intent });
+  assert.deepEqual([result.status, result.id, result.txHash, result.record.maxPrice], ['finalized', '0', txHash, '1500000']);
+  await assert.rejects(reload.recoverApproval({ txHash, intent: {
+    ...intent, blockHash: BlockHash.toHexString(head.blockHash), blockTimeMs: head.blockSlotTime.getTime(), accountNonce: '10',
+  } }), { code: 'INVALID_TRANSACTION' });
+  head = blocks[2];
+  const unmatched = { ...intent, amountMicroCcd: '1700000' };
+  assert.equal((await reload.recoverApproval({ intent: unmatched })).status, 'expired');
+  await assert.rejects(reload.recoverApproval({ intent: { ...unmatched, expiresAtMs: deadline - 1 } }), { code: 'INVALID_APPROVAL' });
+  assert.equal(walletPrompts, 1);
 });

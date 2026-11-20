@@ -15,10 +15,11 @@
 //! The licence window (`runStart`–`runEnd`) is a property of the terms. The
 //! redemption deadline (`redeemBy`) is a property of the mandate. They are
 //! separate fields and never interchangeable: one says when the ad may run, the
-//! other says how long the agency's money may be claimed.
+//! other says when the agency's money stops being claimable and becomes refundable.
 //!
-//! The buyer-authority build adds a registry pin to the mandate and grant. It
-//! uses a new contract instance with its own state and mandate schema.
+//! The buyer-authority build adds a registry pin to the mandate and grant and
+//! indexes each agency's authorization by its exact campaign scope. It uses a
+//! separate contract instance with its own state and mandate schema.
 
 #![no_std]
 use concordium_std::*;
@@ -70,7 +71,7 @@ pub struct Mandate {
     pub agent: AccountAddress,
     pub terms: Terms,
     pub max_price: Amount,
-    /// Deadline for redemption. Separate from the licence window in `terms`.
+    /// Exclusive deadline for redemption. Separate from the licence window in `terms`.
     pub redeem_by: Timestamp,
     pub redeemed_offer: Option<OfferId>,
     pub refunded: bool,
@@ -104,7 +105,10 @@ pub struct Grant {
     pub buyer: BuyerAuthority,
 }
 
-#[derive(Serial, Deserial, SchemaType)]
+#[derive(Serial)]
+#[cfg_attr(not(feature = "buyer-authority"), derive(Deserial, SchemaType))]
+#[cfg_attr(feature = "buyer-authority", derive(DeserialWithState))]
+#[cfg_attr(feature = "buyer-authority", concordium(state_parameter = "StateApi"))]
 pub struct State {
     pub registry: ContractAddress,
     pub offers: Vec<Offer>,
@@ -112,6 +116,10 @@ pub struct State {
     pub grants: Vec<Grant>,
     pub next_offer: OfferId,
     pub next_mandate: MandateId,
+    /// The latest mandate for the agency's exact authorization. Replacement
+    /// requires a refund of the indexed mandate without settlement.
+    #[cfg(feature = "buyer-authority")]
+    pub purchase_mandates: StateMap<[u8; 32], MandateId>,
 }
 
 #[derive(Serial, Deserial, SchemaType)]
@@ -132,6 +140,8 @@ fn init(ctx: &InitContext, _state_builder: &mut StateBuilder) -> InitResult<Stat
         grants: Vec::new(),
         next_offer: 0,
         next_mandate: 0,
+        #[cfg(feature = "buyer-authority")]
+        purchase_mandates: _state_builder.new_map(),
     })
 }
 
@@ -169,6 +179,11 @@ fn terms_bytes(terms: &Terms) -> Vec<u8> {
     out.extend_from_slice(terms.creator.as_ref());
     out.extend_from_slice(&terms.agent_token_id.to_le_bytes());
     out.extend_from_slice(&terms.expected_wallet_nonce.to_le_bytes());
+    append_scope_bytes(&mut out, terms);
+    out
+}
+
+fn append_scope_bytes(out: &mut Vec<u8>, terms: &Terms) {
     out.extend_from_slice(&terms.asset_hash);
     out.extend_from_slice(&terms.licensee);
     let channel = terms.channel.as_bytes();
@@ -179,7 +194,15 @@ fn terms_bytes(terms: &Terms) -> Vec<u8> {
     out.extend_from_slice(territory);
     out.extend_from_slice(&terms.run_start.timestamp_millis().to_le_bytes());
     out.extend_from_slice(&terms.run_end.timestamp_millis().to_le_bytes());
-    out
+}
+
+#[cfg(feature = "buyer-authority")]
+fn purchase_key(principal: AccountAddress, terms: &Terms) -> [u8; 32] {
+    let mut out = b"CLEARED-PURCHASE-V1\n".to_vec();
+    out.extend_from_slice(&principal.get_canonical_address().0);
+    out.extend_from_slice(&terms.creator.get_canonical_address().0);
+    append_scope_bytes(&mut out, terms);
+    ExternCryptoPrimitives.hash_sha2_256(&out).0
 }
 
 /// Recompute the digest and compare.
@@ -279,6 +302,8 @@ pub enum CreateMandateError {
     ContractSender,
     #[cfg(feature = "buyer-authority")]
     BuyerAuthority(BuyerAuthorityError),
+    #[cfg(feature = "buyer-authority")]
+    DuplicatePurchase,
 }
 
 #[receive(contract = "cleared", name = "createMandate", parameter = "CreateMandateParam", payable, error = "CreateMandateError", mutable)]
@@ -313,11 +338,21 @@ fn create_mandate(
         Address::Contract(_) => return Err(CreateMandateError::ContractSender),
     };
     #[cfg(feature = "buyer-authority")]
-    {
+    let purchase = {
+        let key = purchase_key(principal, &param.terms);
+        if let Some(id) = host.state().purchase_mandates.get(&key) {
+            let refunded = mandate_index(*id)
+                .and_then(|index| host.state().mandates.get(index))
+                .is_some_and(|mandate| mandate.refunded);
+            if !refunded {
+                return Err(CreateMandateError::DuplicatePurchase);
+            }
+        }
         let registry = host.state().registry;
         check_buyer_authority(host, &registry, principal, param.agent, param.buyer)
             .map_err(CreateMandateError::BuyerAuthority)?;
-    }
+        key
+    };
     let id = host.state().next_mandate;
     host.state_mut().mandates.push(Mandate {
         principal,
@@ -331,6 +366,8 @@ fn create_mandate(
         buyer: param.buyer,
     });
     host.state_mut().next_mandate = id + 1;
+    #[cfg(feature = "buyer-authority")]
+    let _ = host.state_mut().purchase_mandates.insert(purchase, id);
     Ok(())
 }
 
@@ -417,7 +454,7 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
     if mandate.refunded {
         return Err(RedeemError::MandateRefunded);
     }
-    if now > mandate.redeem_by {
+    if now >= mandate.redeem_by {
         return Err(RedeemError::MandateExpired);
     }
 
@@ -517,7 +554,7 @@ pub enum RefundError {
 }
 
 /// Anyone may push the refund, but the money can only go back to the principal,
-/// and only after the redemption deadline has passed unredeemed.
+/// and only at or after the unredeemed mandate's redemption deadline.
 #[receive(contract = "cleared", name = "refund", parameter = "u64", error = "RefundError", mutable)]
 fn refund(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RefundError> {
     let mandate_id: u64 = ctx
@@ -568,7 +605,7 @@ fn cancel(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), CancelErro
     let mandate_id: u64 = ctx.parameter_cursor().get().map_err(|_| CancelError::MalformedParameter)?;
     let index = mandate_index(mandate_id).ok_or(CancelError::UnknownMandate)?;
     let mandate = host.state().mandates.get(index).cloned().ok_or(CancelError::UnknownMandate)?;
-    if ctx.sender() != Address::Account(mandate.principal) {
+    if !matches!(ctx.sender(), Address::Account(sender) if sender.is_alias(&mandate.principal)) {
         return Err(CancelError::NotPrincipal);
     }
     if mandate.redeemed_offer.is_some() {
@@ -664,6 +701,22 @@ fn get_mandate(ctx: &ReceiveContext, host: &Host<State>) -> Result<Mandate, Read
         .get(index)
         .cloned()
         .ok_or(ReadError::NotFound)
+}
+
+/// Find the latest mandate for an exact scope without a transaction hash.
+/// A returned ID can refer to refunded escrow until a replacement is funded.
+#[cfg(feature = "buyer-authority")]
+#[receive(contract = "cleared", name = "getMandateByPurchase", parameter = "(AccountAddress, Terms)", return_value = "Option<MandateId>", error = "ReadError")]
+fn get_mandate_by_purchase(ctx: &ReceiveContext, host: &Host<State>) -> Result<Option<MandateId>, ReadError> {
+    let (principal, terms): (AccountAddress, Terms) = ctx
+        .parameter_cursor()
+        .get()
+        .map_err(|_| ReadError::MalformedParameter)?;
+    if !terms_well_formed(&terms) {
+        return Err(ReadError::MalformedParameter);
+    }
+    let key = purchase_key(principal, &terms);
+    Ok(host.state().purchase_mandates.get(&key).map(|id| *id))
 }
 
 #[receive(contract = "cleared", name = "getRegistry", return_value = "ContractAddress")]
@@ -784,7 +837,7 @@ fn check_buyer_authority(
     if agent.status != 0 {
         return Err(BuyerAuthorityError::Inactive);
     }
-    if agent.owner != principal {
+    if !agent.owner.is_alias(&principal) {
         return Err(BuyerAuthorityError::WrongOwner);
     }
 
