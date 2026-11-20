@@ -1,5 +1,16 @@
 # Deploying Cleared to testnet without handing over keys
 
+## Activate the campaign website
+
+The campaign website uses the buyer-authority build. The deployment commands later in this document apply to the original v1 service.
+
+1. In a clean release worktree, run `./scripts/ci.sh` to build `build/cleared_v3.wasm.v1`. Deploy that artifact to Concordium testnet and initialize a fresh instance against the CIS-8004 registry at `12802/0`. The corrected mandate storage uses a new instance. Record the module reference and confirm the instance's source module against the finalized node.
+2. In the local worktree, set `PURCHASE_DEPLOYMENT` in `site/deployments.mjs` to the new instance and module reference. Give it a new deployment ID and set `buyerAuthority: true` and `purchaseIndex: true`. Leave the previous deployment entries available for receipt verification. Build with `npm run build:site` and serve `build/site` locally.
+3. Use the local **Creator** form with an active registered creator agent to sign the first offer. Use **Campaign** with a separate agency wallet to fund a mandate for its registered delegate. Have the delegate exercise it with `scripts/exercise-mandate.mjs` and a bounded network fee. Wait for finality. In **Verify release**, check the resulting grant against the exact MP4 and intended campaign and confirm the displayed block and settlement contract.
+4. Submit the tested pin for CI and Codex review on the exact commit. Publish the reviewed build once the purchase and verification checks pass. The hosted build stays paused for new purchases until this release.
+
+## Original v1 deployment
+
 You keep the account and its keys. The browser wallet cannot deploy a module or call a
 contract entrypoint — it sends CCD and nothing else — so the deployment steps below run
 in `concordium-client`, which asks your account file (or a hardware key) to sign each

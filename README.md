@@ -13,7 +13,7 @@ npm run build:site
 python3 -m http.server 4173 --directory build/site
 ```
 
-Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders sign with Concordium Wallet for Web. New offers, funding and redemption open after a confirmed purchase on the corrected testnet instance. Licence amounts and network fees are separate.
+Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders sign with Concordium Wallet for Web. The [testnet activation procedure](DEPLOY.md#activate-the-campaign-website) covers the first purchase and when to publish the pin. Licence amounts and network fees are separate.
 
 - **Prepare cut.** Replace the soundtrack of a short H.264 MP4 with an AAC track. The assembly record lets a recipient reproduce the same bytes from the two supplied sources. Obtain rights for the resulting MP4 before releasing it.
 - **Creator offers.** Publish a scoped offer for the finished MP4 or sign a record covering rights the brand already holds. The signed record references the underlying agreement and is checked against the creator’s current finalized account keys.
