@@ -13,12 +13,18 @@ npm run build:site
 python3 -m http.server 4173 --directory build/site
 ```
 
-Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders use Concordium Wallet for Web to sign actions on `13096/0`. Licence amounts and network fees are separate.
+Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders use Concordium Wallet for Web to sign actions on `13097/0`. Licence amounts and network fees are separate.
 
 - **Prepare cut.** Replace the soundtrack of a short H.264 MP4 with an AAC track. The assembly record lets a recipient reproduce the same bytes from the two supplied sources. Obtain rights for the resulting MP4 before releasing it.
 - **Creator offers.** Publish a scoped offer for the finished MP4 or sign a record covering rights the brand already holds. The signed record references the underlying agreement and is checked against the creator’s current finalized account keys.
 - **Campaign.** Check existing rights before funding a mandate. The buyer compares live offers against the asset, creator, licensee, channel, territory, dates and cap. The named delegate exercises an approved mandate.
 - **Verify release.** Independently check a finalized grant or signed approval against the file and the brand’s own requirements. Export the approved MP4 with its evidence in one ZIP.
+
+Release automation can run the same check. Set `creator`, `licensee`, `channel`, `territory`, `start` and `endExclusive` in the brand’s own `campaign.json`. Dates use `YYYY-MM-DD` in UTC. Include `agreementRef` for signed existing rights. The command returns a nonzero exit status on refusal.
+
+```sh
+node scripts/check-release.mjs --file campaign.mp4 --brief campaign.json --evidence cleared-rights.json
+```
 
 ## Repository layout
 
@@ -41,7 +47,7 @@ cargo install cargo-concordium --version 5.0.0
 
 `ci.sh` rebuilds the v1, v2, buyer-authority and mock-registry Wasm artifacts before running the tests. The integration harness loads these binaries from disk, so running `cargo test` alone can use a stale artifact.
 
-The buyer-authority build requires an active agency-owned CIS-8004 token, a bound delegate wallet and a matching wallet nonce at funding and redemption. It also gives the funding agency an immediate cancellation path for unused escrow. Its wire format adds the registry pin, so deploy it to a separate instance. The campaign website currently uses the deployed v2 instance.
+The buyer-authority build requires an active agency-owned CIS-8004 token, a bound delegate wallet and a matching wallet nonce at funding and redemption. It also gives the funding agency an immediate cancellation path for unused escrow. Its wire format adds the registry pin. The campaign site uses the new instance at `13097/0` and can independently verify completed grants from the earlier `13096/0` instance.
 
 ## Testnet deployment, as run
 

@@ -160,6 +160,13 @@
       <aside class="panel" aria-labelledby="approval-title">
         <h2 id="approval-title">Creator approval</h2>
         <p class="panel-intro">Use a testnet account that owns the active creator agent. An offer records the price and a fingerprint of the MP4. Keep the underlying rights agreement with the project.</p>
+        <div class="well">
+          <h3>Withdraw an unsold offer</h3>
+          <form id="withdraw-offer-form">
+            <fieldset><label class="field">Offer ID <input name="offerId" inputmode="numeric" pattern="[0-9]+" required></label></fieldset>
+            <div class="actions"><button class="button button-outline" type="submit">Withdraw in wallet</button></div>
+          </form>
+        </div>
         <div class="well" id="creator-recovery" hidden>
           <h3>Offer transaction</h3>
           <p id="creator-transaction"></p>

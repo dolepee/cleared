@@ -9,9 +9,13 @@ export const LEGACY_V2_DEPLOYMENT = Object.freeze({
   buyerAuthority: false,
 });
 
-// A buyer-authority deployment is promoted here after its finalized instance
-// and registry have been verified. Imported receipts cannot add to this list.
-export const BUYER_AUTHORITY_DEPLOYMENT = null;
+export const BUYER_AUTHORITY_DEPLOYMENT = Object.freeze({
+  id: 'buyer-authority',
+  contract: Object.freeze(ContractAddress.create(13097, 0)),
+  moduleRef: 'fdcd89051b6892505107dd3e3605ffe9641523ce14d83ceebe58a340ed45207b',
+  buyerAuthority: true,
+});
 
-export const TRUSTED_DEPLOYMENTS = Object.freeze([LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT].filter(Boolean));
-export const ACTIVE_DEPLOYMENT = BUYER_AUTHORITY_DEPLOYMENT ?? LEGACY_V2_DEPLOYMENT;
+// Imported receipts cannot add to the trusted list.
+export const TRUSTED_DEPLOYMENTS = Object.freeze([LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT]);
+export const ACTIVE_DEPLOYMENT = BUYER_AUTHORITY_DEPLOYMENT;

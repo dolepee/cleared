@@ -4,10 +4,10 @@ import {
 } from '@concordium/web-sdk';
 import { serializeTypeValue } from '@concordium/web-sdk/schema';
 import {
-  CLEARED_CONTRACT, TESTNET_GENESIS, createReadClient, invokeBytes,
+  TESTNET_GENESIS, createReadClient, invokeBytes,
   readMandate, readOffers, readSnapshot,
 } from './chain.mjs';
-import { ACTIVE_DEPLOYMENT } from './deployments.mjs';
+import { ACTIVE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 
 const encoder = new TextEncoder();
 const MAX_U64 = (1n << 64n) - 1n;
@@ -281,13 +281,13 @@ export async function connectWallet(provider = globalThis.window?.concordium) {
   return { provider: connected, accounts };
 }
 
-async function sign(wallet, account, entrypoint, params, attached = 0n) {
+async function sign(wallet, account, contract, entrypoint, params, attached = 0n) {
   const provider = await testnetWallet(wallet);
   // Validate locally before any approval prompt. The identical schema gets
   // passed to the wallet so the user can inspect all transaction parameters.
   serialized(entrypoint, params);
   const txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
-    address: CLEARED_CONTRACT,
+    address: contract,
     receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
     amount: CcdAmount.fromMicroCcd(attached),
     maxContractExecutionEnergy: Energy.create(20_000n),
@@ -335,9 +335,9 @@ export async function readSellerAuthority(agentTokenId, { block, client } = {}) 
   return { ...agent, agentTokenId: token.toString(), nonce: readU64(value).toString() };
 }
 
-function entryFor(summary, entrypoint) {
+function entryFor(summary, entrypoint, contract) {
   return summary?.events?.find((entry) => entry?.tag === 'Updated' &&
-    ContractAddress.equals(entry.address, CLEARED_CONTRACT) && ReceiveName.toString(entry.receiveName) === `cleared.${entrypoint}`);
+    ContractAddress.equals(entry.address, contract) && ReceiveName.toString(entry.receiveName) === `cleared.${entrypoint}`);
 }
 
 async function countRecords(read) {
@@ -357,26 +357,27 @@ async function countRecords(read) {
   return high;
 }
 
-async function availableOffers(client, block, offerIds) {
+async function availableOffers(options, offerIds) {
   const ids = offerIds === undefined ? null : [...new Set(offerIds.map((id) => uint64(id, 'offer ID').toString()))];
   let requested = ids;
   if (!requested) {
-    const count = await countRecords(async (id) => (await readOffers([id], { client, block }))[0]);
+    const count = await countRecords(async (id) => (await readOffers([id], options))[0]);
     requireThat(count <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', 'Enter offer IDs to compare this larger catalogue.');
     requested = Array.from({ length: count }, (_value, index) => index);
   }
   requireThat(requested.length <= MAX_DISCOVERY, 'DISCOVERY_LIMIT', `Compare up to ${MAX_DISCOVERY} offers at once.`);
   const offers = [];
   for (let start = 0; start < requested.length; start += MAX_IO) {
-    offers.push(...await readOffers(requested.slice(start, start + MAX_IO), { client, block }));
+    offers.push(...await readOffers(requested.slice(start, start + MAX_IO), options));
   }
   return offers;
 }
 
-async function findCreated({ client, kind, status, entry, snapshot }) {
+async function findCreated({ client, deployment, kind, status, entry, snapshot }) {
   const isOffer = kind === 'offer';
-  const read = (id, block) => isOffer ? readOffers([id], { client, block }).then(([offer]) => offer)
-    : readMandate(id, { client, block });
+  const options = { client, deployment: deployment.id };
+  const read = (id, block) => isOffer ? readOffers([id], { ...options, block }).then(([offer]) => offer)
+    : readMandate(id, { ...options, block });
   const [before, after] = await Promise.all([
     countRecords((id) => read(id, snapshot.parentHash)),
     countRecords((id) => read(id, snapshot.block)),
@@ -408,7 +409,7 @@ async function findCreated({ client, kind, status, entry, snapshot }) {
     const hashes = [];
     for await (const summary of client.getBlockTransactionEvents(snapshot.block)) {
       if (summary?.transactionType !== 'update' || !AccountAddress.equals(summary.sender, status.outcome.summary.sender)) continue;
-      const update = entryFor(summary, entrypoint);
+      const update = entryFor(summary, entrypoint, deployment.contract);
       if (update && update.instigator?.type === 'AddressAccount' && update.amount.microCcdAmount === entry.amount.microCcdAmount &&
           Parameter.toHexString(update.message) === signature) {
         hashes.push(TransactionHash.toHexString(summary.hash));
@@ -420,7 +421,10 @@ async function findCreated({ client, kind, status, entry, snapshot }) {
   throw new PurchaseError('RECOVERY_UNAVAILABLE', 'Could not identify a unique record for this transaction. Keep the transaction reference.');
 }
 
-export function createBuyerActions(client = createReadClient()) {
+export function createBuyerActions(client = createReadClient(), deployment = ACTIVE_DEPLOYMENT) {
+  requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
+  const readOptions = { client, deployment: deployment.id };
+  const send = (wallet, account, entrypoint, params, attached) => sign(wallet, account, deployment.contract, entrypoint, params, attached);
   async function checkAuthority(terms, block) {
     try {
       const seller = await readSellerAuthority(terms.agentTokenId, { block, client });
@@ -432,8 +436,8 @@ export function createBuyerActions(client = createReadClient()) {
   }
 
   async function plan(brief, { offerIds } = {}) {
-    const snapshot = await readSnapshot({ client });
-    const offers = await availableOffers(client, snapshot.block, offerIds);
+    const snapshot = await readSnapshot(readOptions);
+    const offers = await availableOffers({ ...readOptions, block: snapshot.block }, offerIds);
     const rankings = rankOffers(brief, offers, snapshot.blockTimeMs);
     const candidates = new Map();
     for (const item of rankings.choices) {
@@ -448,7 +452,7 @@ export function createBuyerActions(client = createReadClient()) {
   async function publishOffer({ wallet, account, brief, agentTokenId, price, expiry }) {
     const creator = address(account);
     requireThat(creator === brief.creator, 'WALLET_ROLE', 'Connect the creator account in the brief to publish its offer.');
-    const { block, blockTimeMs } = await readSnapshot({ client });
+    const { block, blockTimeMs } = await readSnapshot(readOptions);
     const authority = await readSellerAuthority(agentTokenId, { block, client });
     requireThat(authority.status === 0 && authority.owner === creator, 'SELLER_AUTHORITY',
       'The connected creator does not own this active CIS-8004 agent.');
@@ -458,7 +462,7 @@ export function createBuyerActions(client = createReadClient()) {
     const microCcd = parseCcd(price);
     requireThat(microCcd > 0n, 'INVALID_INPUT', 'The offer price must be greater than zero.');
     const terms = await buildTerms(brief, agentTokenId, authority.nonce);
-    const txHash = await sign(wallet, creator, 'createOffer', {
+    const txHash = await send(wallet, creator, 'createOffer', {
       terms: schemaTerms(terms), price: microCcd.toString(), expiry: iso(expiresAt),
     });
     return { txHash, terms, price: microCcd.toString(), expiry: expiresAt.toString() };
@@ -483,7 +487,7 @@ export function createBuyerActions(client = createReadClient()) {
     const chosen = checked.selected;
     requireThat(chosen && chosen.id === selection?.selected?.id && sameBrief(chosen.terms, brief),
       'OFFER_CHANGED', 'The eligible offer changed. Review the latest offers before funding.');
-    const { block, blockTimeMs } = await readSnapshot({ block: checked.snapshot, client });
+    const { block, blockTimeMs } = await readSnapshot({ ...readOptions, block: checked.snapshot });
     const deadline = timestamp(redeemBy, 'redemption deadline');
     requireThat(deadline > BigInt(blockTimeMs) && deadline <= BigInt(chosen.expiry) && deadline <= brief.runEnd,
       'INVALID_INPUT', 'The redemption deadline must be in the future and within the approved offer and campaign.');
@@ -497,63 +501,63 @@ export function createBuyerActions(client = createReadClient()) {
     requireThat(AccountAddress.toBase58(delegateInfo.accountAddress) === agent,
       'WALLET_ROLE', 'Use the delegate’s primary account address rather than an alias.');
     const params = { terms: schemaTerms(chosen.terms), agent, redeem_by: iso(deadline) };
-    if (ACTIVE_DEPLOYMENT.buyerAuthority) params.buyer = await checkBuyerAuthority({ token: buyerTokenId, principal, agent, block });
-    const txHash = await sign(wallet, principal, 'createMandate', params, cap);
+    if (deployment.buyerAuthority) params.buyer = await checkBuyerAuthority({ token: buyerTokenId, principal, agent, block });
+    const txHash = await send(wallet, principal, 'createMandate', params, cap);
     return { txHash, principal, delegate: agent, cap: cap.toString(), redeemBy: deadline.toString() };
   }
 
   async function revokeOffer({ wallet, account, offerId }) {
     const creator = address(account);
     const id = uint64(offerId, 'offer ID');
-    const { block } = await readSnapshot({ client });
-    const [offer] = await readOffers([id], { client, block });
+    const { block } = await readSnapshot(readOptions);
+    const [offer] = await readOffers([id], { ...readOptions, block });
     requireThat(offer?.terms.creator === creator && offer.active && offer.purchasedBy === null,
       'OFFER_CHANGED', 'Only the creator can revoke an active, unsold offer.');
-    return { txHash: await sign(wallet, creator, 'revokeOffer', id), offerId: id.toString() };
+    return { txHash: await send(wallet, creator, 'revokeOffer', id), offerId: id.toString() };
   }
 
   async function redeem({ wallet, account, mandateId, offerIds }) {
     const agent = address(account);
     const id = uint64(mandateId, 'mandate ID');
-    const { block, blockTimeMs } = await readSnapshot({ client });
-    const record = await readMandate(id, { client, block });
+    const { block, blockTimeMs } = await readSnapshot(readOptions);
+    const record = await readMandate(id, { ...readOptions, block });
     requireThat(record?.agent === agent, 'WALLET_ROLE', 'Connect the delegate named in this mandate.');
     requireThat(record.redeemedOffer === null && !record.refunded && BigInt(record.redeemBy) > BigInt(blockTimeMs),
       'MANDATE_CLOSED', 'This mandate has closed. Check its grant or refund status.');
     const selection = await plan({ ...record.terms, capMicroCcd: record.maxPrice }, { offerIds });
     requireThat(selection.selected, 'NO_MATCH', 'No active offer matches this mandate within its cap.');
-    const current = await readMandate(id, { client, block: selection.snapshot });
+    const current = await readMandate(id, { ...readOptions, block: selection.snapshot });
     requireThat(current?.redeemedOffer === null && !current.refunded &&
       BigInt(current.redeemBy) > BigInt(Math.max(Date.now(), blockTimeMs)),
       'MANDATE_CLOSED', 'This mandate closed before the wallet request.');
-    if (ACTIVE_DEPLOYMENT.buyerAuthority) await checkBuyerAuthority({
+    if (deployment.buyerAuthority) await checkBuyerAuthority({
       token: current.buyerTokenId, nonce: current.buyerWalletNonce,
       principal: current.principal, agent, block: selection.snapshot,
     });
     const offerId = uint64(selection.selected.id, 'offer ID');
-    const txHash = await sign(wallet, agent, 'redeem', [id, offerId]);
+    const txHash = await send(wallet, agent, 'redeem', [id, offerId]);
     return { txHash, mandateId: id.toString(), offerId: offerId.toString() };
   }
 
   async function refund({ wallet, account, mandateId }) {
     const principal = address(account);
     const id = uint64(mandateId, 'mandate ID');
-    const { block, blockTimeMs } = await readSnapshot({ client });
-    const record = await readMandate(id, { client, block });
+    const { block, blockTimeMs } = await readSnapshot(readOptions);
+    const record = await readMandate(id, { ...readOptions, block });
     requireThat(record?.principal === principal, 'WALLET_ROLE', 'Connect the agency that funded this mandate to request its refund.');
     requireThat(record.redeemedOffer === null && !record.refunded && BigInt(record.redeemBy) <= BigInt(blockTimeMs),
       'REFUND_UNAVAILABLE', 'Only unused mandates can be refunded after their redemption deadline.');
-    return { txHash: await sign(wallet, principal, 'refund', id), mandateId: id.toString() };
+    return { txHash: await send(wallet, principal, 'refund', id), mandateId: id.toString() };
   }
 
   async function cancel({ wallet, account, mandateId }) {
-    requireThat(ACTIVE_DEPLOYMENT.buyerAuthority, 'CANCEL_UNAVAILABLE', 'This deployment returns unused escrow after its deadline.');
+    requireThat(deployment.buyerAuthority, 'CANCEL_UNAVAILABLE', 'This deployment returns unused escrow after its deadline.');
     const principal = address(account);
     const id = uint64(mandateId, 'mandate ID');
-    const record = await readMandate(id, { client });
+    const record = await readMandate(id, readOptions);
     requireThat(record?.principal === principal, 'WALLET_ROLE', 'Connect the agency that funded this mandate.');
     requireThat(record.redeemedOffer === null && !record.refunded, 'MANDATE_CLOSED', 'This mandate has already closed.');
-    return { txHash: await sign(wallet, principal, 'cancel', id), mandateId: id.toString() };
+    return { txHash: await send(wallet, principal, 'cancel', id), mandateId: id.toString() };
   }
 
   async function checkTransaction({ txHash, entrypoint }) {
@@ -569,9 +573,9 @@ export function createBuyerActions(client = createReadClient()) {
     if (status.status !== 'finalized') return { status: 'pending', txHash: hash };
     const summary = status.outcome.summary;
     requireThat(summary && TransactionHash.toHexString(summary.hash) === hash, 'INVALID_TRANSACTION', 'Testnet did not return this transaction.');
-    const snapshot = await readSnapshot({ client, block: status.outcome.blockHash });
+    const snapshot = await readSnapshot({ ...readOptions, block: status.outcome.blockHash });
     if (summary.transactionType === 'failed') return { status: 'rejected', txHash: hash, reason: summary.rejectReason?.tag ?? 'Rejected' };
-    const entry = entryFor(summary, entrypoint);
+    const entry = entryFor(summary, entrypoint, deployment.contract);
     requireThat(summary.transactionType === 'update' && entry && entry.instigator?.type === 'AddressAccount' &&
       AccountAddress.equals(entry.instigator.address, summary.sender), 'INVALID_TRANSACTION',
     'The reference does not identify a direct update of this Cleared action.');
@@ -582,7 +586,7 @@ export function createBuyerActions(client = createReadClient()) {
     requireThat(kind === 'offer' || kind === 'mandate', 'INVALID_INPUT', 'Choose an offer or mandate transaction.');
     const transaction = await checkTransaction({ txHash, entrypoint: kind === 'offer' ? 'createOffer' : 'createMandate' });
     if (transaction.status !== 'finalized') return transaction;
-    const record = await findCreated({ client, kind, status: transaction.statusDetail, entry: transaction.entry, snapshot: transaction.snapshot });
+    const record = await findCreated({ client, deployment, kind, status: transaction.statusDetail, entry: transaction.entry, snapshot: transaction.snapshot });
     return { status: 'finalized', txHash: transaction.txHash, blockHash: transaction.blockHash, id: record.id, record };
   }
 
