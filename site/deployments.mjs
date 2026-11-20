@@ -16,7 +16,7 @@ export const BUYER_AUTHORITY_DEPLOYMENT = Object.freeze({
   buyerAuthority: true,
 });
 
-// Set this after a purchase has finalized on the corrected deployment.
+// Set the pin in a local release candidate. Publish that candidate after the test purchase in DEPLOY.md.
 export const PURCHASE_DEPLOYMENT = null;
 export const DEFAULT_DEPLOYMENT = PURCHASE_DEPLOYMENT ?? BUYER_AUTHORITY_DEPLOYMENT;
 
