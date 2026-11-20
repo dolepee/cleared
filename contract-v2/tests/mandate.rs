@@ -11,7 +11,7 @@
 //! Rotation is exercised against the fixture, which is why the writeup labels it
 //! fixture evidence.
 
-use cleared::{Grant, Mandate, Offer, Terms};
+use cleared_v2::{Grant, Mandate, Offer, Terms};
 use concordium_std::{Deserial, Serial};
 use concordium_smart_contract_testing::*;
 use concordium_smart_contract_testing::{ContractInvokeError, ContractInvokeSuccess};
@@ -22,7 +22,7 @@ const AGENCY: AccountAddress = AccountAddress([2; 32]);
 const AGENT: AccountAddress = AccountAddress([3; 32]);
 const STRANGER: AccountAddress = AccountAddress([4; 32]);
 
-const CLEARED_WASM: &str = "../build/cleared.wasm.v1";
+const CLEARED_WASM: &str = "../build/cleared_v2.wasm.v1";
 const REGISTRY_WASM: &str = "../build/mock_registry.wasm.v1";
 
 const PRICE: u64 = 1_000_000; // 1 CCD in microCCD
