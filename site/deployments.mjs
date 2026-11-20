@@ -16,10 +16,17 @@ export const BUYER_AUTHORITY_DEPLOYMENT = Object.freeze({
   buyerAuthority: true,
 });
 
-export const PURCHASE_DEPLOYMENT = Object.freeze({
+const ORIGINAL_PURCHASE_DEPLOYMENT = Object.freeze({
   id: 'campaign-purchase',
   contract: Object.freeze(ContractAddress.create(13099, 0)),
   moduleRef: '8ae7275ef0a7ec343b0a94e758509999dcee71e110c5639508cf680a29705d86',
+  buyerAuthority: true,
+  purchaseIndex: true,
+});
+export const PURCHASE_DEPLOYMENT = Object.freeze({
+  id: 'keyed-campaign-purchase',
+  contract: Object.freeze(ContractAddress.create(13103, 0)),
+  moduleRef: '88cd62c1066be71a0d44abb3ed5c5d2337b4b95a6281f3b8679ca2bc2fb975a9',
   buyerAuthority: true,
   purchaseIndex: true,
 });
@@ -27,6 +34,6 @@ export const DEFAULT_DEPLOYMENT = PURCHASE_DEPLOYMENT ?? BUYER_AUTHORITY_DEPLOYM
 
 // Imported receipts cannot add to the trusted list.
 export const TRUSTED_DEPLOYMENTS = Object.freeze([
-  LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT,
+  LEGACY_V2_DEPLOYMENT, BUYER_AUTHORITY_DEPLOYMENT, ORIGINAL_PURCHASE_DEPLOYMENT,
   ...(PURCHASE_DEPLOYMENT ? [PURCHASE_DEPLOYMENT] : []),
 ]);
