@@ -7,11 +7,13 @@ import { ContractAddress } from '@concordium/web-sdk';
 import { decodeGrant, canonicalTerms } from './cleared-v2-codec.mjs';
 
 const CONTRACT = 13096n;
-const OFFER = 6n;
-const MANDATE = 4n;
-const PURCHASE_TX = '304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb';
+const OFFER = BigInt(process.env.OFFER ?? '6');
+const MANDATE = BigInt(process.env.MANDATE ?? '4');
+const PURCHASE_TX = process.env.PURCHASE_TX ?? '304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb';
+const CLIP_PATH = process.env.CLIP ?? 'demo/assets/clip.mp4';
+const STAGE = process.env.STAGE ?? 'evidence/v2/selection-stage.json';
 
-const stage = JSON.parse(readFileSync('evidence/v2/selection-stage.json', 'utf8'));
+const stage = JSON.parse(readFileSync(STAGE, 'utf8'));
 const escrow = JSON.parse(readFileSync('evidence/v2/escrow.json', 'utf8'));
 const flow = JSON.parse(readFileSync('evidence/v2/flow.json', 'utf8'));
 const redeemRun = JSON.parse(readFileSync('evidence/v2/redeem.json', 'utf8'));
@@ -25,7 +27,7 @@ const r = await client.invokeContract(
 );
 const grant = decodeGrant(r.returnValue);
 
-const clip = readFileSync('demo/assets/clip.mp4');
+const clip = readFileSync(CLIP_PATH);
 const clipHash = createHash('sha256').update(clip).digest('hex');
 if (clipHash !== grant.assetHash) throw new Error('grant asset hash is not the shipped clip');
 
@@ -39,10 +41,10 @@ const bundle = {
   termsDigest: grant.termsDigest,
   grant: JSON.parse(stringify(grant)),
   media: {
-    name: 'demo/assets/clip.mp4',
+    name: CLIP_PATH,
     sha256: clipHash,
     bytes: clip.length,
-    note: 'Self-made synthetic clip owned by the build team; not filmed, not third-party footage.',
+    note: 'Original synthetic creative owned by the build team: eight seconds, generated, not filmed and not third-party footage.',
   },
   licenseeName: 'Shadow Demo Agency Ltd',
   purchaseTx: PURCHASE_TX,

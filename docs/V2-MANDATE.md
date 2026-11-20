@@ -84,6 +84,14 @@ depend on it.
   touched.
 * No MCP, no LLM, no editing claims. One clip, one licence, one receipt.
 
+## Creative
+
+`demo/assets/v2-demo-creative.mp4` — eight seconds, 1,570,487 bytes, original
+synthetic creative owned by the build team (branch `codex/v2-demo-creative` at
+`8c6c030`), SHA-256
+`47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c`. The grant
+binds these exact bytes.
+
 ## Live selection run
 
 `scripts/agent-select.mjs` reads every offer, compares each against the mandate's
@@ -98,8 +106,24 @@ redeems the cheapest eligible one. Run against mandate 4 over offers 0–6:
 | 5 | 2.0 CCD | over cap |
 | 6 | 1.0 CCD | eligible, chosen |
 
-Purchase `304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb`
-(mandate 4, offer 6, asset hash = the shipped clip).
+Run against mandate 5 over offers 0-10 with the creative bound:
+
+| Offer | Price | Verdict |
+| --- | --- | --- |
+| 0, 3, 6 | 1.0 CCD | sold |
+| 1, 4, 7 | 0.6 CCD | wrong territory |
+| 2, 5 | 2.0 CCD | different asset |
+| 8 | 2.0 CCD | over cap |
+| 9 | 1.0 CCD | eligible, chosen |
+
+Purchase `f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba`
+(mandate 5, offer 9). Every decision read is pinned to one finalized block, named
+in the selector's output.
+
+Before signing, the selector re-reads the mandate live and refuses if it is
+already redeemed, refunded or expired. Exercised on mandate 6 against offer 10:
+the pinned read said eligible, the live read said expired, and the run ended
+`refuse before signing` with no transaction.
 
 ## Testnet evidence
 
