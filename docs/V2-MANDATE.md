@@ -84,6 +84,23 @@ depend on it.
   touched.
 * No MCP, no LLM, no editing claims. One clip, one licence, one receipt.
 
+## Live selection run
+
+`scripts/agent-select.mjs` reads every offer, compares each against the mandate's
+approved terms and cap, prints a verdict per offer, then (with `--execute`)
+redeems the cheapest eligible one. Run against mandate 4 over offers 0–6:
+
+| Offer | Price | Verdict |
+| --- | --- | --- |
+| 0, 3 | 1.0 CCD | sold |
+| 1, 4 | 0.6 CCD | wrong territory |
+| 2 | 2.0 CCD | different asset |
+| 5 | 2.0 CCD | over cap |
+| 6 | 1.0 CCD | eligible, chosen |
+
+Purchase `304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb`
+(mandate 4, offer 6, asset hash = the shipped clip).
+
 ## Testnet evidence
 
 Contract `13096/0`, module
