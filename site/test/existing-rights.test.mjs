@@ -100,6 +100,16 @@ test('blocks a different asset or campaign, including an altered agreement refer
     { code: 'INVALID_SIGNATURE' });
 });
 
+test('a replacement between 100 and 128 MiB reaches the authenticated file mismatch', async () => {
+  const evidence = await sign();
+  const replacement = Object.defineProperty(new Blob(['a replaced ad']), 'size', { value: 101 * 1024 * 1024 });
+  await assert.rejects(verifyExistingRights({ ...scope, file: replacement, evidence }, { client: nodeClient() }),
+    { code: 'FILE_MISMATCH' });
+  const tooLarge = Object.defineProperty(new Blob(['a replaced ad']), 'size', { value: 129 * 1024 * 1024 });
+  await assert.rejects(verifyExistingRights({ ...scope, file: tooLarge, evidence }, { client: nodeClient() }),
+    { code: 'INVALID_INPUT' });
+});
+
 test('fails closed after creator key rotation or when chain credentials are unavailable', async () => {
   const evidence = await sign();
   const rotatedKeys = nodeClient({ credentials: rotated });
