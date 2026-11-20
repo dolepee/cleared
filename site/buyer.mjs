@@ -8,6 +8,7 @@ import {
   readMandate, readOffers, readSnapshot,
 } from './chain.mjs';
 import { ACTIVE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { MAX_LICENSEE_BYTES } from './limits.mjs';
 
 const encoder = new TextEncoder();
 const MAX_U64 = (1n << 64n) - 1n;
@@ -140,7 +141,7 @@ export function parseCcd(value) {
 }
 
 export async function validateBrief({ creator, assetHash, licensee, channel, territory, start, endExclusive, cap }) {
-  const licenseeName = label(licensee, 'the brand or licensee name', 160);
+  const licenseeName = label(licensee, 'the brand or licensee name', MAX_LICENSEE_BYTES);
   const brief = {
     creator: address(creator, 'creator account address'),
     assetHash: hashField(assetHash, 'the creative'),

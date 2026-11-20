@@ -1,10 +1,10 @@
 import { AccountAddress, BlockHash, verifyMessageSignature } from '@concordium/web-sdk';
 import { createReadClient, TESTNET_GENESIS, VerificationError } from './chain.mjs';
 import { sha256Hex } from './buyer.mjs';
+import { MAX_LICENSEE_BYTES, MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 
 export const EXISTING_RIGHTS_FORMAT = 'cleared.existing-rights/1';
 const encoder = new TextEncoder();
-const MAX_FILE_BYTES = 100 * 1024 * 1024;
 const scopeFields = ['creator', 'licensee', 'channel', 'territory', 'agreementRef'];
 
 function requireThat(condition, code, message) {
@@ -39,7 +39,7 @@ function scope(input) {
   requireThat(start < endExclusive, 'INVALID_INPUT', 'The exclusive end date must come after the start.');
   return {
     creator: account(input.creator),
-    licensee: field(input.licensee, 'the licensee name', 128),
+    licensee: field(input.licensee, 'the licensee name', MAX_LICENSEE_BYTES),
     channel: field(input.channel, 'the channel', 32),
     territory: field(input.territory, 'the territory', 32),
     start,
@@ -71,8 +71,8 @@ function message(terms) {
 }
 
 async function fileHash(file) {
-  requireThat(file instanceof Blob && file.size > 0 && file.size <= MAX_FILE_BYTES,
-    'INVALID_INPUT', 'Choose a nonempty ad file no larger than 100 MiB.');
+  requireThat(file instanceof Blob && file.size > 0 && file.size <= MAX_RELEASE_FILE_BYTES,
+    'INVALID_INPUT', 'Choose a nonempty ad file no larger than 128 MiB.');
   return sha256Hex(await file.arrayBuffer());
 }
 

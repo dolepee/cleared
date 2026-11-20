@@ -4,6 +4,7 @@ import { readMandate } from './chain.mjs';
 import { ACTIVE_DEPLOYMENT } from './deployments.mjs';
 import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
 import { verifyEvidence } from './release-evidence.mjs';
+import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -59,7 +60,7 @@ function values(form) {
 function validateMedia(file) {
   if (!(file instanceof File) || !file.size) throw new Error('Choose the MP4 for this campaign.');
   if (!/\.mp4$/i.test(file.name)) throw new Error('Choose a file ending in .mp4.');
-  if (file.size > 128 * 1024 * 1024) throw new Error('Choose an MP4 up to 128 MB for browser verification.');
+  if (file.size > MAX_RELEASE_FILE_BYTES) throw new Error('Choose an MP4 up to 128 MiB for browser verification.');
 }
 
 function formatCcd(amount) {
