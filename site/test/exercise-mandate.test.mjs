@@ -9,7 +9,7 @@ import {
   Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
   getEnergyCost,
 } from '@concordium/web-sdk';
-import { DEFAULT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT } from '../deployments.mjs';
+import { DEFAULT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '../deployments.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { createJournal, runMandate } from '../../scripts/exercise-mandate.mjs';
@@ -23,6 +23,9 @@ const deposit = {
 const mandateId = '4';
 const offerId = '8';
 const fakeHash = '3f'.repeat(32);
+const explicitTarget = { deployment: DEFAULT_DEPLOYMENT.id };
+const originalPurchase = TRUSTED_DEPLOYMENTS.find(({ id }) => id === 'campaign-purchase');
+const addressLabel = ({ contract }) => `${contract.index}/${contract.subindex}`;
 const basePayload = {
   address: DEFAULT_DEPLOYMENT.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
   amount: CcdAmount.zero(), maxContractExecutionEnergy: Energy.create(20_000n),
@@ -75,7 +78,7 @@ test('default inspection runs through the approved redemption call with no signe
   });
   assert.equal(outcome.status, 'ready');
   assert.equal(outcome.deployment, DEFAULT_DEPLOYMENT.id);
-  assert.equal(outcome.contract, '13099/0');
+  assert.equal(outcome.contract, addressLabel(DEFAULT_DEPLOYMENT));
   assert.equal(outcome.offerId, offerId);
   assert.equal(outcome.capMicroCcd, '1500000');
   assert.equal(await journal.read(mandateId), null);
@@ -84,13 +87,13 @@ test('default inspection runs through the approved redemption call with no signe
 test('wrong network, malformed ID and invalid redemption request cannot reach the signer', async (t) => {
   const { journal } = await workspace(t);
   const deps = { client: {}, journal, prepare: () => assert.fail('invalid operation must not sign') };
-  await assert.rejects(runMandate({ mandate: '18446744073709551616', execute: true }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: '18446744073709551616', execute: true }, {
     ...deps, ops: fakeOps(),
   }), { code: 'INVALID_MANDATE_ID' });
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute: true }, {
     ...deps, ops: fakeOps({ selectedChain: async () => '00'.repeat(32) }),
   }), { code: 'WRONG_NETWORK' });
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute: true }, {
     ...deps, ops: fakeOps({ redeem: ({ wallet, account }) => wallet.sendTransaction(account, 2, {
       ...basePayload, amount: CcdAmount.fromMicroCcd(1n),
     }, [4n, 8n]) }),
@@ -142,12 +145,12 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
     },
   };
   // This covers the execution allowance but omits the transaction overhead.
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.009131' }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute: true, signerPath, maxFee: '0.009131' }, {
     client, journal, executionEnabled: true, ops: fakeOps(),
   }), { code: 'NETWORK_FEE_BUDGET_EXCEEDED' });
   assert.equal(await journal.read(mandateId), null);
   // The former fixed allowance exceeds this budget. The exact quotation fits.
-  const outcome = await runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.010' }, {
+  const outcome = await runMandate({ ...explicitTarget, mandate: mandateId, execute: true, signerPath, maxFee: '0.010' }, {
     client, journal, executionEnabled: true,
     ops: fakeOps({ checkTransaction: async ({ txHash }) => {
       assert.equal(txHash, signedHash);
@@ -158,6 +161,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   const text = await readFile(join(directory, 'state', entry), 'utf8');
   assert.equal(outcome.status, 'finalized');
   assert.equal(outcome.txHash, signedHash);
+  assert.equal(JSON.parse(text).contract, addressLabel(DEFAULT_DEPLOYMENT));
   assert.equal(outcome.maximumFeeAtQuoteMicroCcd, expectedEnergy.toString());
   assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${signedHash}`);
   assert.equal(broadcasts, 1);
@@ -167,7 +171,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
 
 test('fee preflight fails closed before opening the signer or journaling', async (t) => {
   const { journal } = await workspace(t);
-  const request = { mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
+  const request = { ...explicitTarget, mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
   const options = { journal, executionEnabled: true, ops: fakeOps() };
   for (const [simulate, code] of [
     [async () => { throw Error('node offline'); }, 'FEE_PREFLIGHT_UNAVAILABLE'],
@@ -185,7 +189,7 @@ test('fee preflight fails closed before opening the signer or journaling', async
 
 test('execution checks available balance and the finalized account before loading a signer', async (t) => {
   const { journal } = await workspace(t);
-  const request = { mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
+  const request = { ...explicitTarget, mandate: mandateId, execute: true, signerPath: '/never/open', maxFee: '1' };
   const accountInfo = {
     accountAddress: delegate, accountAmount: CcdAmount.fromCcd(10),
     accountNonce: SequenceNumber.create(1), accountAvailableBalance: CcdAmount.fromCcd(10),
@@ -220,6 +224,7 @@ test('duplicate numeric IDs and module references stay scoped to explicitly sele
   const otherJournal = createJournal(join(directory, 'state'), another);
   await claimInterruptedAttempt(journal, Date.now() + 60_000);
   const request = { mandate: mandateId, execute: true, maxFee: '1' };
+  await assert.rejects(runMandate(request, { journal, client: {}, ops: fakeOps() }), { code: 'DEPLOYMENT_REQUIRED' });
   await assert.rejects(runMandate(request, { deployments, journal, client: {}, ops: fakeOps() }), { code: 'DEPLOYMENT_REQUIRED' });
   await assert.rejects(runMandate({ ...request, deployment: 'unknown' }, { deployments, journal, client: {}, ops: fakeOps() }),
     { code: 'UNKNOWN_DEPLOYMENT' });
@@ -263,6 +268,29 @@ test('an explicitly selected legacy mandate can be inspected or recovered withou
   assert.equal(recovered.txHash, fakeHash);
 });
 
+test('the original purchase pin still reconciles a pre-promotion module-only journal', async (t) => {
+  const { directory, journal } = await workspace(t);
+  assert.equal(addressLabel(originalPurchase), '13099/0');
+  const stateDir = join(directory, 'state');
+  const previous = createJournal(stateDir, originalPurchase);
+  await previous.begin({
+    network: 'testnet', moduleRef: originalPurchase.moduleRef, mandateId, offerId,
+    txHash: fakeHash, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+  });
+  assert.deepEqual(await readdir(stateDir), [`${originalPurchase.moduleRef}-${mandateId}.json`]);
+  assert.equal(await journal.read(mandateId), null);
+  const result = await runMandate({ mandate: mandateId, deployment: originalPurchase.id }, {
+    journal: previous, client: {}, prepare: () => assert.fail('recovery must not sign'),
+    ops: fakeOps({ checkTransaction: async ({ txHash }) => {
+      assert.equal(txHash, fakeHash);
+      return { status: 'finalized', blockHash: BlockHash.toHexString(block), parameter: encodePurchaseCall('redeem', [4n, 8n]) };
+    } }),
+  });
+  assert.equal(result.status, 'finalized');
+  assert.equal(result.contract, '13099/0');
+  assert.equal(result.txHash, fakeHash);
+});
+
 test('ambiguous broadcasts and simultaneous operators reconcile one stored hash without another send', async (t) => {
   const { journal } = await workspace(t);
   let broadcasts = 0;
@@ -273,8 +301,8 @@ test('ambiguous broadcasts and simultaneous operators reconcile one stored hash 
     prepare: async () => ({ hash: fakeHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
   };
   const first = await Promise.all([
-    runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, deps),
-    runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, deps),
+    runMandate({ ...explicitTarget, mandate: mandateId, execute: true, maxFee: '1' }, deps),
+    runMandate({ ...explicitTarget, mandate: mandateId, execute: true, maxFee: '1' }, deps),
   ]);
   assert.ok(first.every((item) => item.status === 'uncertain' && item.txHash === fakeHash));
   const second = await runMandate({ mandate: mandateId }, {
@@ -289,10 +317,10 @@ test('ambiguous broadcasts and simultaneous operators reconcile one stored hash 
 test('execution requires duplicate protection and an explicit network-fee budget', async (t) => {
   const { journal } = await workspace(t);
   const deps = { client: {}, journal, ops: fakeOps(), prepare: () => assert.fail('unapproved execution must not sign') };
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute: true, maxFee: '1' }, {
     ...deps, executionEnabled: false,
   }), { code: 'CAMPAIGN_PURCHASE_GUARD_REQUIRED' });
-  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+  await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute: true }, {
     ...deps, executionEnabled: true,
   }), { code: 'NETWORK_FEE_BUDGET_REQUIRED' });
 });
@@ -300,6 +328,7 @@ test('execution requires duplicate protection and an explicit network-fee budget
 async function claimInterruptedAttempt(journal, expiresAt) {
   assert.equal(await journal.begin({
     network: 'testnet', moduleRef: DEFAULT_DEPLOYMENT.moduleRef, mandateId, offerId,
+    contract: addressLabel(DEFAULT_DEPLOYMENT),
     txHash: fakeHash, expiresAt: new Date(expiresAt).toISOString(),
   }), true);
 }
@@ -322,7 +351,7 @@ test('a crash before broadcast can be retried only after a finalized post-expiry
     journal, finalityChecks: 1, executionEnabled: true,
     prepare: async () => ({ hash: newHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
   };
-  const command = { mandate: mandateId, execute: true, maxFee: '1', retry: true };
+  const command = { ...explicitTarget, mandate: mandateId, execute: true, maxFee: '1', retry: true };
   assert.equal((await runMandate(command, deps)).status, 'uncertain');
   assert.equal(broadcasts, 0);
   finalizedTime += 1;
@@ -350,7 +379,7 @@ test('a finalized rejection exposes paid retry only with explicit execution and 
     journal, ops, executionEnabled: true, finalityChecks: 1,
     prepare: async () => ({ hash: newHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
   };
-  const request = { mandate: mandateId, execute: true, maxFee: '1' };
+  const request = { ...explicitTarget, mandate: mandateId, execute: true, maxFee: '1' };
   assert.equal((await runMandate(request, deps)).retryAvailable, true);
   assert.equal(broadcasts, 0);
   const returned = await runMandate({ ...request, retry: true }, {
@@ -366,7 +395,7 @@ test('a settled mandate can return its verified brand link on a clean machine', 
   const { journal } = await workspace(t);
   const record = { ...deposit, redeemedOffer: offerId };
   const snapshot = { blockTimeMs: Date.now() };
-  const outcome = await runMandate({ mandate: mandateId, execute: true }, {
+  const outcome = await runMandate({ ...explicitTarget, mandate: mandateId, execute: true }, {
     client: {}, journal, prepare: () => assert.fail('brand recovery cannot sign'),
     ops: fakeOps({
       read: async () => ({ record, snapshot }),
