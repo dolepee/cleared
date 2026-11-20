@@ -233,7 +233,16 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   const revision = states.campaignRevision;
   const input = values(form);
   validateMedia(input.file);
-  const covered = await existingEvidence(input, input.existingTx);
+  let covered;
+  let scopeChanged = false;
+  try {
+    covered = await existingEvidence(input, input.existingTx);
+  } catch (error) {
+    // A changed file or scope can need a new offer. Keep network errors and
+    // corrupt evidence as stops so Cleared cannot spend while coverage is unknown.
+    if (!['FILE_MISMATCH', 'SCOPE_MISMATCH'].includes(error.code)) throw error;
+    scopeChanged = true;
+  }
   if (revision !== states.campaignRevision) return;
   if (covered) {
     states.covered = releaseRecord(covered, input);
@@ -242,7 +251,9 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     setNotice('campaign-status', 'Covered · 0 CCD in new licence payments.');
     return;
   }
-  if (!input.cap) throw new Error('Set a cap to look for a new licence, or supply evidence of existing rights.');
+  if (!input.cap) throw new Error(scopeChanged
+    ? 'The supplied evidence does not cover this file and scope. Set a cap to compare new offers.'
+    : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
   const plan = await buyer.plan(brief);
   if (revision !== states.campaignRevision) return;
@@ -253,7 +264,8 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     return;
   }
   states.campaign = { brief, plan };
-  byId('decision-summary').textContent = `Offer ${plan.selected.id} matches the approved scope at ${formatCcd(plan.selected.price)}. The wallet will show the separate network fee.`;
+  const quote = `Offer ${plan.selected.id} matches at ${formatCcd(plan.selected.price)}. The wallet will show the separate network fee.`;
+  byId('decision-summary').textContent = scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
   byId('fund-controls').hidden = false;
   setNotice('campaign-status');
 });
