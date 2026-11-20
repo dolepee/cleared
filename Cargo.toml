@@ -1,3 +1,3 @@
 [workspace]
-members = ["contract", "mock-registry"]
+members = ["contract", "contract-v2", "mock-registry"]
 resolver = "2"

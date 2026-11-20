@@ -1,0 +1,200 @@
+# Cleared v2 — delegated purchase
+
+Status: spike, testnet only. Branch `feat/v2-mandate`. The live preview, contract
+13087 and registry token 1294 are untouched.
+
+This is a separate workspace member (`contract-v2/`, package `cleared-v2`, built
+to `build/cleared_v2.wasm.v1`). `contract/` keeps the v1 `purchase` ABI that the
+Node service still calls, and both test suites run in CI. Merging this branch is
+not a release until the service is wired to v2 deliberately.
+
+## What changed
+
+V1 let a buyer purchase an offer with a single shared signer. V2 splits the buyer
+side into an **agency** that funds a single-use mandate and an **agent** that may
+redeem exactly one matching offer inside terms the agency approved.
+
+* Agency: `createMandate(terms, agent, redeemBy)` payable. Escrow equals the cap.
+  The caller is the principal and the only address that can be refunded.
+* Creator: `createOffer(terms, price, expiry)`. The caller must be the creator in
+  the terms, and the contract recomputes the terms digest before storing it.
+* Agent: `redeem(mandateId, offerId)`. Sender must be the mandate's agent. The
+  offer must reproduce every field of the approved terms, sit at or below the cap,
+  and be live. In the same execution the contract reads the seller's CIS-8004
+  agent (owner, active, wallet nonce) before paying.
+* Anyone: `refund(mandateId)` after `redeemBy`, paying the principal only.
+
+Reads: `getGrant(offerId)`, `getOffer(offerId)`, `getMandate(mandateId)`,
+`getRegistry()`, `probe(tokenId)`.
+
+## Two clocks
+
+`redeemBy` lives on the mandate: how long the agency's money may be claimed.
+`runStart`/`runEnd` live in the terms: when the ad may run. They are separate
+fields and never interchangeable. Refund opens only after `redeemBy`.
+
+## Terms document — `cleared.terms/1`
+
+```
+"CLEAREDTERMS1\n"      14 bytes
+version                u8   = 1
+creator                32   raw account address
+agent_token_id         u64  little-endian
+expected_wallet_nonce  u64  little-endian
+asset_hash             32
+licensee               32
+channel_len            u32  little-endian
+channel                UTF-8
+territory_len          u32  little-endian
+territory              UTF-8
+run_start_ms           u64  little-endian
+run_end_ms             u64  little-endian
+```
+
+SHA-256 over exactly those bytes is `terms_digest`. Price, expiry, principal and
+agent are outside the digest on purpose: one creator-approved document can back
+several offers at different prices and several agencies' mandates.
+
+Known-good vector (tests use it): creator `01`×32, tokenId 1, nonce 1, asset
+`07`×32, licensee `09`×32, channel `paid-social`, territory `EU`, run 1000 →
+2592000000, digest
+`b40832d08af3e0bb33ec41e12db993a897615a0d1806883c744deba59e0bb369`.
+
+## Grant
+
+`offerId, mandateId, principal, agent, creator, agentTokenId,
+expectedWalletNonce, licensee, assetHash, termsDigest, channel, territory,
+runStart, runEnd, paid, grantedAt`.
+
+The seller token id and pinned nonce travel with the grant so a verifier can
+rebuild the digest from `getGrant` alone, without a second read at a different
+block. The offer is not returned: it is mutable state, and a verifier should not
+depend on it.
+
+## What this build does not claim
+
+* **No buyer agent token.** Redemption ties the signer to the mandate's `agent`
+  account address. There is no CIS-8004 record and no wallet pin on the buyer
+  side. The guarantee is a named delegate, one redemption, capped and
+  deadline-bounded.
+* **Role separation is address separation.** The testnet accounts are
+  build-team credentials from one seed.
+* **Rotation is fixture evidence.** The mock registry rotates the seller and
+  proves new purchases fail while completed grants still read; token 1294 was not
+  touched.
+* No MCP, no LLM, no editing claims. One clip, one licence, one receipt.
+
+## Creative
+
+`demo/assets/v2-demo-creative.mp4` — eight seconds, 1,570,487 bytes, original
+synthetic creative owned by the build team (branch `codex/v2-demo-creative` at
+`8c6c030`), SHA-256
+`47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c`. The grant
+binds these exact bytes.
+
+## Live selection run
+
+`scripts/agent-select.mjs` reads every offer, compares each against the mandate's
+approved terms and cap, prints a verdict per offer, then (with `--execute`)
+redeems the cheapest eligible one. Run against mandate 4 over offers 0–6:
+
+| Offer | Price | Verdict |
+| --- | --- | --- |
+| 0, 3 | 1.0 CCD | sold |
+| 1, 4 | 0.6 CCD | wrong territory |
+| 2 | 2.0 CCD | different asset |
+| 5 | 2.0 CCD | over cap |
+| 6 | 1.0 CCD | eligible, chosen |
+
+Run against mandate 5 over offers 0-10 with the creative bound:
+
+| Offer | Price | Verdict |
+| --- | --- | --- |
+| 0, 3, 6 | 1.0 CCD | sold |
+| 1, 4, 7 | 0.6 CCD | wrong territory |
+| 2, 5 | 2.0 CCD | different asset |
+| 8 | 2.0 CCD | over cap |
+| 9 | 1.0 CCD | eligible, chosen |
+
+Purchase `f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba`
+(mandate 5, offer 9). The selector reads one finalized state and evaluates
+offer expiry as of that block. To reproduce the decision before purchase,
+run the selector without `--execute`. It needs no signing key.
+
+```sh
+node scripts/agent-select.mjs --mandate 5 --from 7 --to 9 \
+  --block 00e7c85227aeec8bab2e1443cbf64dad4613b475d57bd4e149a6e5adb64b0d8e
+```
+
+Before signing, the selector re-reads the mandate live and refuses if it is
+already redeemed, refunded or expired. Exercised on mandate 6 against offer 10:
+the pinned read said eligible, the live read said expired, and the run ended
+`refuse before signing` with no transaction.
+
+## Testnet evidence
+
+Contract `13096/0`, module
+`a975493e9f2141ec98379363d628540e8eb8880c71c6b147ef326164409b2fa1`.
+
+| Case | Result | Tx |
+| --- | --- | --- |
+| Grant bound to the shipped MP4 | success | `79869c0868698145dbe90b047d2b2d3f89aa4c7896a11dea9dc57673f9b3d11f` |
+| Wrong territory, cheaper offer (fixture rejection) | refused, node reason -11 `TermsMismatch` | `2bb74809453948730a81019264536a304a6bf7855f3472c8bd69b2fdb3b40736` |
+| Over cap (fixture rejection) | refused, node reason -12 `PriceAboveCap` | `e778bd07e4ffd5e5fcec8dfcbd4d0b97f2ecca47684abc9a175a4fe48302192d` |
+| Replay of a redeemed mandate | refused, node reason -5 `AlreadyRedeemed` | `179cb2d2be398229e11bda8e89421e61fadf27c4fac5348d845fda1d90807147` |
+| Refund after deadline | principal paid, caller not | `5ba955cc757353d97ab2020123ac911b7168eb113b51650657d637370f846e5e` |
+| Redeem after refund | refused, node reason -6 `MandateRefunded` | `f78167473a59fc133a2645435e383d5dc7dc6a7fc1ce770698ec9ab75cf77027` |
+
+The values are the finalized node's own reject reasons, not the contract's codes.
+A contract rejection arrives as `-(code + 1)`, so codes 10, 11, 4 and 5 read as
+-11, -12, -5 and -6. The wrong-territory and over-cap runs are staged fixture
+rejections: they exist to prove the guard refuses and were never purchase
+attempts, and `verify/bundle.json` marks both with `fixture: true` alongside each
+`nodeReject` value.
+
+Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
+untouched before a valid redemption.
+
+## Verify the release
+
+Run `npm ci` from the repository root. The following command reads the
+finalized grant from a Concordium testnet node and checks the delivered file
+and approved terms. Supply the creator account and intended campaign from
+your own brief. The end date is exclusive and the dates are UTC.
+
+```sh
+node scripts/verify-release.mjs --bundle verify/bundle.json \
+  --file demo/assets/v2-demo-creative.mp4 \
+  --creator 2yABXbKLU6g1MukCqSCorvkXPwBqS8Q569ze9fSVDiApLf1E5q \
+  --licensee 'Shadow Demo Agency Ltd' --channel paid-social --territory EU \
+  --start 2026-12-01 --end-exclusive 2026-12-31
+```
+
+`verify/index.html` is static and dependency-free. Load `verify/bundle.json` and
+the delivered file.
+
+The browser checks only the files you supply. It recomputes the
+document digest, rebuilds the digest from the grant fields, checks the grant
+against the document, re-encodes the creator address in Concordium's display form
+and hashes the file you actually have. It never contacts a node, resolves
+`13096/0` or reads a block, so a pass means the two artefacts you supplied agree
+with each other — not that the grant exists on chain or that its purchase is
+final. The receiver can type their own expected licensee, channel, territory and
+run window. Blank fields are reported as unchecked. Use the command above to
+verify the grant directly on testnet.
+
+## Media evidence
+
+Two files, and they are not interchangeable.
+
+`demo/assets/clip.mp4` is a three-second title card (5,913 bytes, sha256
+`a6f5294e…d943`), committed as **fixture evidence only**: a small, stable file
+whose bytes can be hashed and compared. The early evidence runs (offers 0–3,
+mandates 0–3) bind it. It is not a licensed asset and nothing should present it
+as one.
+
+`demo/assets/v2-demo-creative.mp4` is the eight-second creative bound to the live
+selection run, described under **Creative** above. It is owned by the build team
+and generated, not filmed, so it is also not the client's creator-approved
+footage. If the owner has an original creator-approved video that differs from
+both, staging it against the v2 contract is still open work.
