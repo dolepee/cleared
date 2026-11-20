@@ -13,18 +13,39 @@ npm run build:site
 python3 -m http.server 4173 --directory build/site
 ```
 
-Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders use Concordium Wallet for Web to sign actions on `13097/0`. Licence amounts and network fees are separate.
+Open `http://localhost:4173`. The site is static and reads Concordium testnet directly. The MP4 and signed rights documents are processed on the device. Creators and agency wallet holders sign with Concordium Wallet for Web. New funding and redemption open once the corrected testnet instance is pinned. Licence amounts and network fees are separate.
 
 - **Prepare cut.** Replace the soundtrack of a short H.264 MP4 with an AAC track. The assembly record lets a recipient reproduce the same bytes from the two supplied sources. Obtain rights for the resulting MP4 before releasing it.
 - **Creator offers.** Publish a scoped offer for the finished MP4 or sign a record covering rights the brand already holds. The signed record references the underlying agreement and is checked against the creator’s current finalized account keys.
 - **Campaign.** Check existing rights before funding a mandate. The buyer compares live offers against the asset, creator, licensee, channel, territory, dates and cap. The named delegate exercises an approved mandate.
 - **Verify release.** Independently check a finalized grant or signed approval against the file and the brand’s own requirements. Export the approved MP4 with its evidence in one ZIP.
 
+Current releases require an unexpired campaign window. Historical verification is available for finalized purchase records and keeps release export disabled. A signed approval is checked against the creator’s latest finalized account keys again at download. The ZIP fingerprints the bytes it includes and records the finalized verification block. Paid receipts also identify the settlement deployment. To check an older package that predates those fields, supply its purchase transaction hash or the original signed approval directly and verify the campaign again.
+
 Release automation can run the same check. Set `creator`, `licensee`, `channel`, `territory`, `start` and `endExclusive` in the brand’s own `campaign.json`. Dates use `YYYY-MM-DD` in UTC. Include `agreementRef` for signed existing rights. The command returns a nonzero exit status on refusal.
 
 ```sh
 node scripts/check-release.mjs --file campaign.mp4 --brief campaign.json --evidence cleared-rights.json
 ```
+
+## Registered delegate
+
+The corrected buyer-authority build allows one funded or settled mandate per agency and exact file scope. The same licence can be funded again after returning unused escrow. A browser records its approval before opening the wallet. Use **Recorded approvals** to restore the transaction or mandate after a disconnect. An uncertain cancellation stays with that mandate while other mandates are available.
+
+The operator can inspect a mandate from the repository root without a key.
+
+```sh
+node scripts/exercise-mandate.mjs --mandate "$CLEARED_MANDATE_ID"
+```
+
+On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Set `CLEARED_AGENT_SIGNER_JSON` to a private `0600` JSON file outside the repo with `network` set to `testnet`, the delegate `address` and its test-only `signingKey` in hexadecimal.
+
+```sh
+node scripts/exercise-mandate.mjs --mandate "$CLEARED_MANDATE_ID" --execute \
+  --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "$CLEARED_AGENT_FEE_BUDGET_CCD"
+```
+
+The operator compares maximum transaction energy against the explicit fee budget at finalized exchange rates. The licence escrow is separate. It records the signed hash before sending and returns the brand verification path after finality. A repeat run checks the existing hash without resubmitting.
 
 ## Repository layout
 
@@ -47,7 +68,7 @@ cargo install cargo-concordium --version 5.0.0
 
 `ci.sh` rebuilds the v1, v2, buyer-authority and mock-registry Wasm artifacts before running the tests. The integration harness loads these binaries from disk, so running `cargo test` alone can use a stale artifact.
 
-The buyer-authority build requires an active agency-owned CIS-8004 token, a bound delegate wallet and a matching wallet nonce at funding and redemption. It also gives the funding agency an immediate cancellation path for unused escrow. Its wire format adds the registry pin. The campaign site uses the new instance at `13097/0` and can independently verify completed grants from the earlier `13096/0` instance.
+The buyer-authority build requires an active agency-owned CIS-8004 token, a bound delegate wallet and a matching wallet nonce at funding and redemption. It also gives the funding agency an immediate cancellation path for unused escrow. Its wire format adds the registry pin. The campaign site can independently verify completed grants from the earlier `13096/0` and `13097/0` instances.
 
 ## Testnet deployment, as run
 

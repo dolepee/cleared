@@ -10,24 +10,15 @@ import {
   TransactionHash,
 } from '@concordium/web-sdk';
 import { ACTIVE_DEPLOYMENT, TESTNET_REGISTRY, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { checkReleaseWindow, ensure, normalizeRightsScope, utcDay, VerificationError } from './rights-scope.mjs';
+
+export { VerificationError } from './rights-scope.mjs';
 
 export const TESTNET_NODE = 'https://grpc.testnet.concordium.com:20000';
 export const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 export const CLEARED_CONTRACT = ACTIVE_DEPLOYMENT.contract;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
-
-export class VerificationError extends Error {
-  constructor(code, message, options) {
-    super(message, options);
-    this.name = 'VerificationError';
-    this.code = code;
-  }
-}
-
-function ensure(condition, code, message) {
-  if (!condition) throw new VerificationError(code, message);
-}
 
 export function createReadClient() {
   const url = new URL(TESTNET_NODE);
@@ -180,15 +171,6 @@ function canonicalTerms(grant) {
     u64(grant.runStartMs),
     u64(grant.runEndMs),
   ]);
-}
-
-function calendarDay(value) {
-  ensure(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value), 'INVALID_INPUT',
-    'Enter campaign dates as YYYY-MM-DD.');
-  const date = new Date(`${value}T00:00:00Z`);
-  ensure(Number.isFinite(+date) && date.toISOString().slice(0, 10) === value, 'INVALID_INPUT',
-    'Enter a valid campaign date.');
-  return BigInt(+date);
 }
 
 function displayDay(milliseconds) {
@@ -361,6 +343,8 @@ export async function getFinalizedGrant(tx, { client = createReadClient() } = {}
     'INVALID_PROOF', 'The grant belongs to a different redemption.');
   ensure(grant.runStartMs < grant.runEndMs && await sha256(canonicalTerms(grant)) === toHex(grant.termsDigest),
     'INVALID_PROOF', 'The approved terms do not match the finalized grant.');
+  ensure(grant.grantedAt < grant.runEndMs, 'INVALID_PROOF',
+    'The grant was issued at or after the end of the approved licence period.');
   const transfers = summary.events.filter((event) => event?.tag === 'Transferred' && ContractAddress.equals(event.from, pin.contract));
   const creatorPayment = transfers[0];
   const remainder = transfers[1];
@@ -400,36 +384,33 @@ export async function getFinalizedGrant(tx, { client = createReadClient() } = {}
     runEnd: displayDay(grant.runEndMs),
     runStartMs: String(grant.runStartMs),
     runEndMs: String(grant.runEndMs),
+    grantedAtMs: String(grant.grantedAt),
+    latestFinalizedTimeMs: consensus.lastFinalizedTime?.getTime?.(),
     paidMicroCcd: String(grant.paid),
     feeMicroCcd: String(summary.cost),
     refundMicroCcd: String(remainder?.amount.microCcdAmount ?? 0n),
   };
 }
 
-export async function verifyRelease({ tx, file, creator, licensee, channel, territory, start, endExclusive }, options) {
+export async function verifyRelease({ tx, file, ...brief }, options = {}) {
   ensure(file instanceof Blob && file.size > 0, 'INVALID_INPUT', 'Choose the ad file to verify.');
-  ensure([creator, licensee, channel, territory].every((value) => typeof value === 'string' && value.trim()),
-    'INVALID_INPUT', 'Enter the creator account and the intended campaign.');
-  let expectedCreator;
-  try {
-    expectedCreator = AccountAddress.toBase58(AccountAddress.fromBase58(creator.trim()));
-  } catch (error) {
-    throw new VerificationError('INVALID_INPUT', 'Enter the creator’s valid Concordium account address.', { cause: error });
-  }
-  const from = calendarDay(start);
-  const until = calendarDay(endExclusive);
-  ensure(from < until, 'INVALID_INPUT', 'Campaign end must be after its start.');
+  const { creator, licensee, channel, territory, start, endExclusive } = normalizeRightsScope(brief);
+  const from = utcDay(start);
+  const until = utcDay(endExclusive);
   const grant = await getFinalizedGrant(tx, options);
+  await options.confirmPacket?.(grant);
   const [fileHash, licenseeHash] = await Promise.all([
     file.arrayBuffer().then(sha256),
     sha256(encoder.encode(licensee)),
   ]);
   ensure(fileHash === grant.assetHash, 'FILE_MISMATCH', 'This file differs from the ad approved in the grant.');
-  ensure(expectedCreator === grant.creator, 'SCOPE_MISMATCH', 'The grant came from a different creator account.');
+  ensure(creator === grant.creator, 'SCOPE_MISMATCH', 'The grant came from a different creator account.');
   ensure(licenseeHash === grant.licenseeHash, 'SCOPE_MISMATCH', 'The requested licensee differs from the grant.');
   ensure(channel === grant.channel, 'SCOPE_MISMATCH', 'The requested channel is outside the approved scope.');
   ensure(territory === grant.territory, 'SCOPE_MISMATCH', 'The requested territory is outside the approved scope.');
   ensure(from >= BigInt(grant.runStartMs) && until <= BigInt(grant.runEndMs), 'SCOPE_MISMATCH',
     'The campaign dates exceed the approved licence period.');
-  return { ...grant, licensee };
+  ensure(BigInt(grant.grantedAtMs) < until, 'SCOPE_MISMATCH', 'The grant was issued after the requested campaign ended.');
+  checkReleaseWindow(until, { ...options, chainTimeMs: grant.latestFinalizedTimeMs });
+  return { ...grant, licensee, mode: options.mode ?? 'release' };
 }

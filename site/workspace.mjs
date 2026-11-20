@@ -1,19 +1,20 @@
-import { zipSync, strToU8 } from 'fflate';
 import { createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
 import { readMandate } from './chain.mjs';
-import { ACTIVE_DEPLOYMENT } from './deployments.mjs';
+import { ACTIVE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
-import { verifyEvidence } from './release-evidence.mjs';
+import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
+import { packageAssembly, packageRelease } from './release-package.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
+import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
 const hours = 3_600_000;
 const query = new URLSearchParams(location.search);
 const states = { campaign: null, covered: null, campaignRevision: 0, mandate: null, release: null, releaseRevision: 0, videoUrl: null, cut: null, cutRevision: 0 };
-const volatilePending = new Map();
 const explorer = (tx) => `https://ccdexplorer.io/testnet/transaction/${tx}`;
 const hashIsValid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const journal = () => createApprovalJournal(localStorage);
 
 function selectView(view) {
   const views = ['campaign', 'creator', 'release', 'cut'];
@@ -53,8 +54,10 @@ function details(id, entries) {
 }
 
 function values(form) {
-  return Object.fromEntries(Array.from(new FormData(form), ([key, value]) =>
+  const input = Object.fromEntries(Array.from(new FormData(form), ([key, value]) =>
     [key, typeof value === 'string' ? value.trim().normalize('NFC') : value]));
+  for (const field of form.querySelectorAll('input[type="file"][name]')) input[field.name] = field.files?.[0];
+  return input;
 }
 
 function validateMedia(file) {
@@ -78,65 +81,38 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
-async function packageFiles(file, record, recordName) {
-  const media = new Uint8Array(await file.arrayBuffer());
-  const zip = zipSync({ 'campaign.mp4': media, [recordName]: strToU8(JSON.stringify(record, null, 2)) }, { level: 0 });
-  return new Blob([zip], { type: 'application/zip' });
-}
-
 function releaseRecord(result, input) {
   return { ...result, file: input.file, scope: {
     creator: input.creator, licensee: input.licensee, channel: input.channel,
     territory: input.territory, start: input.start, endExclusive: input.endExclusive,
+    ...(input.agreementRef ? { agreementRef: input.agreementRef } : {}),
   } };
 }
 
-function packageRelease(release) {
-  const receipt = {
-    format: 'cleared.release/1', network: 'concordium-testnet', evidence: release.evidence,
-    assetHash: release.proof.assetHash, scope: release.scope,
-    ...(release.authorization ? { authorization: release.authorization } : { purchaseTx: release.proof.tx }),
-  };
-  return packageFiles(release.file, receipt, 'cleared-rights.json');
-}
-
-function updateTransactionLink(id, hash) {
+function transactionLink(hash) {
   const link = document.createElement('a');
   link.href = explorer(hash);
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   link.textContent = `View ${hash.slice(0, 12)}… on CCDExplorer`;
-  byId(id).replaceChildren(link);
+  return link;
 }
 
-function pendingKey(group) { return `cleared.${ACTIVE_DEPLOYMENT.id}.pending.${group}`; }
-function getPending(group) {
-  if (volatilePending.has(group)) return volatilePending.get(group);
+function pendingApprovals(group) {
   try {
-    const saved = JSON.parse(localStorage.getItem(pendingKey(group)));
-    const allowed = group === 'creator' ? ['offer', 'revokeOffer'] : ['mandate', 'redeem', 'refund', 'cancel'];
-    return hashIsValid(saved?.txHash) && allowed.includes(saved?.kind) ? saved : null;
-  } catch {
-    return null;
-  }
-}
-
-function showPending(group, record) {
-  byId(`${group}-recovery`).hidden = !record;
-  if (record) {
-    updateTransactionLink(`${group}-transaction`, record.txHash);
-    byId(`resume-${group}`).hidden = false;
-  }
-}
-
-function ensureStorage(group) {
-  const key = `${pendingKey(group)}.available`;
-  try {
-    localStorage.setItem(key, 'true');
-    localStorage.removeItem(key);
-  } catch {
-    throw new Error('Allow site storage before signing so Cleared can recover the transaction after a reload.');
-  }
+    const records = journal().list(group);
+    for (const deployment of TRUSTED_DEPLOYMENTS) {
+      const key = `cleared.${deployment.id}.pending.${group}`;
+      try {
+        const previous = JSON.parse(localStorage.getItem(key));
+        const allowed = group === 'creator' ? ['offer', 'revokeOffer'] : ['mandate', 'redeem', 'refund', 'cancel'];
+        if (hashIsValid(previous?.txHash) && allowed.includes(previous.kind)) {
+          records.push({ ...previous, previousKey: key, deployment: deployment.id, description: 'Previous transaction' });
+        }
+      } catch { /* An unreadable legacy record does not block current mandates. */ }
+    }
+    return records;
+  } catch { return []; }
 }
 
 function action(control, status, callback) {
@@ -165,38 +141,45 @@ async function getWallet(expected) {
   return { wallet: provider, account: expected || (accounts.includes(selected) ? selected : accounts[0]) };
 }
 
-async function track(group, kind, signed) {
-  const record = { kind, txHash: signed.txHash };
-  try { localStorage.setItem(pendingKey(group), JSON.stringify(record)); }
-  catch { volatilePending.set(group, record); }
-  showPending(group, record);
-  await resume(group);
-}
-
-async function withWalletAction(group, execute) {
-  const run = async () => {
-    const pending = getPending(group);
-    if (pending) {
-      showPending(group, pending);
-      throw new Error('Check the submitted transaction before signing another one.');
-    }
-    ensureStorage(group);
-    return execute();
+async function withWalletAction(group, { description, subject }, execute) {
+  let record;
+  const beforeApproval = async (intent) => {
+    const key = await approvalKey(intent, subject ?? intent.targetId ?? intent.parameter);
+    const reserve = () => {
+      try { record = journal().reserve({ key, group, intent, description }); }
+      catch (error) {
+        if (error.name === 'SecurityError' || error.name === 'QuotaExceededError') {
+          throw new Error('Allow site storage to recover this approval after a wallet disconnect.');
+        }
+        throw error;
+      }
+    };
+    if (navigator.locks) await navigator.locks.request(key, reserve);
+    else reserve();
+    showRecoveries(group);
   };
-  return navigator.locks ? navigator.locks.request(pendingKey(group), run) : run();
+
+  let signed;
+  try { signed = await execute(beforeApproval); }
+  catch (error) {
+    if (!record) throw error;
+    showRecoveries(group);
+    throw new Error('The wallet did not return a transaction reference. Use the recorded approval to check what happened.');
+  }
+  if (!record) throw new Error('This operation needs an approval record before the wallet opens.');
+  try { record = journal().attach(record, signed.txHash) ?? record; }
+  catch {
+    throw new Error(`The approval was recorded. Keep transaction ${signed.txHash} for recovery.`);
+  }
+  showRecoveries(group);
+  return resume(group, record);
 }
 
-async function evidenceFrom(input) {
-  if (!(input instanceof File) || !input.size) return null;
-  if (input.size > 262_144) throw new Error('Choose a signed approval JSON file up to 256 KB.');
-  try { return JSON.parse(await input.text()); }
-  catch { throw new Error('The signed approval file is not valid JSON.'); }
-}
-
-async function existingEvidence(input, tx) {
+async function existingEvidence(input, tx, mode = 'release') {
   validateMedia(input.file);
-  const evidence = await evidenceFrom(input.authorization);
-  return verifyEvidence({ ...input, tx, evidence });
+  if (input.authorization && tx) throw new Error('Choose either a purchase transaction or a rights evidence file.');
+  const evidence = await parseEvidenceAttachment(input.authorization);
+  return verifyEvidence({ ...input, tx, evidence }, { mode });
 }
 
 function listOffers(plan) {
@@ -256,7 +239,8 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     ? 'The supplied evidence does not cover this file and scope. Set a cap to compare new offers.'
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
-  const plan = await buyer.plan(brief);
+  const offerIds = input.offerIds ? input.offerIds.split(',').map((id) => id.trim()) : undefined;
+  const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision) return;
   listOffers(plan);
   if (!plan.selected) {
@@ -265,83 +249,112 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     return;
   }
   states.campaign = { brief, plan };
-  const quote = `Offer ${plan.selected.id} matches at ${formatCcd(plan.selected.price)}. The wallet will show the separate network fee.`;
+  const quote = `Offer ${plan.selected.id} currently matches at ${formatCcd(plan.selected.price)}. The mandate authorizes one exact-scope offer up to ${formatCcd(brief.capMicroCcd)}. Network fees are separate.`;
   byId('decision-summary').textContent = scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
-  byId('fund-controls').hidden = false;
-  setNotice('campaign-status');
+  byId('fund-controls').hidden = !ACTIVE_DEPLOYMENT.purchaseIndex;
+  setNotice('campaign-status', ACTIVE_DEPLOYMENT.purchaseIndex ? '' : 'Offer comparison is available. Funding opens on the updated testnet deployment.');
 });
 
 const coveredButton = byId('download-covered');
 coveredButton.addEventListener('click', action(coveredButton, 'campaign-status', async () => {
   const release = states.covered;
   if (!release) throw new Error('Verify the existing rights first.');
-  const zip = await packageRelease(release);
+  let zip;
+  try { zip = await packageRelease(release); }
+  catch (error) {
+    if (states.covered === release) clearCampaign();
+    throw error;
+  }
   if (states.covered !== release) throw new Error('The brief changed. Check it again before downloading.');
   download(zip, 'cleared-release.zip');
   setNotice('campaign-status', 'Release package created · 0 CCD in new licence payments.');
 }));
 
-handleForm('fund-form', 'campaign-status', (form) => withWalletAction('campaign', async () => {
+handleForm('fund-form', 'campaign-status', async (form) => {
+  if (!ACTIVE_DEPLOYMENT.purchaseIndex) throw new Error('Funding requires the updated testnet deployment.');
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
   const { brief, plan } = current;
   const useWallet = await getWallet();
   if (states.campaign !== current) throw new Error('The brief changed while the wallet was opening. Check it again.');
   const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runEnd));
-  await track('campaign', 'mandate', await buyer.fundMandate({
-    ...useWallet, ...values(form), brief, plan, redeemBy: expiry,
-  }));
-  setNotice('campaign-status', 'Wallet submitted the mandate. Its state appears under Rights decision.');
-}));
+  const outcome = await withWalletAction('campaign', { description: 'Fund mandate', subject: purchaseScope(brief) },
+    (beforeApproval) => buyer.fundMandate({ ...useWallet, ...values(form), brief, plan, redeemBy: expiry,
+      beforeApproval: (intent) => {
+        if (states.campaign !== current) throw new Error('The brief changed. Check the current offers before approving.');
+        return beforeApproval(intent);
+      },
+    }));
+  if (outcome?.status === 'finalized') setNotice('campaign-status', `Mandate ${outcome.id} confirmed under Rights decision.`);
+  else setNotice('campaign-status', 'Review the approval status under Rights decision.');
+});
 
 async function showMandate(id) {
   const mandate = await readMandate(id);
   states.mandate = mandate;
   byId('mandate-controls').hidden = !mandate;
   byId('mandate-details').hidden = !mandate;
+  byId('delegate-handoff').hidden = true;
   if (!mandate) throw new Error('No mandate with this ID is finalized.');
   const isOpen = mandate.redeemedOffer === null && !mandate.refunded;
-  const expired = Date.now() > Number(mandate.redeemBy);
+  const expired = Date.now() >= Number(mandate.redeemBy);
   details('mandate-details', [
     ['Mandate', mandate.id], ['Agency', mandate.principal], ['Delegate', mandate.agent],
     ...(mandate.buyerTokenId == null ? [] : [['Registered buyer agent', mandate.buyerTokenId], ['Buyer wallet nonce', mandate.buyerWalletNonce]]),
     ['Escrow cap', formatCcd(mandate.maxPrice)],
     ['State', mandate.refunded ? 'Refunded' : mandate.redeemedOffer !== null ? `Redeemed · offer ${mandate.redeemedOffer}` : expired ? 'Expired' : 'Open'],
   ]);
-  byId('redeem-button').hidden = !isOpen || expired;
+  byId('redeem-button').hidden = !isOpen || expired || !ACTIVE_DEPLOYMENT.purchaseIndex;
   byId('cancel-button').hidden = !isOpen || !ACTIVE_DEPLOYMENT.buyerAuthority;
   byId('refund-button').hidden = !isOpen || !expired || ACTIVE_DEPLOYMENT.buyerAuthority;
+  byId('delegate-handoff').hidden = !isOpen || expired || !ACTIVE_DEPLOYMENT.purchaseIndex;
   byId('mandate-form').elements.mandateId.value = mandate.id;
   setNotice('mandate-status');
 }
 
 handleForm('mandate-form', 'mandate-status', (form) => showMandate(values(form).mandateId));
 
+const copyDelegate = byId('copy-delegate-command');
+copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', async () => {
+  if (!states.mandate || byId('delegate-handoff').hidden) throw new Error('Look up an open mandate first.');
+  const command = `node scripts/exercise-mandate.mjs --mandate ${states.mandate.id}`;
+  if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
+  else { setNotice('mandate-status', command); return; }
+  setNotice('mandate-status', 'Inspection command copied. It reads this mandate without signing.');
+}));
+
 for (const kind of ['redeem', 'refund', 'cancel']) {
   const button = byId(`${kind}-button`);
-  button.addEventListener('click', action(button, 'mandate-status', () => withWalletAction('campaign', async () => {
+  button.addEventListener('click', action(button, 'mandate-status', async () => {
+    if (kind === 'redeem' && !ACTIVE_DEPLOYMENT.purchaseIndex) throw new Error('Redemption requires the updated testnet deployment.');
     const mandate = states.mandate;
     if (!mandate) throw new Error('Look up the mandate first.');
     const useWallet = await getWallet(kind === 'redeem' ? mandate.agent : mandate.principal);
-    await track('campaign', kind, await buyer[kind]({ ...useWallet, mandateId: mandate.id }));
-  })));
+    await withWalletAction('campaign', { description: `${kind} mandate ${mandate.id}`, subject: mandate.id },
+      (beforeApproval) => buyer[kind]({ ...useWallet, mandateId: mandate.id, beforeApproval: (intent) => {
+        if (states.mandate?.id !== mandate.id) throw new Error('The selected mandate changed. Check it before approving.');
+        return beforeApproval(intent);
+      } }));
+  }));
 }
 
-handleForm('creator-form', 'creator-status', (form) => withWalletAction('creator', async () => {
+handleForm('creator-form', 'creator-status', async (form) => {
   const input = values(form);
   validateMedia(input.file);
   const useWallet = await getWallet();
   const brief = await validateBrief({ ...input, creator: useWallet.account, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
-  await track('creator', 'offer', await buyer.publishOffer({
-    ...useWallet, ...input, brief, expiry: Date.now() + Number(input.expiryHours) * hours,
-  }));
-}));
+  await withWalletAction('creator', { description: 'Publish creator offer', subject: [...purchaseScope(brief), input.price] },
+    (beforeApproval) => buyer.publishOffer({
+      ...useWallet, ...input, brief, expiry: Date.now() + Number(input.expiryHours) * hours, beforeApproval,
+    }));
+});
 
-handleForm('withdraw-offer-form', 'creator-status', (form) => withWalletAction('creator', async () => {
+handleForm('withdraw-offer-form', 'creator-status', async (form) => {
   const { offerId } = values(form);
   const useWallet = await getWallet();
-  await track('creator', 'revokeOffer', await buyer.revokeOffer({ ...useWallet, offerId }));
-}));
+  await withWalletAction('creator', { description: `Withdraw offer ${offerId}`, subject: offerId },
+    (beforeApproval) => buyer.revokeOffer({ ...useWallet, offerId, beforeApproval }));
+});
 
 const signExisting = byId('sign-existing');
 signExisting.addEventListener('click', action(signExisting, 'creator-status', async () => {
@@ -354,53 +367,101 @@ signExisting.addEventListener('click', action(signExisting, 'creator-status', as
   setNotice('creator-status', 'Approval signed. Send the JSON and original MP4 to the brand.');
 }));
 
-async function resume(group) {
-  const record = getPending(group);
-  const notice = group === 'creator' ? 'creator-status' : 'mandate-status';
-  if (!record) throw new Error('There is no submitted transaction to check.');
-  const { txHash, kind } = record;
-  const outcome = kind === 'offer' || kind === 'mandate'
-    ? await buyer.recoverCreation({ txHash, kind })
-    : await buyer.checkTransaction({ txHash, entrypoint: kind });
-  if (outcome.status === 'pending') {
-    setNotice(notice, 'Waiting for Concordium finality. Check again before signing anything else.');
-    return;
-  }
-  if (getPending(group)?.txHash === txHash) {
-    volatilePending.delete(group);
-    try { localStorage.removeItem(pendingKey(group)); }
-    catch { /* The submitted hash remains visible for manual recovery. */ }
-  }
-  if (outcome.status === 'rejected') {
-    setNotice(notice, `Concordium rejected the transaction (${outcome.reason}). Review the transaction details before retrying.`, true);
-    return;
-  }
-  if (kind === 'offer') {
-    byId('creator-offer').hidden = false;
-    details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
-  } else if (kind === 'mandate') {
-    byId('fund-controls').hidden = true;
-    await showMandate(outcome.id);
-  } else if (kind === 'redeem') {
-    byId('mandate-controls').hidden = true;
+function recoveryNotice(group) { return group === 'creator' ? 'creator-status' : 'mandate-status'; }
+
+function showRecoveries(group) {
+  const records = pendingApprovals(group);
+  byId(`${group}-recovery`).hidden = records.length === 0;
+  byId(`${group}-recovery-list`).replaceChildren(...records.map((record) => {
+    const row = document.createElement('li');
+    const label = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = record.description;
+    label.append(title, document.createElement('br'), record.txHash
+      ? transactionLink(record.txHash) : 'Waiting for a transaction reference');
+    const button = document.createElement('button');
+    button.className = 'button button-outline';
+    button.type = 'button';
+    button.textContent = 'Check outcome';
+    button.addEventListener('click', action(button, recoveryNotice(group), () => resume(group, record)));
+    row.append(label, button);
+    return row;
+  }));
+}
+
+function showTransactionResult(notice, message, txHash, brandLink = false) {
+  setNotice(notice, message);
+  if (!hashIsValid(txHash)) return;
+  byId(notice).append(' ', transactionLink(txHash));
+  if (brandLink) {
     const release = document.createElement('a');
     release.className = 'text-link';
     release.href = `/workspace/?view=release&tx=${txHash}`;
     release.textContent = 'Open the brand release check';
-    byId(`${group}-transaction`).append(' · ', release);
-  } else if (states.mandate) {
-    await showMandate(states.mandate.id);
+    byId(notice).append(' · ', release);
   }
-  byId(`resume-${group}`).hidden = true;
-  setNotice(notice, 'Finalized on Concordium testnet.');
 }
 
-for (const group of ['campaign', 'creator']) {
-  const button = byId(`resume-${group}`);
-  const notice = group === 'campaign' ? 'mandate-status' : 'creator-status';
-  button.addEventListener('click', action(button, notice, () => resume(group)));
-  showPending(group, getPending(group));
+async function resume(group, record) {
+  const notice = recoveryNotice(group);
+  const deploymentId = record.intent?.deployment ?? record.deployment;
+  const deployment = TRUSTED_DEPLOYMENTS.find(({ id }) => id === deploymentId);
+  if (!deployment) throw new Error('This approval’s testnet deployment is unavailable.');
+  const readBuyer = deployment === ACTIVE_DEPLOYMENT ? buyer : createBuyerActions(undefined, deployment);
+  const kind = record.intent?.kind ?? record.kind;
+  const outcome = record.intent
+    ? await readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash })
+    : kind === 'offer' || kind === 'mandate'
+      ? await readBuyer.recoverCreation({ txHash: record.txHash, kind })
+      : await readBuyer.checkTransaction({ txHash: record.txHash, entrypoint: kind });
+
+  const txHash = outcome.txHash ?? record.txHash;
+  if (outcome.status === 'pending') {
+    const message = outcome.existingMandateId == null
+      ? 'Concordium has not confirmed this approval yet. Keep the record and check again.'
+      : `Mandate ${outcome.existingMandateId} already covers this scope. Concordium has not confirmed this approval’s transaction reference.`;
+    showTransactionResult(notice, message, txHash);
+    return outcome;
+  }
+  if (!['expired', 'rejected', 'finalized'].includes(outcome.status)) {
+    throw new Error('Concordium did not confirm an outcome for this approval. Keep the recovery record.');
+  }
+
+  if (record.previousKey) {
+    const previous = JSON.parse(localStorage.getItem(record.previousKey));
+    if (previous?.txHash === record.txHash) localStorage.removeItem(record.previousKey);
+  } else journal().clear(record);
+  showRecoveries(group);
+
+  if (outcome.status === 'expired') {
+    const message = outcome.existingMandateId == null
+      ? 'The approval expired and no matching transaction finalized. You can check the brief and approve again.'
+      : `This approval expired. Mandate ${outcome.existingMandateId} already covers this scope. Look it up before proceeding.`;
+    setNotice(notice, message);
+    return outcome;
+  }
+  if (outcome.status === 'rejected') {
+    setNotice(notice, `Concordium rejected this approval (${outcome.reason ?? 'contract rejected'}). Check the reference before retrying.`, true);
+    if (hashIsValid(txHash)) byId(notice).append(' ', transactionLink(txHash));
+    return outcome;
+  }
+  if (kind === 'offer' && deployment === ACTIVE_DEPLOYMENT) {
+    byId('creator-offer').hidden = false;
+    details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
+  } else if (kind === 'mandate' && deployment === ACTIVE_DEPLOYMENT) {
+    byId('fund-controls').hidden = true;
+    await showMandate(outcome.id);
+  } else if (deployment === ACTIVE_DEPLOYMENT && states.mandate?.id === record.intent?.targetId) {
+    await showMandate(record.intent.targetId);
+  }
+  const message = deployment === ACTIVE_DEPLOYMENT ? 'Finalized on Concordium testnet.' : 'Finalized on an earlier Cleared deployment.';
+  showTransactionResult(notice, message, txHash, kind === 'redeem');
+  return outcome;
 }
+
+function refreshRecoveries() { for (const group of ['campaign', 'creator']) showRecoveries(group); }
+refreshRecoveries();
+window.addEventListener('storage', refreshRecoveries);
 
 function clearRelease() {
   states.release = null;
@@ -425,16 +486,19 @@ handleForm('release-form', 'release-status', async (form) => {
   clearRelease();
   const revision = states.releaseRevision;
   const input = values(form);
-  const result = await existingEvidence(input, input.tx);
+  const mode = input.verificationMode === 'historical' ? 'historical' : 'release';
+  const result = await existingEvidence(input, input.tx, mode);
   if (revision !== states.releaseRevision) return;
   if (!result) throw new Error('Enter a purchase transaction or attach a signed approval file.');
   const { proof } = result;
-  states.release = releaseRecord(result, input);
+  states.release = { ...releaseRecord(result, input), mode };
   details('release-details', [
     ['Evidence', result.evidence], ['Creator', input.creator], ['Licensee', input.licensee],
     ['Scope', `${input.channel} · ${input.territory}`], ['Run window', `${input.start} to ${input.endExclusive} (exclusive)`],
     ['Licence paid', proof.paidMicroCcd == null ? '0 test CCD · existing rights' : formatCcd(proof.paidMicroCcd)],
-    ...(proof.buyerTokenId == null ? [] : [['Buyer agent', `CIS-8004 #${proof.buyerTokenId}`]]),
+    ...(proof.buyerTokenId == null ? [] : [['Buyer at settlement', `CIS-8004 #${proof.buyerTokenId}`]]),
+    ...(proof.contract ? [['Settlement contract', `Concordium testnet ${proof.contract.replace(',', '/')}`]] : []),
+    ['Verification block', proof.blockHash],
     ['MP4 fingerprint', proof.assetHash],
   ]);
   states.videoUrl = URL.createObjectURL(input.file);
@@ -443,15 +507,27 @@ handleForm('release-form', 'release-status', async (form) => {
   link.hidden = !proof.tx;
   if (proof.tx) link.href = explorer(proof.tx);
   byId('release-result').hidden = false;
-  byId('release-summary').textContent = 'Verified for the campaign you entered.';
-  setNotice('release-status', 'The supplied MP4 and campaign match the verified rights.');
+  byId('download-release').hidden = mode === 'historical';
+  byId('release-summary').textContent = mode === 'historical'
+    ? 'Historical grant verified for the specified window.' : 'Verified for the campaign you entered.';
+  setNotice('release-status', mode === 'historical'
+    ? 'The file matches the historical grant. Choose a current campaign to check release coverage.'
+    : 'The supplied MP4 and campaign match the verified rights.');
 });
 
 const packageButton = byId('download-release');
 packageButton.addEventListener('click', action(packageButton, 'release-status', async () => {
   const release = states.release;
-  if (!release) throw new Error('Verify the release first.');
-  const zipped = await packageRelease(release);
+  if (!release || release.mode === 'historical') throw new Error('Verify a current release first.');
+  let zipped;
+  try { zipped = await packageRelease(release); }
+  catch (error) {
+    if (states.release === release) {
+      clearRelease();
+      byId('release-summary').textContent = 'Check this release again before exporting.';
+    }
+    throw error;
+  }
   if (states.release !== release) throw new Error('The release changed. Verify it again before downloading.');
   download(zipped, 'cleared-release.zip');
   setNotice('release-status', 'Release package created.');
@@ -492,7 +568,7 @@ const cutDownload = byId('download-cut');
 cutDownload.addEventListener('click', action(cutDownload, 'cut-status', async () => {
   const cut = states.cut;
   if (!cut) throw new Error('Create the revised cut first.');
-  const zip = await packageFiles(cut.file, cut.recipe, 'cleared-assembly.json');
+  const zip = await packageAssembly(cut.file, cut.recipe);
   if (states.cut !== cut) throw new Error('The cut changed. Rebuild it before downloading.');
   download(zip, 'cleared-revised-cut.zip');
   setNotice('cut-status', 'Revised file and assembly record packaged.');
@@ -508,7 +584,7 @@ handleForm('assembly-form', 'assembly-status', async (form) => {
   const revision = assemblyRevision;
   const { verifyCutRecipe } = await import('./render-cut.mjs');
   const { recipe, ...input } = values(form);
-  await verifyCutRecipe({ ...input, recipe: await evidenceFrom(recipe) });
+  await verifyCutRecipe({ ...input, recipe: await parseEvidenceAttachment(recipe) });
   if (revision !== assemblyRevision) return;
   setNotice('assembly-status', 'Rerunning the assembly reproduced the supplied revised MP4.');
 });
