@@ -1,11 +1,17 @@
 import { AccountAddress, BlockHash, verifyMessageSignature } from '@concordium/web-sdk';
-import { createReadClient, TESTNET_GENESIS } from './chain.mjs';
+import { createReadClient, TESTNET_GENESIS, verifyRelease } from './chain.mjs';
 import { sha256Hex } from './buyer.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { checkReleaseWindow, ensure as requireThat, normalizeRightsScope, plainObject, utcDay, VerificationError } from './rights-scope.mjs';
 
 export const EXISTING_RIGHTS_FORMAT = 'cleared.existing-rights/1';
+export const COMPONENT_RIGHTS_FORMAT = 'cleared.component-rights/1';
+export const PAID_COMPONENT_RIGHTS_FORMAT = 'cleared.component-rights/2';
 const scopeFields = ['creator', 'licensee', 'channel', 'territory', 'agreementRef'];
+const componentEdits = Object.freeze({
+  video: 'preserve-avc-picture-and-replace-soundtrack',
+  audio: 'trim-aac-soundtrack-to-picture-and-mux',
+});
 
 function scope(input) {
   return normalizeRightsScope(input, { requireAgreement: true });
@@ -33,15 +39,68 @@ function message(terms) {
   ].join('\n');
 }
 
-async function fileHash(file) {
+function componentEdit(role) {
+  requireThat(typeof role === 'string' && Object.hasOwn(componentEdits, role),
+    'INVALID_COMPONENT', 'Choose the original picture or the replacement soundtrack.');
+  return componentEdits[role];
+}
+
+function purchaseDigest(value) {
+  requireThat(typeof value === 'string' && /^[a-f0-9]{64}$/.test(value),
+    'INVALID_PROOF', 'Enter the exact 64-character terms digest of the required purchase.');
+  return value;
+}
+
+function canonicalComponentTerms(input, format) {
+  const edit = componentEdit(input?.role);
+  requireThat(input.edit === edit, 'INVALID_PROOF', 'The signed permission names an unsupported edit for this component.');
+  const paid = format === PAID_COMPONENT_RIGHTS_FORMAT;
+  requireThat(paid || !Object.hasOwn(input, 'purchaseTermsDigest'),
+    'INVALID_PROOF', 'Only a signed purchase-conditioned permission can name a purchase requirement.');
+  return Object.freeze({
+    ...canonicalTerms(input), role: input.role, edit,
+    ...(paid ? { purchaseTermsDigest: purchaseDigest(input.purchaseTermsDigest) } : {}),
+  });
+}
+
+function componentMessage(format, terms) {
+  return [
+    format,
+    'I authorize this exact source file and the named edit under the referenced agreement for this placement.',
+    `Concordium testnet genesis: ${TESTNET_GENESIS}`,
+    `Creator account: ${terms.creator}`,
+    `Licensee: ${terms.licensee}`,
+    `Channel: ${terms.channel}`,
+    `Territory: ${terms.territory}`,
+    `Start date (UTC): ${terms.start}`,
+    `End date (UTC, exclusive): ${terms.endExclusive}`,
+    `Agreement reference: ${terms.agreementRef}`,
+    `Component role: ${terms.role}`,
+    `Permitted edit: ${terms.edit}`,
+    `Source SHA-256: ${terms.assetHash}`,
+    ...(format === PAID_COMPONENT_RIGHTS_FORMAT ? [
+      'This permission applies only after a finalized Cleared purchase matches the exact source and named use.',
+      `Required purchase terms SHA-256: ${terms.purchaseTermsDigest}`,
+    ] : []),
+  ].join('\n');
+}
+
+async function fileHash(file, label = 'ad') {
   requireThat(file instanceof Blob && file.size > 0 && file.size <= MAX_RELEASE_FILE_BYTES,
-    'INVALID_INPUT', 'Choose a nonempty ad file no larger than 128 MiB.');
+    'INVALID_INPUT', `Choose a nonempty ${label} file no larger than 128 MiB.`);
   return sha256Hex(await file.arrayBuffer());
 }
 
 export async function prepareExistingRights({ file, ...input }) {
   const terms = scope(input);
   return Object.freeze({ ...terms, assetHash: await fileHash(file) });
+}
+
+export async function prepareComponentRights({ file, role, scope: input, purchaseTermsDigest }) {
+  const edit = componentEdit(role);
+  const terms = scope(input);
+  const condition = purchaseTermsDigest === undefined ? {} : { purchaseTermsDigest: purchaseDigest(purchaseTermsDigest) };
+  return Object.freeze({ ...terms, assetHash: await fileHash(file, 'source'), role, edit, ...condition });
 }
 
 function signatureIndices(value) {
@@ -68,10 +127,7 @@ function validThreshold(value) {
   return Number.isInteger(value) && value >= 1 && value <= 255;
 }
 
-async function verifySignature(terms, signature, client, requestedBlock) {
-  let credentials;
-  let blockHash;
-  let blockTimeMs;
+async function readRightsSnapshot(client, requestedBlock) {
   try {
     const consensus = await client.getConsensusStatus();
     requireThat(BlockHash.toHexString(consensus.genesisBlock) === TESTNET_GENESIS,
@@ -79,14 +135,25 @@ async function verifySignature(terms, signature, client, requestedBlock) {
     requireThat(consensus.lastFinalizedBlock, 'NOT_FINALIZED', 'The node did not provide a finalized block.');
     const reference = requestedBlock ? BlockHash.fromHexString(requestedBlock) : consensus.lastFinalizedBlock;
     const block = await client.getBlockInfo(reference);
-    blockHash = BlockHash.toHexString(block.blockHash);
+    const blockHash = BlockHash.toHexString(block.blockHash);
     requireThat(block.finalized === true && blockHash === BlockHash.toHexString(reference),
       'NOT_FINALIZED', 'The node did not confirm the account’s finalized block.');
-    blockTimeMs = block.blockSlotTime?.getTime?.();
+    const blockTimeMs = block.blockSlotTime?.getTime?.();
     requireThat(Number.isSafeInteger(blockTimeMs) && blockTimeMs >= 0, 'INVALID_PROOF',
       'The node did not provide a valid time for the creator’s finalized credential block.');
-    credentials = await client.getAccountInfo(AccountAddress.fromBase58(terms.creator), block.blockHash);
-    requireThat(AccountAddress.toBase58(credentials.accountAddress) === terms.creator,
+    return { block: block.blockHash, blockHash, blockTimeMs };
+  } catch (error) {
+    if (error instanceof VerificationError) throw error;
+    throw new VerificationError('CHAIN_UNAVAILABLE',
+      'Could not read the finalized Concordium testnet credential block.', { cause: error });
+  }
+}
+
+async function verifySignatureAt(creator, statement, signature, client, { block, blockHash, blockTimeMs }) {
+  let credentials;
+  try {
+    credentials = await client.getAccountInfo(AccountAddress.fromBase58(creator), block);
+    requireThat(AccountAddress.toBase58(credentials.accountAddress) === creator,
       'SIGNER_MISMATCH', 'Use the creator’s primary account address as shown in Concordium Wallet.');
     requireThat(validThreshold(credentials.accountThreshold), 'INVALID_PROOF',
       'The node returned invalid credential requirements for this creator.');
@@ -103,7 +170,7 @@ async function verifySignature(terms, signature, client, requestedBlock) {
       requireThat(validThreshold(keys?.threshold), 'INVALID_SIGNATURE',
         'A credential in the signature is unavailable or lacks a valid threshold in the current account keys.');
     }
-    valid = await verifyMessageSignature(message(terms), signature, credentials);
+    valid = await verifyMessageSignature(statement, signature, credentials);
   } catch (error) {
     if (error instanceof VerificationError) throw error;
     throw new VerificationError('INVALID_SIGNATURE',
@@ -113,14 +180,78 @@ async function verifySignature(terms, signature, client, requestedBlock) {
   return { blockHash, blockTimeMs };
 }
 
-export async function signExistingRights({ wallet, terms: input }, { client = createReadClient() } = {}) {
-  const terms = canonicalTerms(input);
+async function verifySignature(creator, statement, signature, client, requestedBlock) {
+  return verifySignatureAt(creator, statement, signature, client, await readRightsSnapshot(client, requestedBlock));
+}
+
+async function signRights(wallet, creator, statement, client) {
   requireThat(typeof wallet?.signMessage === 'function' && typeof wallet?.getSelectedChain === 'function',
     'WALLET_UNAVAILABLE', 'Connect Concordium Wallet for Web to sign the rights confirmation.');
   requireThat(await wallet.getSelectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK', 'Select Testnet in Concordium Wallet.');
-  const signature = canonicalSignature(await wallet.signMessage(terms.creator, message(terms)));
-  await verifySignature(terms, signature, client);
+  const signature = canonicalSignature(await wallet.signMessage(creator, statement));
+  await verifySignature(creator, statement, signature, client);
+  return signature;
+}
+
+export async function signExistingRights({ wallet, terms: input }, { client = createReadClient() } = {}) {
+  const terms = canonicalTerms(input);
+  const signature = await signRights(wallet, terms.creator, message(terms), client);
   return { format: EXISTING_RIGHTS_FORMAT, terms, signature };
+}
+
+export async function signComponentRights({ wallet, terms: input }, { client = createReadClient() } = {}) {
+  const format = Object.hasOwn(input ?? {}, 'purchaseTermsDigest') ? PAID_COMPONENT_RIGHTS_FORMAT : COMPONENT_RIGHTS_FORMAT;
+  const terms = canonicalComponentTerms(input, format);
+  const signature = await signRights(wallet, terms.creator, componentMessage(format, terms), client);
+  return { format, terms, signature };
+}
+
+async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: input, purchaseTx }, options, readSnapshot) {
+  const { client, mode = 'release' } = options;
+  requireThat(mode === 'release', 'HISTORICAL_UNAVAILABLE', 'Component permissions are checked against current keys and the intended placement.');
+  const edit = componentEdit(role);
+  const intended = scope(input);
+  requireThat(plainObject(approval) && [COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT].includes(approval.format) && plainObject(approval.terms),
+    'INVALID_PROOF', 'Choose a signed Cleared permission for this original media component.');
+  const terms = canonicalComponentTerms(approval.terms, approval.format);
+  const signature = canonicalSignature(approval.signature);
+  requireThat(intended.creator === terms.creator, 'SIGNER_MISMATCH', 'The permission comes from a different creator than the brand expected.');
+  const provenance = await verifySignatureAt(terms.creator, componentMessage(approval.format, terms), signature, client, await readSnapshot());
+  requireThat(terms.role === role && terms.edit === edit && scopeFields.every((key) => intended[key] === terms[key]) &&
+    intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,
+  'SCOPE_MISMATCH', 'The original component’s permission does not cover this edit, agreement or placement.');
+  requireThat(await fileHash(file, 'source') === terms.assetHash, 'FILE_MISMATCH', 'The original component differs from the source in the signed permission.');
+  const { now = Date.now() } = options;
+  checkReleaseWindow(utcDay(intended.endExclusive), { ...options, now, chainTimeMs: provenance.blockTimeMs });
+  if (approval.format === COMPONENT_RIGHTS_FORMAT) {
+    requireThat(purchaseTx === undefined, 'UNEXPECTED_PURCHASE', 'This permission does not require a purchase reference.');
+    return { ...terms, ...provenance, mode };
+  }
+  if (purchaseTx === undefined) {
+    requireThat(utcDay(intended.start) > BigInt(Math.max(now, provenance.blockTimeMs)), 'PURCHASE_AFTER_START',
+      'Choose a future start date before buying this missing permission. An earlier start needs a purchase that already finalized in time.');
+    const error = new VerificationError('MISSING_PURCHASE', 'This component needs the exact finalized purchase specified by its creator.');
+    error.pendingPurchase = { role, termsDigest: terms.purchaseTermsDigest };
+    throw error;
+  }
+  const purchase = await verifyRelease({ ...intended, tx: purchaseTx, file }, { ...options, client });
+  requireThat(purchase.termsDigest === terms.purchaseTermsDigest, 'PURCHASE_TERMS_MISMATCH',
+    'The finalized purchase does not use the exact terms required by the signed component permission.');
+  requireThat(BigInt(purchase.grantedAtMs) <= utcDay(intended.start), 'PURCHASE_AFTER_START',
+    'The paid permission cannot cover a placement that began before this purchase.');
+  return { ...terms, ...provenance, mode, purchase };
+}
+
+export function verifyComponentRights(input, { client = createReadClient(), ...options } = {}) {
+  return verifyComponentRightsAtSnapshot(input, { ...options, client }, () => readRightsSnapshot(client));
+}
+
+export function verifyComponentRightsTogether(inputs, { client = createReadClient(), ...options } = {}) {
+  // Read one current finalized block for every signature in this release.
+  // Individual purchases still verify at their own settlement blocks.
+  let snapshot;
+  const readSnapshot = () => snapshot ??= readRightsSnapshot(client);
+  return Promise.allSettled(inputs.map((input) => verifyComponentRightsAtSnapshot(input, { ...options, client }, readSnapshot)));
 }
 
 function readApproval(evidence) {
@@ -135,7 +266,7 @@ export async function checkExistingRightsProvenance(evidence, blockHash, { clien
   const { terms, signature } = readApproval(evidence);
   // Verifying the old snapshot checks the packet's provenance claim. It does
   // not establish a signing timestamp or substitute for the current key check.
-  return verifySignature(terms, signature, client, blockHash);
+  return verifySignature(terms.creator, message(terms), signature, client, blockHash);
 }
 
 export async function verifyExistingRights({ evidence, file, ...input }, options = {}) {
@@ -146,7 +277,7 @@ export async function verifyExistingRights({ evidence, file, ...input }, options
   // Check authority before classifying this as a scope or file mismatch. A
   // campaign may look for a new offer after an authentic approval stops covering
   // the brief, but it must stop when the evidence cannot be authenticated.
-  const provenance = await verifySignature(terms, signature, client);
+  const provenance = await verifySignature(terms.creator, message(terms), signature, client);
   await options.confirmPacket?.({ ...terms, ...provenance });
   requireThat(scopeFields.every((key) => intended[key] === terms[key]) &&
     intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,

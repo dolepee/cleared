@@ -1,9 +1,11 @@
 import { canonicalOfferIds, createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
-import { readMandate, readSnapshot } from './chain.mjs';
+import { readMandate, readOffer, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
-import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
+import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
 import { packageAssembly, packageRelease } from './release-package.mjs';
+import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
+import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
 
@@ -17,8 +19,8 @@ const explorer = (tx) => `https://ccdexplorer.io/testnet/transaction/${tx}`;
 const hashIsValid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const journal = () => createApprovalJournal(localStorage);
 
+const views = ['campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
-  const views = ['campaign', 'creator', 'release', 'cut'];
   for (const choice of views) {
     document.querySelector(`[data-view="${choice}"]`).hidden = view !== choice;
     const tab = document.querySelector(`[data-tab="${choice}"]`);
@@ -28,7 +30,7 @@ function selectView(view) {
 }
 
 const view = query.get('view');
-selectView(['release', 'creator', 'cut'].includes(view) ? view : 'campaign');
+selectView(views.includes(view) ? view : 'campaign');
 const linkedTx = query.get('tx')?.toLowerCase();
 if (hashIsValid(linkedTx)) byId('release-form').elements.tx.value = linkedTx;
 byId('buyer-token-field').hidden = !DEFAULT_DEPLOYMENT.buyerAuthority;
@@ -85,6 +87,13 @@ function validateMedia(file) {
   if (!(file instanceof File) || !file.size) throw new Error('Choose the MP4 for this campaign.');
   if (!/\.mp4$/i.test(file.name)) throw new Error('Choose a file ending in .mp4.');
   if (file.size > MAX_RELEASE_FILE_BYTES) throw new Error('Choose an MP4 up to 128 MiB for browser verification.');
+}
+
+function validateLicenceFile(file) {
+  if (!(file instanceof File) || !file.size || !/\.(mp4|m4a)$/i.test(file.name)) {
+    throw new Error('Choose an MP4 or M4A file to license.');
+  }
+  if (file.size > MAX_RELEASE_FILE_BYTES) throw new Error('Choose a file up to 128 MiB.');
 }
 
 function formatCcd(amount) {
@@ -162,11 +171,19 @@ async function getWallet(expected) {
   return { wallet: provider, account: expected || (accounts.includes(selected) ? selected : accounts[0]) };
 }
 
-async function withWalletAction(group, { description, subject }, execute) {
+async function withWalletAction(group, { description, subject, stillCurrent }, execute) {
   let record;
+  let stoppedBeforeSend = false;
+  const checkCurrent = () => {
+    if (stillCurrent && !stillCurrent()) {
+      stoppedBeforeSend = true;
+      throw new Error('The brief changed before the wallet opened. Check the current offers before approving.');
+    }
+  };
   const beforeApproval = async (intent) => {
     const key = await approvalKey(intent, subject ?? intent.targetId ?? intent.parameter);
     const reserve = () => {
+      checkCurrent();
       try { record = journal().reserve({ key, group, intent, description }); }
       catch (error) {
         if (error.name === 'SecurityError' || error.name === 'QuotaExceededError') {
@@ -181,9 +198,14 @@ async function withWalletAction(group, { description, subject }, execute) {
   };
 
   let signed;
-  try { signed = await execute(beforeApproval); }
+  try { signed = await execute(beforeApproval, checkCurrent); }
   catch (error) {
     if (!record) throw error;
+    if (stoppedBeforeSend && !record.repeated) {
+      journal().clear(record);
+      showRecoveries(group);
+      throw error;
+    }
     const dismissed = error.code === 'WALLET_DISMISSED' && await allowTerminalRetry(record);
     showRecoveries(group);
     if (dismissed) {
@@ -246,11 +268,17 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   clearCampaign();
   const revision = states.campaignRevision;
   const input = values(form);
-  validateMedia(input.file);
+  const source = activeSourceReview;
+  validateLicenceFile(input.file);
+  if (source && (await hashCampaignFile(input.file) !== source.assetHash || input.creator !== source.creator ||
+      Object.entries(source.request.placement).some(([field, value]) => input[field] !== value) ||
+      input.existingTx || input.authorization)) {
+    throw new Error('The source or placement changed. Return to the campaign revision and verify it again.');
+  }
   let covered;
   let scopeChanged = false;
   try {
-    covered = await existingEvidence(input, input.existingTx);
+    if (input.existingTx || input.authorization) covered = await existingEvidence(input, input.existingTx);
   } catch (error) {
     // A changed file or scope can need a new offer. Keep network errors and
     // corrupt evidence as stops so Cleared cannot spend while coverage is unknown.
@@ -269,16 +297,17 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     ? 'The supplied evidence does not cover this file and scope. Set a cap to compare new offers.'
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
+  if (source) brief.termsDigest = source.termsDigest;
   const offerIds = parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
-  if (revision !== states.campaignRevision) return;
+  if (revision !== states.campaignRevision || source !== activeSourceReview) return;
   listOffers(plan);
   if (!plan.selected) {
     byId('decision-summary').textContent = 'No active offer matches the exact brief and cap.';
     setNotice('campaign-status', 'Ask the creator for a matching offer before authorizing payment.', true);
     return;
   }
-  states.campaign = { brief, plan, offerIds };
+  states.campaign = { brief, plan, offerIds, source };
   const quote = `Offer ${plan.selected.id} currently matches at ${formatCcd(plan.selected.price)}. The mandate authorizes one exact-scope offer up to ${formatCcd(brief.capMicroCcd)}. Network fees are separate.`;
   byId('decision-summary').textContent = scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
   byId('fund-controls').hidden = !purchasesAvailable;
@@ -305,16 +334,24 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
   const { brief, plan, offerIds } = current;
+  const fundingFields = values(form);
+  const stillCurrent = () => states.campaign === current &&
+    Object.entries(fundingFields).every(([field, value]) => form.elements[field].value.trim().normalize('NFC') === value);
+  if (current.source) {
+    const check = await verifyCompositionRelease(current.source.request);
+    if (activeSourceReview !== current.source || !isPendingSource(check, current.source)) {
+      throw new Error('The source option could not be verified again. Return to the revision before funding.');
+    }
+  }
+  if (!stillCurrent()) throw new Error('The brief or funding details changed. Check the current offer before approving.');
   const useWallet = await getWallet();
-  if (states.campaign !== current) throw new Error('The brief changed while the wallet was opening. Check it again.');
-  const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runEnd));
-  const outcome = await withWalletAction('campaign', { description: 'Fund mandate', subject: purchaseScope(brief) },
-    (beforeApproval) => buyer.fundMandate({ ...useWallet, ...values(form), brief, plan, redeemBy: expiry,
-      beforeApproval: (intent) => {
-        if (states.campaign !== current) throw new Error('The brief changed. Check the current offers before approving.');
-        return beforeApproval(intent);
-      },
-    }));
+  if (!stillCurrent()) throw new Error('The brief or funding details changed while the wallet was opening. Check them again.');
+  const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(current.source ? brief.runStart : brief.runEnd));
+  const outcome = await withWalletAction('campaign', {
+    description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent,
+  }, (beforeApproval, beforeSend) => buyer.fundMandate({
+    ...useWallet, ...fundingFields, brief, plan, redeemBy: expiry, beforeApproval, beforeSend,
+  }));
   if (outcome?.status === 'finalized') {
     if (states.mandate?.id === outcome.id && states.mandate.deployment === DEFAULT_DEPLOYMENT.id &&
         states.campaign === current && offerIds) {
@@ -396,7 +433,7 @@ const copyDelegate = byId('copy-delegate-command');
 copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', async () => {
   if (!states.mandate || byId('delegate-handoff').hidden) throw new Error('Look up an open mandate first.');
   const offerArguments = (redemptionOfferIds() ?? []).map((id) => ` --offer-id ${id}`).join('');
-  const command = `node scripts/exercise-mandate.mjs --mandate ${states.mandate.id}${offerArguments}`;
+  const command = `node scripts/exercise-mandate.mjs --deployment ${states.mandate.deployment} --mandate ${states.mandate.id}${offerArguments}`;
   if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
   else { setNotice('mandate-status', command); return; }
   setNotice('mandate-status', 'Inspection command copied. It reads this mandate without signing.');
@@ -431,7 +468,7 @@ for (const kind of ['redeem', 'refund', 'cancel']) {
 handleForm('creator-form', 'creator-status', async (form) => {
   if (!purchasesAvailable) throw new Error('Publishing an offer requires the updated testnet deployment.');
   const input = values(form);
-  validateMedia(input.file);
+  validateLicenceFile(input.file);
   const useWallet = await getWallet();
   const brief = await validateBrief({ ...input, creator: useWallet.account, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
   await withWalletAction('creator', { description: 'Publish creator offer', subject: [...purchaseScope(brief), input.price] },
@@ -547,7 +584,9 @@ async function resume(group, record) {
   }
   if (kind === 'offer' && deployment === DEFAULT_DEPLOYMENT) {
     byId('creator-offer').hidden = false;
-    details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
+    const offer = await readOffer(outcome.id, { deployment: deployment.id }).catch(() => null);
+    details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized'],
+      ...(offer ? [['Terms fingerprint', offer.terms.termsDigest]] : [])]);
   } else if (kind === 'mandate') {
     if (deployment === DEFAULT_DEPLOYMENT) byId('fund-controls').hidden = true;
     await showMandate(outcome.id, deployment);
@@ -555,6 +594,17 @@ async function resume(group, record) {
     await showMandate(record.intent.targetId, deployment);
   }
   const message = deployment === DEFAULT_DEPLOYMENT ? 'Finalized on Concordium testnet.' : 'Finalized on an earlier Cleared deployment.';
+  const source = kind === 'redeem' ? activeSourceReview : undefined;
+  if (source && hashIsValid(txHash) && states.mandate?.deployment === deployment.id &&
+      states.mandate.id === record.intent?.targetId && states.mandate.terms.termsDigest === source.termsDigest) {
+    const input = compositionForm.elements[`${source.role}PurchaseTx`];
+    if (!input.value || input.value === txHash) {
+      input.value = txHash;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    showTransactionResult(notice, 'Source purchase finalized. Return to the campaign revision and verify the receipt.', txHash);
+    return outcome;
+  }
   showTransactionResult(notice, message, txHash, kind === 'redeem');
   return outcome;
 }
@@ -721,4 +771,305 @@ handleForm('assembly-form', 'assembly-status', async (form) => {
   await verifyCutRecipe({ ...input, recipe: await parseEvidenceAttachment(recipe) });
   if (revision !== assemblyRevision) return;
   setNotice('assembly-status', 'Rerunning the assembly reproduced the supplied revised MP4.');
+});
+
+const compositionForm = byId('composition-form');
+let compositionRevision = 0;
+let verifiedComposition;
+let compositionUrl;
+let pendingSourceReview;
+let activeSourceReview;
+
+function placementFrom({ licensee, channel, territory, start, endExclusive }) {
+  return { licensee, channel, territory, start, endExclusive };
+}
+
+function componentExpectations(input) {
+  return {
+    video: { creator: input.videoCreator, agreementRef: input.videoAgreement },
+    audio: { creator: input.audioCreator, agreementRef: input.audioAgreement },
+  };
+}
+
+function clearComposition() {
+  verifiedComposition = undefined;
+  pendingSourceReview = undefined;
+  byId('review-source-purchase').hidden = true;
+  byId('composition-result').hidden = true;
+  if (compositionUrl) {
+    const player = byId('composition-player');
+    player.removeAttribute('src');
+    player.load();
+    URL.revokeObjectURL(compositionUrl);
+    compositionUrl = undefined;
+  }
+}
+
+async function compositionPacket(input) {
+  let packet;
+  if (input.packet) {
+    if (input.recipe || input.videoApproval || input.audioApproval) {
+      throw new Error('Choose a composition receipt or the assembly record and individual permissions.');
+    }
+    packet = await parseEvidenceAttachment(input.packet);
+  } else {
+    if (!input.recipe) throw new Error('Choose a composition receipt or an assembly record.');
+    const [recipe, video, audio] = await Promise.all([
+      parseEvidenceAttachment(input.recipe), parseEvidenceAttachment(input.videoApproval), parseEvidenceAttachment(input.audioApproval),
+    ]);
+    const approvals = {};
+    if (video) approvals.video = video;
+    if (audio) approvals.audio = audio;
+    packet = createCompositionPacket({ recipe, approvals });
+  }
+  const purchases = { ...packet.purchases };
+  for (const [role, tx] of [['video', input.videoPurchaseTx], ['audio', input.audioPurchaseTx]]) {
+    if (!tx) continue;
+    const hash = tx.toLowerCase();
+    if (purchases[role] && purchases[role] !== hash) throw new Error('The purchase hash differs from the one in this receipt.');
+    purchases[role] = hash;
+  }
+  return Object.keys(purchases).length ? { ...packet, purchases } : packet;
+}
+
+function isPendingSource(result, source) {
+  const pending = result.pendingPurchases;
+  return pending?.length === 1 && pending[0].role === source.role && pending[0].termsDigest === source.termsDigest;
+}
+
+function showCompositionDecision(result) {
+  const label = { verified: 'Verified for this placement', incomplete: 'Verification incomplete', denied: 'Release blocked' }[result.status];
+  byId('composition-summary').textContent = label;
+  setNotice('composition-status', result.message, result.status !== 'verified');
+}
+
+compositionForm.addEventListener('input', () => {
+  compositionRevision += 1;
+  if (activeSourceReview) {
+    states.campaignRevision += 1;
+    clearCampaign();
+    activeSourceReview = undefined;
+  }
+  clearComposition();
+  byId('composition-summary').textContent = 'The placement or files changed. Verify again before release.';
+  setNotice('composition-status');
+});
+
+handleForm('composition-form', 'composition-status', async (form) => {
+  clearComposition();
+  const revision = compositionRevision;
+  const input = values(form);
+  const packet = await compositionPacket(input);
+  const request = { packet, file: input.file, video: input.video, audio: input.audio,
+    placement: placementFrom(input), expected: componentExpectations(input) };
+  const result = await verifyCompositionRelease(request);
+  if (revision !== compositionRevision) return;
+  showCompositionDecision(result);
+  if (purchasesAvailable && result.pendingPurchases?.length === 1) {
+    const pending = result.pendingPurchases[0];
+    pendingSourceReview = { ...pending, request, file: request[pending.role], creator: request.expected[pending.role].creator,
+      assetHash: pending.role === 'video' ? packet.recipe.videoSha256 : packet.recipe.audioSha256 };
+    byId('review-source-purchase').hidden = false;
+  }
+  if (result.status !== 'verified') return;
+  verifiedComposition = request;
+  details('composition-details', [
+    ['Delivered MP4', result.recipe.outputSha256],
+    ['Placement', `${result.placement.channel} · ${result.placement.territory}`],
+    ['Picture agreement', result.components.video.agreementRef],
+    ['Soundtrack agreement', result.components.audio.agreementRef],
+  ]);
+  compositionUrl = URL.createObjectURL(input.file);
+  byId('composition-player').src = compositionUrl;
+  byId('composition-result').hidden = false;
+});
+
+const compositionDownload = byId('composition-download');
+compositionDownload.addEventListener('click', action(compositionDownload, 'composition-status', async () => {
+  const request = verifiedComposition;
+  if (!request) throw new Error('Verify the current cut before downloading its receipt.');
+  const result = await verifyCompositionRelease(request);
+  if (verifiedComposition !== request) return;
+  showCompositionDecision(result);
+  if (result.status !== 'verified') return clearComposition();
+  const receipt = createCompositionPacket({ recipe: result.recipe, approvals: request.packet.approvals, purchases: request.packet.purchases });
+  download(new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json' }), 'cleared-composition-receipt.json');
+  setNotice('composition-status', 'Send the receipt, delivered MP4, and the original sources to the brand.');
+}));
+
+handleForm('component-rights-form', 'component-rights-status', async (form) => {
+  const { file, role, agreementRef, purchaseTermsDigest } = values(form);
+  const placement = placementFrom(values(compositionForm));
+  if (!placement.licensee || !placement.start || !placement.endExclusive) {
+    throw new Error('Enter the licensee and full run window in the placement plan before signing.');
+  }
+  const { wallet, account } = await getWallet();
+  const terms = await prepareComponentRights({ file, role, purchaseTermsDigest: purchaseTermsDigest || undefined,
+    scope: { ...placement, creator: account, agreementRef } });
+  const approval = await signComponentRights({ wallet, terms });
+  download(new Blob([JSON.stringify(approval, null, 2)], { type: 'application/json' }), `cleared-${role}-permission.json`);
+  setNotice('component-rights-status', 'Permission signed. Send the signed JSON and original file to the producer.');
+});
+
+const reviewSource = byId('review-source-purchase');
+reviewSource.addEventListener('click', action(reviewSource, 'composition-status', async () => {
+  const pending = pendingSourceReview;
+  if (!pending) throw new Error('Verify the current revised cut before reviewing a purchase.');
+  validateLicenceFile(pending.file);
+  const form = byId('campaign-form');
+  form.reset();
+  const files = new DataTransfer();
+  files.items.add(pending.file);
+  form.elements.file.files = files.files;
+  for (const [field, value] of Object.entries({ ...pending.request.placement, creator: pending.creator })) {
+    form.elements[field].value = value;
+  }
+  activeSourceReview = pending;
+  form.dispatchEvent(new Event('input', { bubbles: true }));
+  byId('return-to-revision').hidden = false;
+  selectView('campaign');
+  setNotice('campaign-status', 'Enter a cap and check offers for the exact signed source option. The revision remains blocked until the grant finalizes.');
+  form.elements.cap.focus();
+}));
+
+byId('return-to-revision').addEventListener('click', () => {
+  activeSourceReview = undefined;
+  const form = byId('campaign-form');
+  form.reset();
+  form.dispatchEvent(new Event('input', { bubbles: true }));
+  byId('return-to-revision').hidden = true;
+  selectView('composition');
+  setNotice('composition-status', 'Attach the finalized purchase hash if the source option settled, then verify the revision again.');
+  compositionForm.querySelector('button[type="submit"]').focus();
+});
+
+const projectName = byId('revision-project-name');
+const projectKey = (id) => `cleared.campaign-project/1:${id}`;
+const enteredProjectId = () => projectName.value.trim().normalize('NFC');
+const projectLabels = { video: 'Picture', audio: 'Soundtrack' };
+const attachmentLabels = {
+  'needs-approval': 'Needs a signed permission',
+  'check-approval': 'Permission attached. Verify against the placement.',
+  'retained-approval': 'Permission reference retained. Verify before release.',
+};
+const revisionFields = {
+  assetHash: 'source file', creator: 'creator', agreementRef: 'agreement', approvalRef: 'permission', purchaseTx: 'purchase',
+};
+let activeCampaign;
+let campaignEpoch = 0;
+
+function showCampaign(project, raw) {
+  activeCampaign = { project, raw };
+  projectName.value = project.projectId;
+  const plan = planCampaignRevision(project);
+  details('revision-details', [
+    ['Revision', String(project.revisions.length)],
+    ['Delivered MP4', plan.outputChanged ? 'Changed in this revision' : 'Same file fingerprint'],
+    ['Affected sources', plan.affected.map((role) => projectLabels[role]).join(', ') || 'No changes to sources or placement'],
+    ...Object.entries(plan.components).map(([role, record]) => [projectLabels[role],
+      `${attachmentLabels[record.status]}${record.source.purchaseTx ? ' Purchase reference recorded.' : ''}${record.sourceChanges.length ? ` Changes include ${record.sourceChanges.map((field) => revisionFields[field]).join(', ')}.` : ''}`]),
+  ]);
+  byId('export-campaign').hidden = false;
+}
+
+function loadSavedPlacement(project) {
+  const { placement, components } = planCampaignRevision(project).revision;
+  for (const [field, value] of Object.entries({ ...placement,
+    videoCreator: components.video.creator, videoAgreement: components.video.agreementRef,
+    audioCreator: components.audio.creator, audioAgreement: components.audio.agreementRef,
+    videoPurchaseTx: components.video.purchaseTx ?? '', audioPurchaseTx: components.audio.purchaseTx ?? '' })) {
+    compositionForm.elements[field].value = value;
+  }
+  for (const file of compositionForm.querySelectorAll('input[type="file"]')) file.value = '';
+  compositionForm.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+async function storeCampaign(project, expected, isCurrent) {
+  const key = projectKey(project.projectId);
+  const raw = JSON.stringify(project);
+  const save = () => {
+    if (!isCurrent()) throw new Error('The campaign or files changed. Check the current revision and try again.');
+    if (localStorage.getItem(key) !== expected) throw new Error('This campaign has another saved revision. Open it before saving.');
+    localStorage.setItem(key, raw);
+    return raw;
+  };
+  return navigator.locks ? navigator.locks.request(key, save) : save();
+}
+
+projectName.addEventListener('input', () => {
+  campaignEpoch += 1;
+  activeCampaign = undefined;
+  byId('revision-details').hidden = true;
+  byId('export-campaign').hidden = true;
+  setNotice('revision-status');
+});
+
+const openCampaign = byId('open-campaign');
+openCampaign.addEventListener('click', action(openCampaign, 'revision-status', async () => {
+  const epoch = ++campaignEpoch;
+  const id = enteredProjectId();
+  const raw = localStorage.getItem(projectKey(id));
+  if (!raw) throw new Error('Enter the name of a campaign saved in this browser or import its file.');
+  const project = await readCampaignProject(raw);
+  if (campaignEpoch !== epoch) return;
+  if (project.projectId !== id) throw new Error('The saved campaign name does not match this record.');
+  loadSavedPlacement(project);
+  showCampaign(project, raw);
+  setNotice('revision-status', 'Campaign opened. Attach the original files and permissions before verifying release.');
+}));
+
+const saveRevision = byId('save-revision');
+saveRevision.addEventListener('click', action(saveRevision, 'revision-status', async () => {
+  const epoch = ++campaignEpoch;
+  const revision = compositionRevision;
+  const input = values(compositionForm);
+  const id = enteredProjectId();
+  const previous = activeCampaign;
+  const expected = componentExpectations(input);
+  const packet = await parseEvidenceAttachment(input.packet);
+  if (packet && (input.recipe || input.videoApproval || input.audioApproval)) {
+    throw new Error('Choose one set of permission records before saving.');
+  }
+  const [outputHash, videoHash, audioHash, videoApproval, audioApproval] = await Promise.all([
+    hashCampaignFile(input.file), hashCampaignFile(input.video), hashCampaignFile(input.audio),
+    input.packet ? packet.approvals?.video : parseEvidenceAttachment(input.videoApproval),
+    input.packet ? packet.approvals?.audio : parseEvidenceAttachment(input.audioApproval),
+  ]);
+  const components = { video: { ...expected.video, assetHash: videoHash }, audio: { ...expected.audio, assetHash: audioHash } };
+  for (const [role, approval] of [['video', videoApproval], ['audio', audioApproval]]) {
+    if (approval) components[role].approvalRef = await sha256Hex(new TextEncoder().encode(JSON.stringify(approval)));
+    const entered = input[`${role}PurchaseTx`]?.toLowerCase();
+    const included = packet?.purchases?.[role];
+    if (entered && included && entered !== included) throw new Error('The purchase hash differs from the one in this receipt.');
+    components[role].purchaseTx = entered || included || null;
+  }
+  const change = { placement: placementFrom(input), components, outputHash };
+  const project = previous
+    ? await reviseCampaignProject(previous.project, { ...change, expectedHead: previous.project.headId })
+    : await createCampaignProject({ ...change, projectId: id });
+  const raw = await storeCampaign(project, previous?.raw ?? null,
+    () => campaignEpoch === epoch && compositionRevision === revision);
+  showCampaign(project, raw);
+  setNotice('revision-status', 'Revision saved in this browser. Permissions still need release verification.');
+}));
+
+const importCampaign = byId('import-campaign');
+importCampaign.addEventListener('click', action(importCampaign, 'revision-status', async () => {
+  const epoch = ++campaignEpoch;
+  const imported = await readCampaignProject(byId('campaign-import').files?.[0]);
+  const existing = localStorage.getItem(projectKey(imported.projectId));
+  if (existing) {
+    const current = await readCampaignProject(existing);
+    if (!imported.revisions.some(({ id }) => id === current.headId)) {
+      throw new Error('This file would replace a newer or different revision. Open the saved campaign instead.');
+    }
+  }
+  const raw = await storeCampaign(imported, existing, () => campaignEpoch === epoch);
+  loadSavedPlacement(imported);
+  showCampaign(imported, raw);
+  setNotice('revision-status', 'Campaign history imported. Attach the original files and permissions before verifying release.');
+}));
+
+byId('export-campaign').addEventListener('click', () => {
+  if (activeCampaign) download(new Blob([activeCampaign.raw], { type: 'application/json' }), 'cleared-campaign.json');
 });

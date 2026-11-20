@@ -84,6 +84,23 @@ test('offer selection rejects terms, authority and cap mismatch before picking t
   ]);
 });
 
+test('a signed source option excludes a cheaper offer with matching scope but different terms digest', async () => {
+  const brief = await validateBrief(input);
+  const seller = BigInt(proof.grant.agentTokenId);
+  const nonce = BigInt(proof.grant.expectedWalletNonce);
+  const terms = await buildTerms(brief, seller, nonce);
+  const alternate = await buildTerms(brief, seller, nonce + 1n);
+  const active = { active: true, purchasedBy: null, expiry: '1795679934420' };
+  const offers = [
+    { ...active, id: '1', price: '500000', terms: alternate },
+    { ...active, id: '2', price: '1000000', terms },
+  ];
+  assert.equal(rankOffers(brief, offers, 1795075134420).selected.id, '1');
+  const selection = rankOffers({ ...brief, termsDigest: terms.termsDigest }, offers, 1795075134420);
+  assert.equal(selection.selected.id, '2');
+  assert.deepEqual(selection.choices.map(({ reason }) => reason), ['different authority', 'eligible']);
+});
+
 test('funds and redeems a known offer in a catalogue of 257 lifetime records', async (t) => {
   const now = Date.parse('2026-11-23T12:00:00Z');
   t.mock.method(Date, 'now', () => now);
@@ -219,7 +236,7 @@ test('recovers the correct creation ID when identical transactions finalize toge
   assert.equal(result.txHash, hashes[1]);
 });
 
-test('persists exact approval before signing and recovers a funded mandate after the response is lost', async () => {
+test('persists exact approval before signing and recovers a funded mandate after the response is lost', async (t) => {
   const agency = AccountAddress.fromBase58(proof.grant.principal);
   const delegate = AccountAddress.fromBase58(proof.grant.agent);
   const issuer = AccountAddress.fromBase58(input.creator);
@@ -305,8 +322,29 @@ test('persists exact approval before signing and recovers a funded mandate after
 
   const browser = createBuyerActions(client, LEGACY_V2_DEPLOYMENT);
   const brief = await validateBrief(input);
+  const funding = { wallet, account: sender, delegate: AccountAddress.toBase58(delegate),
+    brief, plan: await browser.plan(brief), redeemBy: deadline };
+  await t.test('refuses a stale wallet prompt when the revision changes during approval reservation', async () => {
+    let current = true;
+    const changed = new Error('Campaign revision changed');
+    await assert.rejects(browser.fundMandate({
+      ...funding,
+      async beforeApproval(intent) {
+        await Promise.resolve();
+        journal = JSON.stringify(intent);
+        current = false;
+      },
+      beforeSend() {
+        if (!current) throw changed;
+      },
+    }), (error) => error === changed);
+    assert.equal(JSON.parse(journal).kind, 'mandate');
+    assert.equal(walletPrompts, 0);
+    assert.equal(mandateBytes, undefined);
+    journal = undefined;
+  });
   await assert.rejects(browser.fundMandate({
-    wallet, account: sender, delegate: AccountAddress.toBase58(delegate), brief, plan: await browser.plan(brief), redeemBy: deadline,
+    ...funding,
     beforeApproval(intent) { journal = JSON.stringify(intent); },
   }), /wallet channel disconnected/);
 
