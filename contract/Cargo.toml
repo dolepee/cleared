@@ -12,6 +12,8 @@ concordium-std = "11"
 
 [dev-dependencies]
 concordium-smart-contract-testing = "5"
+concordium-std = "11"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "s"

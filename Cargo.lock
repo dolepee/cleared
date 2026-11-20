@@ -469,6 +469,7 @@ version = "0.1.0"
 dependencies = [
  "concordium-smart-contract-testing",
  "concordium-std",
+ "sha2",
 ]
 
 [[package]]
