@@ -34,7 +34,7 @@ const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); r
 async function pinBlock() {
   if (BLOCK_ARG) return BLOCK_ARG;
   const cs = await client.getConsensusStatus();
-  return cs.lastFinalizedBlock ?? cs.bestBlock.hash ?? cs.bestBlock;
+  return cs.lastFinalizedBlock;
 }
 
 async function invokeAt(method, param, block) {
@@ -51,8 +51,10 @@ async function invokeLive(method, param) {
   return invokeAt(method, param, block);
 }
 
-const now = BigInt(Date.now());
 const block = await pinBlock();
+const blockInfo = await client.getBlockInfo(block);
+if (!blockInfo.finalized) throw new Error('Selection requires a finalized block');
+const snapshotTime = BigInt(blockInfo.blockSlotTime.getTime());
 const mandate = decodeMandate(await invokeAt('cleared.getMandate', u64(MANDATE_ID), block));
 const sameTerms = (a, b) => JSON.stringify(a, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
   === JSON.stringify(b, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
@@ -76,7 +78,7 @@ for (let id = FROM; id <= TO; id += 1) {
   const offer = decodeOffer(raw);
   let verdict = 'eligible';
   if (offer.purchasedBy !== null || !offer.active) verdict = 'sold';
-  else if (offer.expiry <= now) verdict = 'expired';
+  else if (offer.expiry <= snapshotTime) verdict = 'expired';
   else if (!sameTerms(offer.terms, mandate.terms)) {
     verdict = offer.terms.territory !== mandate.terms.territory ? 'wrong territory'
       : offer.terms.channel !== mandate.terms.channel ? 'wrong channel'
