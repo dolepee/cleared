@@ -9,8 +9,8 @@
   "termsDocumentHex": "434c45415245445445524d53310a010335dc195c80d2f0cfabca5ee8f44e988d3de7c4e0ea89f5eb8a3579105075660e050000000000000200000000000000a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d94376fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b78490b000000706169642d736f6369616c02000000455500b0e62ea2010000007865c9a2010000",
   "termsDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
   "grant": {
-    "offerId": "3",
-    "mandateId": "3",
+    "offerId": "6",
+    "mandateId": "4",
     "principal": "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
     "agent": "31b48e8CwvGaD8wF1WEwXGv2QMfVPxwFtoXARJukdgKJZomsHg",
     "creator": "2yABXbKLU6g1MukCqSCorvkXPwBqS8Q569ze9fSVDiApLf1E5q",
@@ -24,30 +24,33 @@
     "runStart": "1796083200000",
     "runEnd": "1798675200000",
     "paid": "1000000",
-    "grantedAt": "1795159896177"
+    "grantedAt": "1795161064177"
   },
   "media": {
     "name": "demo/assets/clip.mp4",
     "sha256": "a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d943",
-    "bytes": 5913
+    "bytes": 5913,
+    "note": "Self-made synthetic clip owned by the build team; not filmed, not third-party footage."
   },
   "licenseeName": "Shadow Demo Agency Ltd",
-  "purchaseTx": "79869c0868698145dbe90b047d2b2d3f89aa4c7896a11dea9dc57673f9b3d11f",
+  "purchaseTx": "304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb",
+  "explorer": "https://ccdexplorer.io/testnet/transaction/304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb",
   "stagingTxs": [
     {
-      "label": "offer-clip",
-      "hash": "d0dd1162bc70a50d7e688604c5d6bc72ccf612c643f7f6804f621d834fd35676",
-      "outcome": "update"
+      "label": "offer-us-cheaper-clip",
+      "hash": "09e5a275a32fc8bd18f72d6e49937c32c51247408c9628c9dbb13967959be87f"
     },
     {
-      "label": "mandate-clip",
-      "hash": "913a684b2713e335c93b3c4a7b2741ff2bf86473c53110f083c93dbd2219dd7b",
-      "outcome": "update"
+      "label": "offer-eu-over-cap-clip",
+      "hash": "dcd949a9806c6c09f01526f5067d89934db7f52d22b3abc978dc7bde5f9a9d3e"
     },
     {
-      "label": "redeem-clip",
-      "hash": "79869c0868698145dbe90b047d2b2d3f89aa4c7896a11dea9dc57673f9b3d11f",
-      "outcome": "update"
+      "label": "offer-eu-valid-clip",
+      "hash": "305e51b0503dfa620e0064c05ffd024250156ac47e8a3686ed7d14b7a1266e7a"
+    },
+    {
+      "label": "mandate-selection",
+      "hash": "29860f5939c0873044352142e21d826cc556e176cf20b26bd265532e9f833413"
     }
   ],
   "refusals": {
@@ -77,11 +80,13 @@
     "afterFunding": "1500000",
     "afterRefusals": "1500000"
   },
-  "paid": {
-    "creatorDeltaMicro": "1000000",
-    "agencyDeltaMicro": "500000"
-  },
-  "label": "All accounts are build-team credentials derived from one seed. Address separation only; not independent operators. The bound media is a three-second title card kept as fixture evidence; the original creator-approved MP4 will be staged against the v2 contract separately.",
+  "label": "Self-supplied bundle. Verifier checks internal consistency and your file; provenance needs an independent chain read.",
+  "labels": [
+    "All accounts are build-team credentials derived from one seed: address separation, not operator separation.",
+    "The buyer side is a named delegate account. There is no buyer agent token or wallet pin in this build.",
+    "Seller rotation is fixture evidence only; registry token 1294 was not touched.",
+    "This bundle is self-supplied. The verifier checks its internal consistency and the file you provide; it cannot prove the bundle came from chain. Use the explorer link or a node read for that."
+  ],
   "selfCheck": {
     "rebuiltDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
     "matches": true
