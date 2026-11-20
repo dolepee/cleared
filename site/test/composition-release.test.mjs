@@ -135,6 +135,52 @@ test('verifies a reproduced cut with two separately issued component permissions
   assert.notEqual(verdict.components.video.creator, verdict.components.audio.creator);
 });
 
+test('uses one finalized credential snapshot even if the node head advances and a component key rotates', async () => {
+  const latestBlock = BlockHash.fromHexString('fe'.repeat(32));
+  const replacement = creator(8, expected.audio.agreementRef);
+  let consensusReads = 0;
+  const credentialBlocks = [];
+  const advancingClient = {
+    ...client,
+    getConsensusStatus: async () => ({
+      genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS), lastFinalizedBlock: consensusReads++ === 0 ? blockHash : latestBlock,
+    }),
+    getBlockInfo: async (reference) => ({ finalized: true, blockHash: reference, blockSlotTime: new Date(now) }),
+    getAccountInfo: async (account, reference) => {
+      credentialBlocks.push(BlockHash.toHexString(reference));
+      if (reference === latestBlock && AccountAddress.toBase58(account) === expected.audio.creator) return replacement.credentials;
+      return client.getAccountInfo(account);
+    },
+  };
+  const checked = await check({}, { client: advancingClient });
+  assert.equal(checked.status, 'verified');
+  assert.equal(consensusReads, 1);
+  assert.deepEqual(credentialBlocks, Array(2).fill(BlockHash.toHexString(blockHash)));
+  assert.equal(checked.components.video.blockHash, checked.components.audio.blockHash);
+
+  const afterRotation = await check({ packet: unpaid }, { client: advancingClient });
+  assert.equal(afterRotation.status, 'denied');
+  assert.equal(afterRotation.code, 'INVALID_SIGNATURE');
+  assert.equal(afterRotation.pendingPurchases, undefined);
+  assert.equal(consensusReads, 2);
+});
+
+test('withholds purchase actions and release when a credential snapshot cannot be confirmed', async () => {
+  for (const blockResult of [
+    { finalized: false, blockHash, blockSlotTime: new Date(now) },
+    { finalized: true, blockHash: BlockHash.fromHexString('fd'.repeat(32)), blockSlotTime: new Date(now) },
+  ]) {
+    const unavailable = {
+      ...client, getBlockInfo: async () => blockResult,
+      getAccountInfo: async () => assert.fail('unconfirmed credential block must not be queried'),
+    };
+    const outcome = await check({ packet: unpaid }, { client: unavailable });
+    assert.equal(outcome.status, 'incomplete');
+    assert.equal(outcome.code, 'NOT_FINALIZED');
+    assert.equal(outcome.pendingPurchases, undefined);
+  }
+});
+
 test('blocks on missing originals, missing permission, missing brand expectation or unavailable chain', async () => {
   const { status, code, components } = await check({ audio: undefined });
   assert.deepEqual({ status, code, components }, { status: 'incomplete', code: 'MISSING_MEDIA', components: undefined });

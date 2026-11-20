@@ -127,10 +127,7 @@ function validThreshold(value) {
   return Number.isInteger(value) && value >= 1 && value <= 255;
 }
 
-async function verifySignature(creator, statement, signature, client, requestedBlock) {
-  let credentials;
-  let blockHash;
-  let blockTimeMs;
+async function readRightsSnapshot(client, requestedBlock) {
   try {
     const consensus = await client.getConsensusStatus();
     requireThat(BlockHash.toHexString(consensus.genesisBlock) === TESTNET_GENESIS,
@@ -138,13 +135,24 @@ async function verifySignature(creator, statement, signature, client, requestedB
     requireThat(consensus.lastFinalizedBlock, 'NOT_FINALIZED', 'The node did not provide a finalized block.');
     const reference = requestedBlock ? BlockHash.fromHexString(requestedBlock) : consensus.lastFinalizedBlock;
     const block = await client.getBlockInfo(reference);
-    blockHash = BlockHash.toHexString(block.blockHash);
+    const blockHash = BlockHash.toHexString(block.blockHash);
     requireThat(block.finalized === true && blockHash === BlockHash.toHexString(reference),
       'NOT_FINALIZED', 'The node did not confirm the account’s finalized block.');
-    blockTimeMs = block.blockSlotTime?.getTime?.();
+    const blockTimeMs = block.blockSlotTime?.getTime?.();
     requireThat(Number.isSafeInteger(blockTimeMs) && blockTimeMs >= 0, 'INVALID_PROOF',
       'The node did not provide a valid time for the creator’s finalized credential block.');
-    credentials = await client.getAccountInfo(AccountAddress.fromBase58(creator), block.blockHash);
+    return { block: block.blockHash, blockHash, blockTimeMs };
+  } catch (error) {
+    if (error instanceof VerificationError) throw error;
+    throw new VerificationError('CHAIN_UNAVAILABLE',
+      'Could not read the finalized Concordium testnet credential block.', { cause: error });
+  }
+}
+
+async function verifySignatureAt(creator, statement, signature, client, { block, blockHash, blockTimeMs }) {
+  let credentials;
+  try {
+    credentials = await client.getAccountInfo(AccountAddress.fromBase58(creator), block);
     requireThat(AccountAddress.toBase58(credentials.accountAddress) === creator,
       'SIGNER_MISMATCH', 'Use the creator’s primary account address as shown in Concordium Wallet.');
     requireThat(validThreshold(credentials.accountThreshold), 'INVALID_PROOF',
@@ -172,6 +180,10 @@ async function verifySignature(creator, statement, signature, client, requestedB
   return { blockHash, blockTimeMs };
 }
 
+async function verifySignature(creator, statement, signature, client, requestedBlock) {
+  return verifySignatureAt(creator, statement, signature, client, await readRightsSnapshot(client, requestedBlock));
+}
+
 async function signRights(wallet, creator, statement, client) {
   requireThat(typeof wallet?.signMessage === 'function' && typeof wallet?.getSelectedChain === 'function',
     'WALLET_UNAVAILABLE', 'Connect Concordium Wallet for Web to sign the rights confirmation.');
@@ -194,8 +206,8 @@ export async function signComponentRights({ wallet, terms: input }, { client = c
   return { format, terms, signature };
 }
 
-export async function verifyComponentRights({ approval, file, role, scope: input, purchaseTx }, options = {}) {
-  const { client = createReadClient(), mode = 'release' } = options;
+async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: input, purchaseTx }, options, readSnapshot) {
+  const { client, mode = 'release' } = options;
   requireThat(mode === 'release', 'HISTORICAL_UNAVAILABLE', 'Component permissions are checked against current keys and the intended placement.');
   const edit = componentEdit(role);
   const intended = scope(input);
@@ -204,7 +216,7 @@ export async function verifyComponentRights({ approval, file, role, scope: input
   const terms = canonicalComponentTerms(approval.terms, approval.format);
   const signature = canonicalSignature(approval.signature);
   requireThat(intended.creator === terms.creator, 'SIGNER_MISMATCH', 'The permission comes from a different creator than the brand expected.');
-  const provenance = await verifySignature(terms.creator, componentMessage(approval.format, terms), signature, client);
+  const provenance = await verifySignatureAt(terms.creator, componentMessage(approval.format, terms), signature, client, await readSnapshot());
   requireThat(terms.role === role && terms.edit === edit && scopeFields.every((key) => intended[key] === terms[key]) &&
     intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,
   'SCOPE_MISMATCH', 'The original component’s permission does not cover this edit, agreement or placement.');
@@ -228,6 +240,18 @@ export async function verifyComponentRights({ approval, file, role, scope: input
   requireThat(BigInt(purchase.grantedAtMs) <= utcDay(intended.start), 'PURCHASE_AFTER_START',
     'The paid permission cannot cover a placement that began before this purchase.');
   return { ...terms, ...provenance, mode, purchase };
+}
+
+export function verifyComponentRights(input, { client = createReadClient(), ...options } = {}) {
+  return verifyComponentRightsAtSnapshot(input, { ...options, client }, () => readRightsSnapshot(client));
+}
+
+export function verifyComponentRightsTogether(inputs, { client = createReadClient(), ...options } = {}) {
+  // Read one current finalized block for every signature in this release.
+  // Individual purchases still verify at their own settlement blocks.
+  let snapshot;
+  const readSnapshot = () => snapshot ??= readRightsSnapshot(client);
+  return Promise.allSettled(inputs.map((input) => verifyComponentRightsAtSnapshot(input, { ...options, client }, readSnapshot)));
 }
 
 function readApproval(evidence) {

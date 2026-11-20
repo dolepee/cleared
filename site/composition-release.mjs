@@ -1,4 +1,4 @@
-import { verifyComponentRights } from './existing-rights.mjs';
+import { verifyComponentRightsTogether } from './existing-rights.mjs';
 import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay, VerificationError } from './rights-scope.mjs';
 
 export const COMPOSITION_RELEASE_FORMAT = 'cleared.composition-release/1';
@@ -54,9 +54,9 @@ export async function verifyCompositionRelease({ packet, file, video, audio, pla
 
     const { verifyCutRecipe } = await import('./render-cut.mjs');
     const recipe = await verifyCutRecipe({ recipe: packet.recipe, file, video, audio });
-    const results = await Promise.allSettled(roles.map((role) => verifyComponentRights({
+    const results = await verifyComponentRightsTogether(roles.map((role) => ({
       approval: packet.approvals[role], file: sources[role], role, scope: scopes[role], purchaseTx: packet.purchases?.[role],
-    }, options)));
+    })), options);
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
     if (failures.length && failures.every((error) => error instanceof VerificationError && error.code === 'MISSING_PURCHASE')) {
       const pendingPurchases = failures.map((error) => error.pendingPurchase);

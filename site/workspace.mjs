@@ -594,6 +594,17 @@ async function resume(group, record) {
     await showMandate(record.intent.targetId, deployment);
   }
   const message = deployment === DEFAULT_DEPLOYMENT ? 'Finalized on Concordium testnet.' : 'Finalized on an earlier Cleared deployment.';
+  const source = kind === 'redeem' ? activeSourceReview : undefined;
+  if (source && hashIsValid(txHash) && states.mandate?.deployment === deployment.id &&
+      states.mandate.id === record.intent?.targetId && states.mandate.terms.termsDigest === source.termsDigest) {
+    const input = compositionForm.elements[`${source.role}PurchaseTx`];
+    if (!input.value || input.value === txHash) {
+      input.value = txHash;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    showTransactionResult(notice, 'Source purchase finalized. Return to the campaign revision and verify the receipt.', txHash);
+    return outcome;
+  }
   showTransactionResult(notice, message, txHash, kind === 'redeem');
   return outcome;
 }
