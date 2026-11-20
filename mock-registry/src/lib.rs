@@ -2,12 +2,13 @@
 //! not the idealised spec. It exists so local chain tests cannot pass against an
 //! ABI the real registry does not accept:
 //!
-//! - `agentOf` and `getAgentWalletNonce` take an `AgentTokenId`: one tag byte
+//! - `agentOf`, `getAgentWallet` and `getAgentWalletNonce` take an `AgentTokenId`: one tag byte
 //!   `0x08` followed by the token id as a little-endian u64 (nine bytes). An
 //!   eight-byte id is rejected, exactly as the live instance rejects it.
 //! - `agentOf` returns a record with a leading version byte, matching what the
 //!   deployed instance actually returns.
 //! - `getAgentWalletNonce` returns a version byte followed by the u64.
+//! - `getAgentWallet` returns a tagged optional account address.
 //!
 //! The nonce answer's *shape* can be changed with `setNonceShape`, so contract
 //! tests can prove the decoder handles the older bare-u64 answer and refuses a
@@ -23,6 +24,7 @@ pub struct Agent {
     pub owner: AccountAddress,
     pub status: u8,
     pub wallet_nonce: u64,
+    pub wallet: Option<AccountAddress>,
 }
 
 /// Wire form of a token id: tag 8, then the id.
@@ -139,8 +141,31 @@ fn set_agent(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult<()> 
         owner: p.owner,
         status: p.status,
         wallet_nonce: p.wallet_nonce,
+        wallet: Some(p.owner),
     });
     Ok(())
+}
+
+#[derive(Serial, Deserial, SchemaType)]
+pub struct SetAgentWalletParam {
+    pub token_id: u64,
+    pub wallet: Option<AccountAddress>,
+}
+
+#[receive(contract = "mock_registry", name = "setAgentWallet", parameter = "SetAgentWalletParam", mutable)]
+fn set_agent_wallet(ctx: &ReceiveContext, host: &mut Host<State>) -> ReceiveResult<()> {
+    let param: SetAgentWalletParam = ctx.parameter_cursor().get()?;
+    let agent = host.state_mut().agents.iter_mut().find(|agent| agent.token_id == param.token_id)
+        .ok_or(RegistryError::NotFound(param.token_id, 0))?;
+    agent.wallet = param.wallet;
+    Ok(())
+}
+
+#[receive(contract = "mock_registry", name = "getAgentWallet", parameter = "AgentTokenId", return_value = "Option<AccountAddress>", error = "RegistryError")]
+fn get_agent_wallet(ctx: &ReceiveContext, host: &Host<State>) -> Result<Option<AccountAddress>, RegistryError> {
+    let parsed: AgentTokenId = ctx.parameter_cursor().get().map_err(|_| RegistryError::Malformed)?;
+    let token_id = AgentTokenId::id_of(parsed)?;
+    Ok(host.state().agents.iter().find(|agent| agent.token_id == token_id).and_then(|agent| agent.wallet))
 }
 
 #[receive(
@@ -167,7 +192,7 @@ fn agent_of(ctx: &ReceiveContext, host: &Host<State>) -> Result<LiveAgentView, R
         agent_uri: None,
         metadata_hash: None,
         external_reference: None,
-        agent_wallet: Some(agent.owner),
+        agent_wallet: agent.wallet,
         status: agent.status,
         registered_at: host.state().registered_at,
         revoked_at: None,
@@ -260,5 +285,6 @@ fn transfer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Registry
         .ok_or(RegistryError::NotFound(p.token_id, 0))?;
     agent.owner = new_owner;
     agent.wallet_nonce += 1;
+    agent.wallet = None;
     Ok(())
 }

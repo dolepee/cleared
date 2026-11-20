@@ -85,3 +85,16 @@ jobs:
       - run: npm ci
       - name: Service guard and state-machine tests
         run: node --test demo/test/service.test.mjs
+
+  website:
+    name: Campaign release website
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:site
+      - run: npm run build:site

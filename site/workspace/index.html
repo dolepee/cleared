@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f6ed">
+  <title>Campaign release workspace — Cleared</title>
+  <meta name="description" content="Review campaign usage, publish creator offers, and verify released MP4 files on Concordium testnet.">
+  <link rel="canonical" href="https://cleared.dolepee.com/workspace/">
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/workspace.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="topbar"><div class="frame topbar-inner">
+    <a class="wordmark" href="/" aria-label="Cleared home"><span class="mark" aria-hidden="true"></span>Cleared</a>
+    <span class="network-label">Concordium testnet</span>
+  </div></header>
+  <main class="frame workspace" id="content">
+    <header class="workspace-heading">
+      <h1>Campaign release</h1>
+      <p>Review creator offers, approve usage for a campaign, or check the file a brand received.</p>
+    </header>
+    <nav class="view-tabs" aria-label="Workspace">
+      <a href="/workspace/?view=cut" data-tab="cut">Prepare cut</a>
+      <a href="/workspace/" data-tab="campaign" aria-current="page">Campaign</a>
+      <a href="/workspace/?view=creator" data-tab="creator">Creator offers</a>
+      <a href="/workspace/?view=release" data-tab="release">Verify release</a>
+    </nav>
+    <noscript><p class="notice" data-tone="error">Enable JavaScript to read and verify grants from Concordium.</p></noscript>
+
+    <section class="workspace-grid" data-view="campaign" aria-labelledby="campaign-title">
+      <div class="panel">
+        <h2 id="campaign-title">Review usage rights</h2>
+        <p class="panel-intro">Use the final MP4 and the brand’s intended scope. The wallet signs only after you approve a matching offer.</p>
+        <form id="campaign-form">
+          <fieldset>
+            <label class="field">Campaign MP4 <input type="file" accept="video/mp4,.mp4" name="file" required></label>
+            <label class="field">Creator’s Concordium account <input name="creator" placeholder="Creator wallet address" required autocomplete="off" spellcheck="false"></label>
+            <div class="fields">
+              <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
+              <label class="field">Channel <select name="channel"><option value="paid-social">Paid social</option><option value="organic-social">Organic social</option></select></label>
+              <label class="field">Territory <select name="territory"><option value="EU">European Union</option><option value="US">United States</option><option value="UK">United Kingdom</option><option value="NG">Nigeria</option></select></label>
+              <label class="field">Spending cap · test CCD <input name="cap" inputmode="decimal" placeholder="Required for a purchase"></label>
+              <label class="field">First run date <input name="start" type="date" required></label>
+              <label class="field">End date, exclusive <input name="endExclusive" type="date" required></label>
+            </div>
+            <label class="field">Existing grant transaction <input name="existingTx" placeholder="Optional" autocomplete="off" spellcheck="false"><small>Check an existing grant before funding a purchase.</small></label>
+            <details class="evidence-options"><summary>Use signed existing rights</summary>
+              <label class="field">Rights evidence JSON <input name="authorization" type="file" accept="application/json,.json"></label>
+              <label class="field">Agreement reference <input name="agreementRef" autocomplete="off" placeholder="As recorded in your agreement"></label>
+            </details>
+          </fieldset>
+          <div class="actions"><button type="submit" class="button button-primary">Check rights</button></div>
+        </form>
+        <p class="notice" id="campaign-status" role="status"></p>
+        <div class="actions" id="covered-actions" hidden><button class="button button-dark" id="download-covered" type="button">Download covered release</button></div>
+        <div class="well" id="fund-controls" hidden>
+          <form id="fund-form">
+            <fieldset>
+              <label class="field">Delegate account <input name="delegate" required autocomplete="off" spellcheck="false" placeholder="Agent’s Concordium testnet address"><small>This account can exercise the mandate once. The agency funds the cap and receives unused escrow.</small></label>
+              <label class="field" id="buyer-token-field" hidden>Buyer’s registry agent ID <input name="buyerTokenId" inputmode="numeric" pattern="[0-9]+"><small>The agency must own this active agent, with the delegate set as its registered wallet.</small></label>
+            </fieldset>
+            <div class="actions"><button type="submit" class="button button-dark">Authorize in wallet</button></div>
+          </form>
+        </div>
+      </div>
+      <aside class="panel" aria-labelledby="decision-title">
+        <h2 id="decision-title">Rights decision</h2>
+        <p id="decision-summary" class="panel-intro">Check the brief to see which offer matches the file, location, dates and budget.</p>
+        <ul id="offer-list" class="offer-list" hidden></ul>
+        <div class="well">
+          <h3>Existing mandate</h3>
+          <form id="mandate-form">
+            <fieldset><label class="field">Mandate ID <input name="mandateId" inputmode="numeric" pattern="[0-9]+" required></label></fieldset>
+            <div class="actions"><button class="button button-outline" type="submit">Look up mandate</button></div>
+          </form>
+          <dl id="mandate-details" class="records" hidden></dl>
+          <div id="mandate-controls" class="actions" hidden>
+            <button class="button button-dark" id="redeem-button" type="button">Redeem as delegate</button>
+            <button class="button button-outline" id="cancel-button" type="button" hidden>Cancel unused mandate</button>
+            <button class="button button-outline" id="refund-button" type="button">Return expired escrow</button>
+          </div>
+        </div>
+        <div class="well" id="campaign-recovery" hidden>
+          <h3>Transaction submitted</h3>
+          <p id="campaign-transaction"></p>
+          <div class="actions"><button class="button button-outline" id="resume-campaign" type="button">Check finality</button></div>
+        </div>
+        <p class="notice" id="mandate-status" role="status"></p>
+      </aside>
+    </section>
+
+    <section class="workspace-grid" data-view="cut" aria-labelledby="cut-title" hidden>
+      <div class="panel">
+        <h2 id="cut-title">Replace a soundtrack</h2>
+        <p class="panel-intro">Keep the original video frames and add a replacement AAC track. Cleared creates the revised MP4 locally.</p>
+        <form id="cut-form">
+          <fieldset>
+            <label class="field">Original H.264 MP4 <input name="video" type="file" accept="video/mp4,.mp4" required></label>
+            <label class="field">Replacement AAC audio <input name="audio" type="file" accept="audio/mp4,.m4a,.mp4" required><small>The replacement must cover the video’s duration.</small></label>
+          </fieldset>
+          <div class="actions"><button class="button button-primary" type="submit">Create revised MP4</button></div>
+        </form>
+        <p class="notice" id="cut-status" role="status"></p>
+        <div class="well" id="cut-result" hidden>
+          <h3>Revised cut</h3>
+          <video class="release-video" id="cut-video" controls playsinline preload="metadata" aria-label="Revised MP4"></video>
+          <div class="actions">
+            <button class="button button-dark" id="download-cut" type="button">Download MP4 and assembly record</button>
+          </div>
+          <p class="muted">Obtain approval for this new MP4 before using it for the campaign.</p>
+        </div>
+      </div>
+      <aside class="panel" aria-labelledby="assembly-title">
+        <h2 id="assembly-title">Verify assembly</h2>
+        <p class="panel-intro">Use the original video, replacement audio and assembly record to reproduce the revised file byte for byte.</p>
+        <form id="assembly-form">
+          <fieldset>
+            <label class="field">Assembly record JSON <input name="recipe" type="file" accept="application/json,.json" required></label>
+            <label class="field">Original H.264 MP4 <input name="video" type="file" accept="video/mp4,.mp4" required></label>
+            <label class="field">Replacement AAC audio <input name="audio" type="file" accept="audio/mp4,.m4a,.mp4" required></label>
+            <label class="field">Revised MP4 <input name="file" type="file" accept="video/mp4,.mp4" required></label>
+          </fieldset>
+          <div class="actions"><button class="button button-outline" type="submit">Check assembly</button></div>
+        </form>
+        <p class="notice" id="assembly-status" role="status"></p>
+      </aside>
+    </section>
+
+    <section class="workspace-grid" data-view="creator" aria-labelledby="creator-title" hidden>
+      <div class="panel">
+        <h2 id="creator-title">Publish a creator offer</h2>
+        <p class="panel-intro">Approve the exact file, campaign terms, and testnet price your account is prepared to accept.</p>
+        <form id="creator-form">
+          <fieldset>
+            <label class="field">Final MP4 <input type="file" accept="video/mp4,.mp4" name="file" required></label>
+            <label class="field">Creator’s registry agent ID <input name="agentTokenId" inputmode="numeric" pattern="[0-9]+" required></label>
+            <div class="fields">
+              <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
+              <label class="field">Channel <select name="channel"><option value="paid-social">Paid social</option><option value="organic-social">Organic social</option></select></label>
+              <label class="field">Territory <select name="territory"><option value="EU">European Union</option><option value="US">United States</option><option value="UK">United Kingdom</option><option value="NG">Nigeria</option></select></label>
+              <label class="field">Price · test CCD <input name="price" inputmode="decimal" required></label>
+              <label class="field">First run date <input name="start" type="date" required></label>
+              <label class="field">End date, exclusive <input name="endExclusive" type="date" required></label>
+              <label class="field">Offer valid for <select name="expiryHours"><option value="24">24 hours</option><option value="168">7 days</option></select></label>
+            </div>
+          </fieldset>
+          <div class="actions"><button class="button button-primary" type="submit">Approve offer in wallet</button></div>
+        </form>
+        <div class="well">
+          <h3>Confirm rights the brand already holds</h3>
+          <p>Sign the file and scope above under the existing agreement. The wallet asks for a message signature.</p>
+          <label class="field evidence-options">Agreement reference <input id="creator-agreement" autocomplete="off" placeholder="Contract or amendment reference"></label>
+          <div class="actions"><button class="button button-outline" id="sign-existing" type="button">Sign existing rights</button></div>
+        </div>
+        <p class="notice" id="creator-status" role="status"></p>
+      </div>
+      <aside class="panel" aria-labelledby="approval-title">
+        <h2 id="approval-title">Creator approval</h2>
+        <p class="panel-intro">Use a testnet account that owns the active creator agent. An offer records the price and a fingerprint of the MP4. Keep the underlying rights agreement with the project.</p>
+        <div class="well" id="creator-recovery" hidden>
+          <h3>Offer transaction</h3>
+          <p id="creator-transaction"></p>
+          <div class="actions"><button class="button button-outline" type="button" id="resume-creator">Check finality</button></div>
+        </div>
+        <div class="well" id="creator-offer" hidden><h3>Finalized offer</h3><dl class="records" id="creator-details"></dl></div>
+      </aside>
+    </section>
+
+    <section class="workspace-grid" data-view="release" aria-labelledby="release-title" hidden>
+      <div class="panel">
+        <h2 id="release-title">Verify the delivered file</h2>
+        <p class="panel-intro">Use your own release brief. Cleared hashes the MP4 in this browser and reads the finalized testnet grant directly from a Concordium node.</p>
+        <form id="release-form">
+          <fieldset>
+            <label class="field">Purchase transaction hash <input name="tx" spellcheck="false" autocomplete="off" pattern="[0-9a-fA-F]{64}"></label>
+            <label class="field">Delivered MP4 <input name="file" type="file" accept="video/mp4,.mp4" required></label>
+            <label class="field">Expected creator account <input name="creator" required spellcheck="false" autocomplete="off"></label>
+            <div class="fields">
+              <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
+              <label class="field">Channel <select name="channel"><option value="paid-social">Paid social</option><option value="organic-social">Organic social</option></select></label>
+              <label class="field">Territory <select name="territory"><option value="EU">European Union</option><option value="US">United States</option><option value="UK">United Kingdom</option><option value="NG">Nigeria</option></select></label>
+              <label class="field">First run date <input name="start" type="date" required></label>
+              <label class="field">End date, exclusive <input name="endExclusive" type="date" required></label>
+            </div>
+            <details class="evidence-options"><summary>Use a rights evidence file instead</summary>
+              <label class="field">Rights evidence JSON <input name="authorization" type="file" accept="application/json,.json"></label>
+              <label class="field">Agreement reference <input name="agreementRef" autocomplete="off" placeholder="As recorded in your agreement"></label>
+            </details>
+          </fieldset>
+          <div class="actions"><button class="button button-primary" type="submit">Verify grant</button></div>
+        </form>
+        <p class="notice" id="release-status" role="status"></p>
+      </div>
+      <aside class="panel" aria-labelledby="release-result-title">
+        <h2 id="release-result-title">Release verification</h2>
+        <p class="panel-intro" id="release-summary">A valid grant must cover the intended creator, file, licensee, placement, market and full run window.</p>
+        <div id="release-result" hidden>
+          <dl class="records" id="release-details"></dl>
+          <video class="release-video" id="release-video" controls playsinline preload="metadata" aria-label="Verified MP4"></video>
+          <div class="actions">
+            <button class="button button-dark" id="download-release" type="button">Download release package</button>
+            <a class="text-link" id="release-explorer" target="_blank" rel="noopener noreferrer">View transaction</a>
+          </div>
+        </div>
+      </aside>
+    </section>
+  </main>
+  <footer class="frame site-footer"><a class="wordmark" href="/"><span class="mark" aria-hidden="true"></span>Cleared</a><span>Concordium testnet</span></footer>
+</body>
+</html>
