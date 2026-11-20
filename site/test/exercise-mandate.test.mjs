@@ -1,0 +1,160 @@
+import assert from 'node:assert/strict';
+import { createPrivateKey, createPublicKey, randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import test from 'node:test';
+import {
+  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, Energy, ModuleReference,
+  ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
+} from '@concordium/web-sdk';
+import { DEFAULT_DEPLOYMENT } from '../deployments.mjs';
+import { TESTNET_GENESIS } from '../chain.mjs';
+import { encodePurchaseCall } from '../buyer.mjs';
+import { createJournal, runMandate } from '../../scripts/exercise-mandate.mjs';
+
+const delegate = AccountAddress.fromBuffer(Buffer.alloc(32, 7));
+const block = BlockHash.fromHexString('44'.repeat(32));
+const deposit = {
+  agent: AccountAddress.toBase58(delegate), maxPrice: '1500000', redeemedOffer: null, refunded: false,
+  redeemBy: String(Date.now() + 600_000),
+};
+const mandateId = '4';
+const offerId = '8';
+const fakeHash = '3f'.repeat(32);
+const basePayload = {
+  address: DEFAULT_DEPLOYMENT.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
+  amount: CcdAmount.zero(), maxContractExecutionEnergy: Energy.create(20_000n),
+};
+
+async function workspace(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'cleared-agent-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return { directory, journal: createJournal(join(directory, 'state')) };
+}
+
+function fakeOps(overrides = {}) {
+  return {
+    selectedChain: async () => TESTNET_GENESIS,
+    read: async () => deposit,
+    redeem: async ({ wallet, account }) => wallet.sendTransaction(account, AccountTransactionType.Update, basePayload, [4n, 8n]),
+    checkTransaction: async () => ({ status: 'pending' }),
+    ...overrides,
+  };
+}
+
+test('default inspection runs through the approved redemption call with no signer or broadcast', async (t) => {
+  const { journal } = await workspace(t);
+  const outcome = await runMandate({ mandate: mandateId, signerPath: '/never/open' }, {
+    client: { sendAccountTransaction: () => assert.fail('inspect cannot broadcast') },
+    journal, ops: fakeOps(), prepare: () => assert.fail('inspect cannot prepare a signature'),
+  });
+  assert.equal(outcome.status, 'ready');
+  assert.equal(outcome.offerId, offerId);
+  assert.equal(outcome.capMicroCcd, '1500000');
+  assert.equal(await journal.read(mandateId), null);
+});
+
+test('wrong network, malformed ID and invalid redemption request cannot reach the signer', async (t) => {
+  const { journal } = await workspace(t);
+  const deps = { client: {}, journal, prepare: () => assert.fail('invalid operation must not sign') };
+  await assert.rejects(runMandate({ mandate: '18446744073709551616', execute: true }, {
+    ...deps, ops: fakeOps(),
+  }), { code: 'INVALID_MANDATE_ID' });
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+    ...deps, ops: fakeOps({ selectedChain: async () => '00'.repeat(32) }),
+  }), { code: 'WRONG_NETWORK' });
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+    ...deps, ops: fakeOps({ redeem: ({ wallet, account }) => wallet.sendTransaction(account, 2, {
+      ...basePayload, amount: CcdAmount.fromMicroCcd(1n),
+    }, [4n, 8n]) }),
+  }), { code: 'UNEXPECTED_WRITE_REQUEST' });
+});
+
+test('confirmed submission uses the dedicated signer, exact SDK hash, and never stores private material', async (t) => {
+  const { directory, journal } = await workspace(t);
+  const signerPath = join(directory, 'test-signer.json');
+  const signingKey = randomBytes(32).toString('hex');
+  const der = Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.from(signingKey, 'hex')]);
+  const privateKey = createPrivateKey({ key: der, type: 'pkcs8', format: 'der' });
+  const verifyKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  await writeFile(signerPath, JSON.stringify({ network: 'testnet', address: deposit.agent, signingKey }), { mode: 0o600 });
+  let signedHash;
+  let broadcasts = 0;
+  const registryBytes = Buffer.alloc(16);
+  registryBytes.writeBigUInt64LE(12802n);
+  const client = {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getBlockInfo() { return { blockHash: block, blockParent: block, blockSlotTime: new Date(), finalized: true }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(DEFAULT_DEPLOYMENT.moduleRef) }; },
+    async invokeContract() { return { tag: 'success', returnValue: ReturnValue.fromBuffer(registryBytes) }; },
+    async getAccountInfo() { return {
+      accountAddress: delegate, accountThreshold: 1,
+      accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey } } } } } } },
+    }; },
+    async getNextAccountNonce() { return { nonce: SequenceNumber.create(1), allFinal: true }; },
+    async getBlockChainParameters() { return {
+      euroPerEnergy: { numerator: 1n, denominator: 1n }, microGTUPerEuro: { numerator: 1n, denominator: 1n },
+    }; },
+    async sendAccountTransaction(tx, signature) {
+      ++broadcasts;
+      signedHash = getAccountTransactionHash(tx, signature);
+      assert.equal((await journal.read(mandateId)).txHash, signedHash);
+      assert.equal(tx.payload.amount.microCcdAmount, 0n);
+      return TransactionHash.fromHexString(signedHash);
+    },
+  };
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '0.001' }, {
+    client, journal, executionEnabled: true, ops: fakeOps(),
+  }), { code: 'NETWORK_FEE_BUDGET_EXCEEDED' });
+  assert.equal(await journal.read(mandateId), null);
+  const outcome = await runMandate({ mandate: mandateId, execute: true, signerPath, maxFee: '1' }, {
+    client, journal, executionEnabled: true,
+    ops: fakeOps({ checkTransaction: async ({ txHash }) => {
+      assert.equal(txHash, signedHash);
+      return { status: 'finalized', blockHash: '44'.repeat(32), parameter: encodePurchaseCall('redeem', [4n, 8n]) };
+    } }),
+  });
+  const [entry] = await readdir(join(directory, 'state'));
+  const text = await readFile(join(directory, 'state', entry), 'utf8');
+  assert.equal(outcome.status, 'finalized');
+  assert.equal(outcome.txHash, signedHash);
+  assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${signedHash}`);
+  assert.equal(broadcasts, 1);
+  assert.ok(!text.includes(signingKey));
+  assert.doesNotMatch(text, /signature|signingKey|payload/);
+});
+
+test('ambiguous broadcasts and simultaneous operators reconcile one stored hash without another send', async (t) => {
+  const { journal } = await workspace(t);
+  let broadcasts = 0;
+  const client = { async sendAccountTransaction() { ++broadcasts; throw Error('timeout after request'); } };
+  const ops = fakeOps();
+  const deps = {
+    client, journal, ops, finalityChecks: 1, executionEnabled: true,
+    prepare: async () => ({ hash: fakeHash, expiresAt: new Date(Date.now() + 120000).toISOString() }),
+  };
+  const first = await Promise.all([
+    runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, deps),
+    runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, deps),
+  ]);
+  assert.ok(first.every((item) => item.status === 'uncertain' && item.txHash === fakeHash));
+  const second = await runMandate({ mandate: mandateId }, {
+    ...deps,
+    ops: fakeOps({ selectedChain: async () => { throw Error('network down'); } }),
+    prepare: () => assert.fail('retry cannot use the signer'),
+  });
+  assert.equal(second.txHash, fakeHash);
+  assert.equal(broadcasts, 1);
+});
+
+test('execution requires duplicate protection and an explicit network-fee budget', async (t) => {
+  const { journal } = await workspace(t);
+  const deps = { client: {}, journal, ops: fakeOps(), prepare: () => assert.fail('unapproved execution must not sign') };
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true, maxFee: '1' }, {
+    ...deps, executionEnabled: false,
+  }), { code: 'CAMPAIGN_PURCHASE_GUARD_REQUIRED' });
+  await assert.rejects(runMandate({ mandate: mandateId, execute: true }, {
+    ...deps, executionEnabled: true,
+  }), { code: 'NETWORK_FEE_BUDGET_REQUIRED' });
+});

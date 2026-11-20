@@ -11,9 +11,9 @@
 //! Rotation is exercised against the fixture, which is why the writeup labels it
 //! fixture evidence.
 
-use cleared_v2::{Grant, Mandate, Offer, Terms};
+use cleared_v2::{Grant, Mandate, Offer, RedeemError, Terms};
 #[cfg(feature = "buyer-authority")]
-use cleared_v2::{BuyerAuthority, BuyerAuthorityError, CancelError, CreateMandateError, RedeemError};
+use cleared_v2::{BuyerAuthority, BuyerAuthorityError, CancelError, CreateMandateError};
 use concordium_std::{Deserial, Serial};
 use concordium_smart_contract_testing::*;
 use concordium_smart_contract_testing::{ContractInvokeError, ContractInvokeSuccess};
@@ -154,7 +154,7 @@ fn setup() -> Fixture {
     #[cfg(feature = "buyer-authority")]
     let fixture = {
         let mut fixture = fixture;
-        set_agent(&mut fixture, BUYER.token_id, AGENCY, 0, BUYER.wallet_nonce);
+        set_agent(&mut fixture, BUYER.token_id, AGENCY, 0, BUYER.wallet_nonce - 1);
         set_buyer_wallet(&mut fixture, Some(AGENT));
         fixture
     };
@@ -181,15 +181,20 @@ fn set_agent(f: &mut Fixture, token_id: u64, owner: AccountAddress, status: u8, 
 
 #[cfg(feature = "buyer-authority")]
 fn set_buyer_wallet(f: &mut Fixture, wallet: Option<AccountAddress>) {
+    set_registered_wallet(f, AGENCY, BUYER.token_id, wallet);
+}
+
+#[cfg(feature = "buyer-authority")]
+fn set_registered_wallet(f: &mut Fixture, owner: AccountAddress, token: u64, wallet: Option<AccountAddress>) {
     f.chain.contract_update(
         Signer::with_one_key(),
-        AGENCY,
-        Address::Account(AGENCY),
+        owner,
+        Address::Account(owner),
         Energy::from(50_000),
         UpdateContractPayload {
             address: f.registry,
             receive_name: OwnedReceiveName::new_unchecked("mock_registry.setAgentWallet".into()),
-            message: OwnedParameter::from_serial(&(BUYER.token_id, wallet)).unwrap(),
+            message: OwnedParameter::from_serial(&(token, wallet)).unwrap(),
             amount: Amount::zero(),
         },
     ).expect("set buyer wallet");
@@ -233,10 +238,19 @@ fn submit_mandate(
     param: &impl Serial,
     escrow: u64,
 ) -> Result<ContractInvokeSuccess, ContractInvokeError> {
+    submit_mandate_as(f, AGENCY, param, escrow)
+}
+
+fn submit_mandate_as(
+    f: &mut Fixture,
+    principal: AccountAddress,
+    param: &impl Serial,
+    escrow: u64,
+) -> Result<ContractInvokeSuccess, ContractInvokeError> {
     f.chain.contract_update(
         Signer::with_one_key(),
-        AGENCY,
-        Address::Account(AGENCY),
+        principal,
+        Address::Account(principal),
         Energy::from(50_000),
         UpdateContractPayload {
             address: f.cleared,
@@ -391,7 +405,23 @@ fn a_sold_offer_cannot_be_redeemed_by_a_second_mandate() {
     let mut f = setup();
     let (eu_offer, _) = stage_eu_with_us_distractor(&mut f);
     redeem(&mut f, AGENT, 0, eu_offer).expect("first redemption");
+    #[cfg(not(feature = "buyer-authority"))]
     create_mandate(&mut f, terms("paid-social", "EU"), AGENT, REDEEM_BY, CAP).expect("second mandate");
+    #[cfg(feature = "buyer-authority")]
+    {
+        // Another agency can independently fund the same scope, but the first
+        // payment consumes that offer. It needs a separate available offer.
+        let other = BuyerAuthority { token_id: 3, wallet_nonce: 1 };
+        set_agent(&mut f, other.token_id, STRANGER, 0, 0);
+        set_registered_wallet(&mut f, STRANGER, other.token_id, Some(AGENT));
+        let param = cleared_v2::CreateMandateParam {
+            terms: terms("paid-social", "EU"),
+            agent: AGENT,
+            redeem_by: Timestamp::from_timestamp_millis(REDEEM_BY),
+            buyer: other,
+        };
+        submit_mandate_as(&mut f, STRANGER, &param, CAP).expect("second agency's mandate");
+    }
 
     let err = redeem(&mut f, AGENT, 1, eu_offer).expect_err("offer already sold");
     assert_eq!(reject_code(&err), 9, "OfferAlreadySold");
@@ -467,6 +497,35 @@ fn expired_mandate_cannot_redeem() {
 }
 
 #[test]
+fn the_deadline_and_licence_end_allow_refund_but_not_redemption() {
+    let mut f = setup();
+    set_agent(&mut f, TOKEN, CREATOR, 0, 1);
+    let agreed = terms("paid-social", "EU");
+    create_offer(&mut f, agreed.clone(), PRICE).expect("offer remains active beyond the licence window");
+    create_mandate(&mut f, agreed, AGENT, RUN_END, CAP).expect("mandate may expire at licence end");
+
+    f.chain.tick_block_time(Duration::from_millis(RUN_END)).unwrap();
+    let creator_before = f.chain.account_balance_available(CREATOR).unwrap();
+    let agency_before = f.chain.account_balance_available(AGENCY).unwrap();
+    let mandate_before: Mandate = read(&mut f, "cleared.getMandate", 0u64);
+    let offer_before: Offer = read(&mut f, "cleared.getOffer", 0u64);
+
+    let err = redeem(&mut f, AGENT, 0, 0).expect_err("redemption at the exact deadline is closed");
+    assert_eq!(err.parse_return_value(), Ok(RedeemError::MandateExpired));
+    assert_eq!(escrow(&f), CAP);
+    assert_eq!(f.chain.account_balance_available(CREATOR).unwrap(), creator_before);
+    assert_eq!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64), mandate_before);
+    assert_eq!(read::<Offer>(&mut f, "cleared.getOffer", 0u64), offer_before);
+    assert_eq!(read_raw(&mut f, "cleared.getGrant", 0u64).unwrap_err().reject_code(), Some(-2));
+
+    refund(&mut f, 0).expect("escrow is refundable at the exact deadline");
+    assert_eq!(f.chain.account_balance_available(AGENCY).unwrap(), agency_before + Amount::from_micro_ccd(CAP));
+    assert_eq!(f.chain.account_balance_available(CREATOR).unwrap(), creator_before);
+    assert!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64).refunded);
+    assert_eq!(escrow(&f), 0);
+}
+
+#[test]
 fn a_terms_digest_that_does_not_match_the_fields_is_refused() {
     let mut f = setup();
     set_agent(&mut f, TOKEN, CREATOR, 0, 1);
@@ -497,9 +556,9 @@ fn rotation_blocks_new_redemptions_and_leaves_completed_grants_intact() {
     let mut f = setup();
     set_agent(&mut f, TOKEN, CREATOR, 0, 1);
     create_offer(&mut f, terms("paid-social", "EU"), PRICE).expect("offer 0");
-    create_offer(&mut f, terms("paid-social", "EU"), PRICE).expect("offer 1");
+    create_offer(&mut f, terms("paid-social", "US"), PRICE).expect("offer 1");
     create_mandate(&mut f, terms("paid-social", "EU"), AGENT, REDEEM_BY, CAP).expect("mandate 0");
-    create_mandate(&mut f, terms("paid-social", "EU"), AGENT, REDEEM_BY, CAP).expect("mandate 1");
+    create_mandate(&mut f, terms("paid-social", "US"), AGENT, REDEEM_BY, CAP).expect("mandate 1");
 
     redeem(&mut f, AGENT, 0, 0).expect("redeem before rotation");
     let before: Grant = read(&mut f, "cleared.getGrant", 0u64);
@@ -527,6 +586,77 @@ fn creation_refuses_legacy_parameters_without_a_buyer_pin() {
 
 #[cfg(feature = "buyer-authority")]
 #[test]
+fn a_campaign_purchase_has_one_funded_or_settled_mandate_per_agency() {
+    let mut f = setup();
+    set_agent(&mut f, TOKEN, CREATOR, 0, 1);
+    let initial = terms("paid-social", "EU");
+    let alias = AGENCY.get_alias(42).unwrap();
+    let scope = (alias, initial.clone());
+    assert_eq!(read::<Option<u64>>(&mut f, "cleared.getMandateByPurchase", scope.clone()), None);
+    create_offer(&mut f, initial.clone(), PRICE).expect("first offer");
+    create_offer(&mut f, initial.clone(), PRICE + 1).expect("another matching offer");
+    create_mandate(&mut f, initial.clone(), AGENT, REDEEM_BY, CAP).expect("first authorization");
+    assert_eq!(read::<Option<u64>>(&mut f, "cleared.getMandateByPurchase", scope.clone()), Some(0));
+
+    let mut param = cleared_v2::CreateMandateParam {
+        terms: initial,
+        agent: AGENT,
+        redeem_by: Timestamp::from_timestamp_millis(REDEEM_BY + 1),
+        buyer: BUYER,
+    };
+    let duplicate = submit_mandate_as(&mut f, alias, &param, CAP + 1).expect_err("an alias and a higher cap do not authorize a second purchase");
+    assert_eq!(duplicate.parse_return_value(), Ok(CreateMandateError::DuplicatePurchase));
+    assert_eq!(duplicate.reject_code(), Some(-10));
+    assert_eq!(escrow(&f), CAP);
+    assert_eq!(read_raw(&mut f, "cleared.getMandate", 1u64).unwrap_err().reject_code(), Some(-2));
+
+    redeem(&mut f, AGENT, 0, 0).expect("settle the only authorization");
+    let now_paid = f.chain.account_balance_available(CREATOR).unwrap();
+    param.terms.expected_wallet_nonce += 1;
+    param.terms.terms_digest = digest_of(&param.terms);
+    let duplicate = submit_mandate_as(&mut f, alias, &param, CAP + 1).expect_err("new seller pin does not reopen a paid purchase");
+    assert_eq!(duplicate.parse_return_value(), Ok(CreateMandateError::DuplicatePurchase));
+    assert_eq!(f.chain.account_balance_available(CREATOR).unwrap(), now_paid);
+    assert!(read::<Offer>(&mut f, "cleared.getOffer", 1u64).active);
+    assert_eq!(read::<Option<u64>>(&mut f, "cleared.getMandateByPurchase", scope), Some(0));
+    assert_eq!(escrow(&f), 0);
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn refunded_campaign_authorization_can_be_replaced_by_the_same_agency() {
+    for use_cancel in [true, false] {
+        let mut f = setup();
+        set_agent(&mut f, TOKEN, CREATOR, 0, 1);
+        let scope = (AGENCY, terms("paid-social", "EU"));
+        create_mandate(&mut f, scope.1.clone(), AGENT, REDEEM_BY, CAP).expect("first authorization");
+
+        let alias = AGENCY.get_alias(42).unwrap();
+        if use_cancel {
+            cancel(&mut f, alias, 0).expect("another alias of the original agency may cancel");
+        } else {
+            f.chain.tick_block_time(Duration::from_millis(REDEEM_BY)).unwrap();
+            refund(&mut f, 0).expect("deadline returns unspent escrow");
+        }
+        assert!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64).refunded);
+        assert_eq!(read::<Option<u64>>(&mut f, "cleared.getMandateByPurchase", scope.clone()), Some(0));
+        assert_eq!(escrow(&f), 0);
+
+        let replacement = cleared_v2::CreateMandateParam {
+            terms: scope.1.clone(),
+            agent: AGENT,
+            redeem_by: Timestamp::from_timestamp_millis(REDEEM_BY + 1),
+            buyer: BUYER,
+        };
+        submit_mandate_as(&mut f, alias, &replacement, CAP).expect("an agency alias may fund the replacement");
+        assert_eq!(read::<Option<u64>>(&mut f, "cleared.getMandateByPurchase", scope), Some(1));
+        assert!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64).refunded);
+        assert_eq!(escrow(&f), CAP);
+    }
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
 fn creation_requires_an_active_token_owned_by_the_funder_and_bound_to_the_delegate() {
     let mut f = setup();
     let cases = [
@@ -537,8 +667,8 @@ fn creation_requires_an_active_token_owned_by_the_funder_and_bound_to_the_delega
         (AGENCY, 0, Some(AGENT), BUYER.wallet_nonce + 1, BuyerAuthorityError::StaleNonce),
     ];
     for (owner, status, wallet, nonce, expected) in cases {
-        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
         set_buyer_wallet(&mut f, wallet);
+        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
         let error = create_mandate(&mut f, terms("paid-social", "EU"), AGENT, REDEEM_BY, CAP)
             .expect_err("wrong buyer authority must not reserve escrow");
         assert_eq!(error.parse_return_value(), Ok(CreateMandateError::BuyerAuthority(expected)));
@@ -572,8 +702,8 @@ fn redeem_rechecks_changed_buyer_authority_before_state_writes_or_payment() {
         (AGENCY, 0, Some(AGENT), BUYER.wallet_nonce + 1, BuyerAuthorityError::StaleNonce),
     ];
     for (owner, status, wallet, nonce, expected) in cases {
-        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
         set_buyer_wallet(&mut f, wallet);
+        set_agent(&mut f, BUYER.token_id, owner, status, nonce);
         let creator_before = f.chain.account_balance_available(CREATOR).unwrap();
         let error = redeem(&mut f, AGENT, 0, offer).expect_err("named delegate cannot use stale authority");
         assert_eq!(error.parse_return_value(), Ok(RedeemError::BuyerAuthority(expected)));
@@ -583,6 +713,29 @@ fn redeem_rechecks_changed_buyer_authority_before_state_writes_or_payment() {
         assert_eq!(read::<Offer>(&mut f, "cleared.getOffer", offer), offer_before);
         assert_eq!(read_raw(&mut f, "cleared.getGrant", offer).unwrap_err().reject_code(), Some(-2));
     }
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
+fn rotating_the_registered_buyer_away_and_back_keeps_the_old_mandate_stale() {
+    let mut f = setup();
+    let (offer, _) = stage_eu_with_us_distractor(&mut f);
+    let creator_before = f.chain.account_balance_available(CREATOR).unwrap();
+    let mandate_before: Mandate = read(&mut f, "cleared.getMandate", 0u64);
+    let offer_before: Offer = read(&mut f, "cleared.getOffer", offer);
+
+    set_buyer_wallet(&mut f, Some(STRANGER));
+    let away = redeem(&mut f, AGENT, 0, offer).expect_err("rotated wallet cannot redeem");
+    assert_eq!(away.parse_return_value(), Ok(RedeemError::BuyerAuthority(BuyerAuthorityError::WrongWallet)));
+
+    set_buyer_wallet(&mut f, Some(AGENT));
+    let restored = redeem(&mut f, AGENT, 0, offer).expect_err("restoring the wallet cannot revive the old mandate");
+    assert_eq!(restored.parse_return_value(), Ok(RedeemError::BuyerAuthority(BuyerAuthorityError::StaleNonce)));
+    assert_eq!(escrow(&f), CAP);
+    assert_eq!(f.chain.account_balance_available(CREATOR).unwrap(), creator_before);
+    assert_eq!(read::<Mandate>(&mut f, "cleared.getMandate", 0u64), mandate_before);
+    assert_eq!(read::<Offer>(&mut f, "cleared.getOffer", offer), offer_before);
+    assert_eq!(read_raw(&mut f, "cleared.getGrant", offer).unwrap_err().reject_code(), Some(-2));
 }
 
 #[cfg(feature = "buyer-authority")]

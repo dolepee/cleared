@@ -1,5 +1,5 @@
 import {
-  AccountAddress, AccountTransactionType, CcdAmount, ContractAddress, Energy,
+  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractAddress, Energy,
   Parameter, ReceiveName, TransactionHash,
 } from '@concordium/web-sdk';
 import { serializeTypeValue } from '@concordium/web-sdk/schema';
@@ -7,8 +7,9 @@ import {
   TESTNET_GENESIS, createReadClient, invokeBytes,
   readMandate, readOffers, readSnapshot,
 } from './chain.mjs';
-import { ACTIVE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { MAX_LICENSEE_BYTES } from './limits.mjs';
+import { matchesApproval, matchesApprovalRejection, recordApproval, searchApprovalHistory, validateApproval } from './transaction-recovery.mjs';
 
 const encoder = new TextEncoder();
 const MAX_U64 = (1n << 64n) - 1n;
@@ -282,11 +283,12 @@ export async function connectWallet(provider = globalThis.window?.concordium) {
   return { provider: connected, accounts };
 }
 
-async function sign(wallet, account, contract, entrypoint, params, attached = 0n) {
+async function sign(wallet, account, contract, entrypoint, params, attached = 0n, record) {
   const provider = await testnetWallet(wallet);
   // Validate locally before any approval prompt. The identical schema gets
   // passed to the wallet so the user can inspect all transaction parameters.
-  serialized(entrypoint, params);
+  const parameter = Parameter.toHexString(serialized(entrypoint, params));
+  if (record) await record(parameter);
   const txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
     address: contract,
     receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
@@ -339,6 +341,15 @@ export async function readSellerAuthority(agentTokenId, { block, client } = {}) 
 function entryFor(summary, entrypoint, contract) {
   return summary?.events?.find((entry) => entry?.tag === 'Updated' &&
     ContractAddress.equals(entry.address, contract) && ReceiveName.toString(entry.receiveName) === `cleared.${entrypoint}`);
+}
+
+async function readIndexedMandate({ deployment, client, block, principal, termsBytes }) {
+  const indexed = await invokeBytes({ client, block, contract: deployment.contract,
+    method: 'cleared.getMandateByPurchase', parameter: concat([accountBytes(principal), termsBytes]),
+  });
+  if (indexed.length === 1 && indexed[0] === 0) return null;
+  requireThat(indexed.length === 9 && indexed[0] === 1, 'INVALID_RESPONSE', 'The contract returned an invalid purchase index.');
+  return readU64(indexed.subarray(1)).toString();
 }
 
 async function countRecords(read) {
@@ -422,10 +433,17 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
   throw new PurchaseError('RECOVERY_UNAVAILABLE', 'Could not identify a unique record for this transaction. Keep the transaction reference.');
 }
 
-export function createBuyerActions(client = createReadClient(), deployment = ACTIVE_DEPLOYMENT) {
+export function createBuyerActions(client = createReadClient(), deployment = DEFAULT_DEPLOYMENT) {
   requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
   const readOptions = { client, deployment: deployment.id };
-  const send = (wallet, account, entrypoint, params, attached) => sign(wallet, account, deployment.contract, entrypoint, params, attached);
+  function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, targetId, expiresAtMs } = {}) {
+    const record = beforeApproval && (async (parameter) => {
+      const snapshot = await readSnapshot(readOptions);
+      const intent = await recordApproval({ client, deployment, snapshot, sender: account, entrypoint, parameter, attached, targetId, expiresAtMs });
+      await beforeApproval(intent);
+    });
+    return sign(wallet, account, deployment.contract, entrypoint, params, attached, record);
+  }
   async function checkAuthority(terms, block) {
     try {
       const seller = await readSellerAuthority(terms.agentTokenId, { block, client });
@@ -450,7 +468,7 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     return { ...rankOffers(brief, rankings.choices, snapshot.blockTimeMs), snapshot: snapshot.hash };
   }
 
-  async function publishOffer({ wallet, account, brief, agentTokenId, price, expiry }) {
+  async function publishOffer({ wallet, account, brief, agentTokenId, price, expiry, beforeApproval }) {
     const creator = address(account);
     requireThat(creator === brief.creator, 'WALLET_ROLE', 'Connect the creator account in the brief to publish its offer.');
     const { block, blockTimeMs } = await readSnapshot(readOptions);
@@ -465,7 +483,7 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     const terms = await buildTerms(brief, agentTokenId, authority.nonce);
     const txHash = await send(wallet, creator, 'createOffer', {
       terms: schemaTerms(terms), price: microCcd.toString(), expiry: iso(expiresAt),
-    });
+    }, 0n, { beforeApproval, expiresAtMs: expiresAt });
     return { txHash, terms, price: microCcd.toString(), expiry: expiresAt.toString() };
   }
 
@@ -478,7 +496,7 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     return { token_id: tokenId, wallet_nonce: BigInt(authority.nonce) };
   }
 
-  async function fundMandate({ wallet, account, delegate, buyerTokenId, brief, plan: selection, redeemBy }) {
+  async function fundMandate({ wallet, account, delegate, buyerTokenId, brief, plan: selection, redeemBy, beforeApproval }) {
     const principal = address(account, 'agency account address');
     const agent = address(delegate, 'delegate account address');
     requireThat(!accountsMatch(principal, agent), 'WALLET_ROLE', 'Choose a delegate account distinct from the agency account.');
@@ -492,6 +510,17 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     const deadline = timestamp(redeemBy, 'redemption deadline');
     requireThat(deadline > BigInt(blockTimeMs) && deadline <= BigInt(chosen.expiry) && deadline <= brief.runEnd,
       'INVALID_INPUT', 'The redemption deadline must be in the future and within the approved offer and campaign.');
+    const terms = schemaTerms(chosen.terms);
+    if (deployment.purchaseIndex === true) {
+      const existingId = await readIndexedMandate({ deployment, client, block, principal,
+        termsBytes: Parameter.toBuffer(serializeTypeValue(terms, termsSchema.buffer, true)),
+      });
+      if (existingId !== null) {
+        const existing = await readMandate(existingId, { ...readOptions, block });
+        requireThat(existing?.refunded, 'PURCHASE_EXISTS',
+          `Mandate ${existingId} already funds or settles this exact scope. Look it up before approving.`);
+      }
+    }
     let delegateInfo;
     try {
       delegateInfo = await client.getAccountInfo(AccountAddress.fromBase58(agent), block);
@@ -501,23 +530,23 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     }
     requireThat(AccountAddress.toBase58(delegateInfo.accountAddress) === agent,
       'WALLET_ROLE', 'Use the delegate’s primary account address rather than an alias.');
-    const params = { terms: schemaTerms(chosen.terms), agent, redeem_by: iso(deadline) };
+    const params = { terms, agent, redeem_by: iso(deadline) };
     if (deployment.buyerAuthority) params.buyer = await checkBuyerAuthority({ token: buyerTokenId, principal, agent, block });
-    const txHash = await send(wallet, principal, 'createMandate', params, cap);
+    const txHash = await send(wallet, principal, 'createMandate', params, cap, { beforeApproval, expiresAtMs: deadline });
     return { txHash, principal, delegate: agent, cap: cap.toString(), redeemBy: deadline.toString() };
   }
 
-  async function revokeOffer({ wallet, account, offerId }) {
+  async function revokeOffer({ wallet, account, offerId, beforeApproval }) {
     const creator = address(account);
     const id = uint64(offerId, 'offer ID');
     const { block } = await readSnapshot(readOptions);
     const [offer] = await readOffers([id], { ...readOptions, block });
     requireThat(offer?.terms.creator === creator && offer.active && offer.purchasedBy === null,
       'OFFER_CHANGED', 'Only the creator can revoke an active, unsold offer.');
-    return { txHash: await send(wallet, creator, 'revokeOffer', id), offerId: id.toString() };
+    return { txHash: await send(wallet, creator, 'revokeOffer', id, 0n, { beforeApproval, targetId: id }), offerId: id.toString() };
   }
 
-  async function redeem({ wallet, account, mandateId, offerIds }) {
+  async function redeem({ wallet, account, mandateId, offerIds, beforeApproval }) {
     const agent = address(account);
     const id = uint64(mandateId, 'mandate ID');
     const { block, blockTimeMs } = await readSnapshot(readOptions);
@@ -536,11 +565,13 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
       principal: current.principal, agent, block: selection.snapshot,
     });
     const offerId = uint64(selection.selected.id, 'offer ID');
-    const txHash = await send(wallet, agent, 'redeem', [id, offerId]);
+    const txHash = await send(wallet, agent, 'redeem', [id, offerId], 0n, {
+      beforeApproval, targetId: id, expiresAtMs: Math.min(Number(current.redeemBy), Number(selection.selected.expiry)),
+    });
     return { txHash, mandateId: id.toString(), offerId: offerId.toString() };
   }
 
-  async function refund({ wallet, account, mandateId }) {
+  async function refund({ wallet, account, mandateId, beforeApproval }) {
     const principal = address(account);
     const id = uint64(mandateId, 'mandate ID');
     const { block, blockTimeMs } = await readSnapshot(readOptions);
@@ -548,20 +579,20 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     requireThat(record?.principal === principal, 'WALLET_ROLE', 'Connect the agency that funded this mandate to request its refund.');
     requireThat(record.redeemedOffer === null && !record.refunded && BigInt(record.redeemBy) <= BigInt(blockTimeMs),
       'REFUND_UNAVAILABLE', 'Only unused mandates can be refunded after their redemption deadline.');
-    return { txHash: await send(wallet, principal, 'refund', id), mandateId: id.toString() };
+    return { txHash: await send(wallet, principal, 'refund', id, 0n, { beforeApproval, targetId: id }), mandateId: id.toString() };
   }
 
-  async function cancel({ wallet, account, mandateId }) {
+  async function cancel({ wallet, account, mandateId, beforeApproval }) {
     requireThat(deployment.buyerAuthority, 'CANCEL_UNAVAILABLE', 'This deployment returns unused escrow after its deadline.');
     const principal = address(account);
     const id = uint64(mandateId, 'mandate ID');
     const record = await readMandate(id, readOptions);
     requireThat(record?.principal === principal, 'WALLET_ROLE', 'Connect the agency that funded this mandate.');
     requireThat(record.redeemedOffer === null && !record.refunded, 'MANDATE_CLOSED', 'This mandate has already closed.');
-    return { txHash: await send(wallet, principal, 'cancel', id), mandateId: id.toString() };
+    return { txHash: await send(wallet, principal, 'cancel', id, 0n, { beforeApproval, targetId: id }), mandateId: id.toString() };
   }
 
-  async function checkTransaction({ txHash, entrypoint }) {
+  async function checkTransaction({ txHash, entrypoint, intent }) {
     requireThat(Object.hasOwn(schemas, entrypoint), 'INVALID_INPUT', 'Unknown Cleared transaction.');
     const hash = hashField(txHash, 'the transaction');
     let status;
@@ -575,21 +606,90 @@ export function createBuyerActions(client = createReadClient(), deployment = ACT
     const summary = status.outcome.summary;
     requireThat(summary && TransactionHash.toHexString(summary.hash) === hash, 'INVALID_TRANSACTION', 'Testnet did not return this transaction.');
     const snapshot = await readSnapshot({ ...readOptions, block: status.outcome.blockHash });
-    if (summary.transactionType === 'failed') return { status: 'rejected', txHash: hash, reason: summary.rejectReason?.tag ?? 'Rejected' };
+    if (intent) {
+      const anchorHash = BlockHash.fromHexString(intent.blockHash);
+      const [anchor, finalized] = await Promise.all([client.getBlockInfo(anchorHash), client.getBlockInfo(snapshot.block)]);
+      requireThat(anchor.finalized && BlockHash.equals(anchorHash, anchor.blockHash) && anchor.blockSlotTime.getTime() === intent.blockTimeMs &&
+        finalized.finalized && BlockHash.equals(snapshot.block, finalized.blockHash) && finalized.blockHeight > anchor.blockHeight,
+      'INVALID_TRANSACTION', 'The transaction did not finalize after this saved approval.');
+    }
+    if (summary.transactionType === 'failed') {
+      if (intent && !matchesApprovalRejection(summary, intent, deployment)) {
+        return { status: 'pending', txHash: hash, reason: 'The node could not match this rejection to the saved approval.' };
+      }
+      return { status: 'rejected', txHash: hash, reason: summary.rejectReason?.tag ?? 'Rejected' };
+    }
     const entry = entryFor(summary, entrypoint, deployment.contract);
     requireThat(summary.transactionType === 'update' && entry && entry.instigator?.type === 'AddressAccount' &&
       AccountAddress.equals(entry.instigator.address, summary.sender), 'INVALID_TRANSACTION',
     'The reference does not identify a direct update of this Cleared action.');
+    requireThat(!intent || matchesApproval(summary, intent, deployment), 'INVALID_TRANSACTION',
+      'The transaction does not match the sender, escrow, and parameters of this approval.');
     return { status: 'finalized', txHash: hash, blockHash: snapshot.hash, parameter: Parameter.toHexString(entry.message), statusDetail: status, snapshot, entry };
   }
 
-  async function recoverCreation({ txHash, kind }) {
-    requireThat(kind === 'offer' || kind === 'mandate', 'INVALID_INPUT', 'Choose an offer or mandate transaction.');
-    const transaction = await checkTransaction({ txHash, entrypoint: kind === 'offer' ? 'createOffer' : 'createMandate' });
+  async function resolveCreation(transaction, kind) {
     if (transaction.status !== 'finalized') return transaction;
     const record = await findCreated({ client, deployment, kind, status: transaction.statusDetail, entry: transaction.entry, snapshot: transaction.snapshot });
     return { status: 'finalized', txHash: transaction.txHash, blockHash: transaction.blockHash, id: record.id, record };
   }
 
-  return { plan, publishOffer, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation };
+  async function recoverCreation({ txHash, kind }) {
+    requireThat(kind === 'offer' || kind === 'mandate', 'INVALID_INPUT', 'Choose an offer or mandate transaction.');
+    const transaction = await checkTransaction({ txHash, entrypoint: kind === 'offer' ? 'createOffer' : 'createMandate' });
+    return resolveCreation(transaction, kind);
+  }
+
+  async function checkEffectiveExpiry(intent) {
+    const parameter = hexBytes(intent.parameter);
+    let expiry;
+    if (intent.kind === 'offer' || intent.kind === 'mandate') {
+      const suffix = intent.kind === 'mandate' && deployment.buyerAuthority ? 24 : 8;
+      requireThat(parameter.length > suffix, 'INVALID_APPROVAL', 'The saved approval is missing its contract deadline.');
+      expiry = readU64(parameter.subarray(-suffix));
+    } else if (intent.kind === 'redeem') {
+      requireThat(parameter.length === 16, 'INVALID_APPROVAL', 'The saved approval is missing the mandate and offer references.');
+      const mandateId = readU64(parameter);
+      const offerId = readU64(parameter.subarray(8));
+      const atApproval = { ...readOptions, block: intent.blockHash };
+      const [mandate, [offer]] = await Promise.all([readMandate(mandateId, atApproval), readOffers([offerId], atApproval)]);
+      requireThat(mandate && offer, 'INVALID_APPROVAL', 'The mandate or offer was unavailable at the saved approval block.');
+      const mandateDeadline = BigInt(mandate.redeemBy);
+      const offerDeadline = BigInt(offer.expiry);
+      expiry = mandateDeadline < offerDeadline ? mandateDeadline : offerDeadline;
+    }
+    requireThat(expiry === BigInt(intent.expiresAtMs), 'INVALID_APPROVAL', 'The saved deadline does not match the contract rules for this approval.');
+  }
+
+  async function recoverApproval({ intent, txHash }) {
+    validateApproval(intent, deployment);
+    const resolve = (tx) => intent.kind === 'offer' || intent.kind === 'mandate' ? resolveCreation(tx, intent.kind) : tx;
+    if (txHash) {
+      const result = await checkTransaction({ txHash, entrypoint: intent.entrypoint, intent });
+      if (result.status !== 'pending') return resolve(result);
+    }
+    const latest = await readSnapshot(readOptions);
+    const recovered = await searchApprovalHistory({ client, deployment, intent, latest });
+    if (recovered.status === 'expired') await checkEffectiveExpiry(intent);
+    if (recovered.status !== 'found') {
+      let existingMandateId = null;
+      if (deployment.purchaseIndex === true && intent.kind === 'mandate') {
+        // createMandate ends with agent account (32 B), deadline (8 B) and
+        // buyer token plus nonce (16 B). The prefix is the approved Terms.
+        const parameter = hexBytes(intent.parameter);
+        requireThat(parameter.length > 56, 'INVALID_APPROVAL', 'The saved approval is missing its exact terms.');
+        const indexedId = await readIndexedMandate({ deployment, client, block: latest.block, principal: intent.sender,
+          termsBytes: parameter.subarray(0, -56),
+        });
+        if (indexedId !== null) {
+          const indexed = await readMandate(indexedId, { ...readOptions, block: latest.block });
+          if (indexed && !indexed.refunded) existingMandateId = indexedId;
+        }
+      }
+      return { ...recovered, ...(txHash ? { txHash } : {}), ...(existingMandateId !== null ? { existingMandateId } : {}) };
+    }
+    return resolve(await checkTransaction({ txHash: recovered.txHash, entrypoint: intent.entrypoint, intent }));
+  }
+
+  return { plan, publishOffer, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval };
 }

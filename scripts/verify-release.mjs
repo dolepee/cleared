@@ -2,9 +2,10 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { createConcordiumClient } from '@concordium/node-sdk';
-import { AccountAddress, ContractAddress } from '@concordium/web-sdk';
+import { ContractAddress } from '@concordium/web-sdk';
 import { credentials } from '@grpc/grpc-js';
 import { canonicalTerms, decodeGrant } from './cleared-v2-codec.mjs';
+import { checkReleaseWindow, normalizeRightsScope, utcDay } from '../site/rights-scope.mjs';
 
 // The receiver trusts this deployment, never an address or module from the bundle.
 const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
@@ -19,22 +20,18 @@ const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const sameInstance = (address) => address &&
   String(address.index) === String(INSTANCE.index) && String(address.subindex) === String(INSTANCE.subindex);
 
-function day(value) {
-  requireMatch(/^\d{4}-\d{2}-\d{2}$/.test(value), 'Campaign dates must use YYYY-MM-DD');
-  const date = new Date(`${value}T00:00:00.000Z`);
-  requireMatch(Number.isFinite(+date) && date.toISOString().startsWith(value), 'Campaign date is invalid');
-  return BigInt(+date);
-}
-
 async function verify() {
   const required = ['bundle', 'file', 'creator', 'licensee', 'channel', 'territory', 'start', 'end-exclusive'];
-  const { values } = parseArgs({ options: Object.fromEntries(required.map((name) => [name, { type: 'string' }])) });
+  const options = Object.fromEntries(required.map((name) => [name, { type: 'string' }]));
+  options.historical = { type: 'boolean' };
+  const { values } = parseArgs({ options });
   for (const name of required) requireMatch(values[name]?.trim(), `Supply --${name}`);
 
-  const start = day(values.start);
-  const end = day(values['end-exclusive']);
-  requireMatch(start < end, 'Campaign must end after it starts');
-  const creator = AccountAddress.fromBase58(values.creator).address;
+  const brief = normalizeRightsScope({ ...values, endExclusive: values['end-exclusive'] });
+  const { creator, licensee, channel, territory } = brief;
+  const start = utcDay(brief.start);
+  const end = utcDay(brief.endExclusive);
+  const mode = values.historical ? 'historical' : 'release';
   const [bundle, file] = await Promise.all([
     readFile(values.bundle, 'utf8').then(JSON.parse),
     readFile(values.file),
@@ -74,16 +71,18 @@ async function verify() {
     requireMatch(terms.equals(canonicalTerms(grant)) && sha256(terms) === grant.termsDigest,
       'Approved terms do not match the finalized grant');
     requireMatch(sha256(file) === grant.assetHash, 'Video differs from the approved file');
-    requireMatch(sha256(values.licensee) === grant.licensee, 'Campaign licensee differs from the grant');
-    requireMatch(values.channel === grant.channel, 'Campaign channel differs from the grant');
-    requireMatch(values.territory === grant.territory, 'Campaign territory differs from the grant');
+    requireMatch(sha256(licensee) === grant.licensee, 'Campaign licensee differs from the grant');
+    requireMatch(channel === grant.channel, 'Campaign channel differs from the grant');
+    requireMatch(territory === grant.territory, 'Campaign territory differs from the grant');
     requireMatch(start >= grant.runStart && end <= grant.runEnd, 'Campaign dates exceed the approved term');
+    requireMatch(grant.grantedAt < grant.runEnd && grant.grantedAt < end, 'Grant was issued after the campaign ended');
+    checkReleaseWindow(end, { mode, chainTimeMs: chain.lastFinalizedTime?.getTime?.() });
 
     console.log(JSON.stringify({
-      status: 'verified', network: 'Concordium testnet', purchaseTx: bundle.purchaseTx,
-      blockHash, assetHash: grant.assetHash, creator, licensee: values.licensee,
-      channel: grant.channel, territory: grant.territory, start: values.start,
-      endExclusive: values['end-exclusive'], paidMicroCcd: String(grant.paid),
+      status: values.historical ? 'historical' : 'verified', network: 'Concordium testnet', purchaseTx: bundle.purchaseTx,
+      blockHash, assetHash: grant.assetHash, creator, licensee,
+      channel: grant.channel, territory: grant.territory, start: brief.start,
+      endExclusive: brief.endExclusive, grantedAtMs: String(grant.grantedAt), paidMicroCcd: String(grant.paid),
     }, null, 2));
   } finally {
     client.close?.();
