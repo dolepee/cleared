@@ -166,6 +166,10 @@ export async function verifyExistingRights({ evidence, file, ...input }, { clien
   const intended = scope(input);
   const terms = canonicalTerms(evidence.terms);
   const signature = canonicalSignature(evidence.signature);
+  // Check authority before classifying this as a scope or file mismatch. A
+  // campaign may look for a new offer after an authentic approval stops covering
+  // the brief, but it must stop when the evidence cannot be authenticated.
+  const blockHash = await verifySignature(terms, signature, client);
   requireThat(scopeFields.every((key) => intended[key] === terms[key]) &&
     intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,
     'SCOPE_MISMATCH', 'The creator, licensee, market, channel, dates or agreement do not match the signed scope.');
@@ -174,6 +178,5 @@ export async function verifyExistingRights({ evidence, file, ...input }, { clien
   // The latest finalized keys prove present authority for this exact text.
   // An off-chain signature has no trusted signing time. Key rotation can
   // invalidate older evidence, and the signer’s statement is not the agreement.
-  const blockHash = await verifySignature(terms, signature, client);
   return { ...terms, blockHash };
 }
