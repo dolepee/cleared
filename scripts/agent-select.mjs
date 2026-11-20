@@ -23,27 +23,43 @@ const FROM = Number(arg('from', '0'));
 const TO = Number(arg('to', '8'));
 const EXECUTE = process.argv.includes('--execute');
 const AGENT = arg('agent', '31b48e8CwvGaD8wF1WEwXGv2QMfVPxwFtoXARJukdgKJZomsHg');
+const BLOCK_ARG = arg('block', '');
 const CRED = Number(arg('cred', '2'));
 
 const client = createConcordiumClient('grpc.testnet.concordium.com', 20000, credentials.createSsl());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 
-async function invoke(method, param) {
+// Every decision read happens at one block, named in the output, so the
+// selection can be replayed against exactly the state it saw.
+async function pinBlock() {
+  if (BLOCK_ARG) return BLOCK_ARG;
   const cs = await client.getConsensusStatus();
+  return cs.lastFinalizedBlock ?? cs.bestBlock.hash ?? cs.bestBlock;
+}
+
+async function invokeAt(method, param, block) {
   const r = await client.invokeContract(
     { contract: ContractAddress.create(CONTRACT, 0), method, parameter: param },
-    cs.bestBlock.hash ?? cs.bestBlock,
+    block,
   );
   return r.tag === 'success' ? r.returnValue : null;
 }
 
+async function invokeLive(method, param) {
+  const cs = await client.getConsensusStatus();
+  const block = cs.bestBlock.hash ?? cs.bestBlock;
+  return invokeAt(method, param, block);
+}
+
 const now = BigInt(Date.now());
-const mandate = decodeMandate(await invoke('cleared.getMandate', u64(MANDATE_ID)));
+const block = await pinBlock();
+const mandate = decodeMandate(await invokeAt('cleared.getMandate', u64(MANDATE_ID), block));
 const sameTerms = (a, b) => JSON.stringify(a, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))
   === JSON.stringify(b, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
 
 console.log(JSON.stringify({
+  pinnedBlock: block,
   mandate: String(MANDATE_ID),
   principal: mandate.principal,
   agent: mandate.agent,
@@ -56,7 +72,7 @@ console.log(JSON.stringify({
 
 const decisions = [];
 for (let id = FROM; id <= TO; id += 1) {
-  const raw = await invoke('cleared.getOffer', u64(id));
+  const raw = await invokeAt('cleared.getOffer', u64(id), block);
   if (!raw) continue;
   const offer = decodeOffer(raw);
   let verdict = 'eligible';
@@ -86,6 +102,16 @@ const pick = eligible[0];
 console.log(JSON.stringify({ decision: 'redeem', offer: pick.offer, price: pick.price, reason: 'cheapest offer matching the approved terms' }));
 
 if (!EXECUTE) process.exit(0);
+
+// Last gate before signing: the mandate must still be open and unexpired *now*,
+// not merely at the pinned block. A closed or expired mandate must cost nothing.
+const live = decodeMandate(await invokeLive('cleared.getMandate', u64(MANDATE_ID)));
+if (live.redeemedOffer !== null || live.refunded || BigInt(Date.now()) > live.redeemBy) {
+  const reason = live.redeemedOffer !== null ? 'already redeemed'
+    : live.refunded ? 'refunded' : 'expired';
+  console.log(JSON.stringify({ decision: 'refuse before signing', reason }));
+  process.exit(0);
+}
 
 const info = await client.getAccountInfo(AccountAddress.fromBase58(AGENT));
 const hash = await send(AccountTransactionType.Update, {

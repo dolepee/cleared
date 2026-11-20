@@ -6,51 +6,51 @@
   },
   "module": "a975493e9f2141ec98379363d628540e8eb8880c71c6b147ef326164409b2fa1",
   "termsFormat": "cleared.terms/1",
-  "termsDocumentHex": "434c45415245445445524d53310a010335dc195c80d2f0cfabca5ee8f44e988d3de7c4e0ea89f5eb8a3579105075660e050000000000000200000000000000a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d94376fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b78490b000000706169642d736f6369616c02000000455500b0e62ea2010000007865c9a2010000",
-  "termsDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
+  "termsDocumentHex": "434c45415245445445524d53310a010335dc195c80d2f0cfabca5ee8f44e988d3de7c4e0ea89f5eb8a3579105075660e05000000000000020000000000000047ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c76fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b78490b000000706169642d736f6369616c02000000455500b0e62ea2010000007865c9a2010000",
+  "termsDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
   "grant": {
-    "offerId": "6",
-    "mandateId": "4",
+    "offerId": "9",
+    "mandateId": "5",
     "principal": "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
     "agent": "31b48e8CwvGaD8wF1WEwXGv2QMfVPxwFtoXARJukdgKJZomsHg",
     "creator": "2yABXbKLU6g1MukCqSCorvkXPwBqS8Q569ze9fSVDiApLf1E5q",
     "agentTokenId": "1294",
     "expectedWalletNonce": "2",
     "licensee": "76fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b7849",
-    "assetHash": "a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d943",
-    "termsDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
+    "assetHash": "47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c",
+    "termsDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
     "channel": "paid-social",
     "territory": "EU",
     "runStart": "1796083200000",
     "runEnd": "1798675200000",
     "paid": "1000000",
-    "grantedAt": "1795161064177"
+    "grantedAt": "1795161556177"
   },
   "media": {
-    "name": "demo/assets/clip.mp4",
-    "sha256": "a6f5294e3b41d19791f9fb307ddbaa7747b1911c70e714fbaf44be441a56d943",
-    "bytes": 5913,
-    "note": "Self-made synthetic clip owned by the build team; not filmed, not third-party footage."
+    "name": "demo/assets/v2-demo-creative.mp4",
+    "sha256": "47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c",
+    "bytes": 1570487,
+    "note": "Original synthetic creative owned by the build team: eight seconds, generated, not filmed and not third-party footage."
   },
   "licenseeName": "Shadow Demo Agency Ltd",
-  "purchaseTx": "304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb",
-  "explorer": "https://ccdexplorer.io/testnet/transaction/304be34d6211fc69d6e2107f4574c7d6cef8f5acdb2a3203948acae15c8468eb",
+  "purchaseTx": "f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba",
+  "explorer": "https://ccdexplorer.io/testnet/transaction/f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba",
   "stagingTxs": [
     {
       "label": "offer-us-cheaper-clip",
-      "hash": "09e5a275a32fc8bd18f72d6e49937c32c51247408c9628c9dbb13967959be87f"
+      "hash": "32f2e40ef9e218d0029e4ee50e7676f8b6948c48a35edd25da08ccaaf4d0d18c"
     },
     {
       "label": "offer-eu-over-cap-clip",
-      "hash": "dcd949a9806c6c09f01526f5067d89934db7f52d22b3abc978dc7bde5f9a9d3e"
+      "hash": "325d44568e68ed29fe558c6c36275d8a575e0cfa9126c0b73adc76b4427151b3"
     },
     {
       "label": "offer-eu-valid-clip",
-      "hash": "305e51b0503dfa620e0064c05ffd024250156ac47e8a3686ed7d14b7a1266e7a"
+      "hash": "5d8ac17a86a93bc17105f0b02de8e00dddee98d87f6b5495c7139eb0c24fccb8"
     },
     {
       "label": "mandate-selection",
-      "hash": "29860f5939c0873044352142e21d826cc556e176cf20b26bd265532e9f833413"
+      "hash": "caf2429ed661f275b79ae6ec4f46242c8e7bf9a3afe0a75a23e4fc964fa5a813"
     }
   ],
   "refusals": {
@@ -88,7 +88,7 @@
     "This bundle is self-supplied. The verifier checks its internal consistency and the file you provide; it cannot prove the bundle came from chain. Use the explorer link or a node read for that."
   ],
   "selfCheck": {
-    "rebuiltDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
+    "rebuiltDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
     "matches": true
   }
 }

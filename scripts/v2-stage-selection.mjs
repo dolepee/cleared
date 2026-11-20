@@ -19,7 +19,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const u64 = (n) => { const b = Buffer.alloc(8); b.writeBigUInt64LE(BigInt(n)); return b; };
 const addrBytes = (b58) => Buffer.from(AccountAddress.fromBase58(b58).decodedAddress);
 
-const clipHash = createHash('sha256').update(readFileSync('demo/assets/clip.mp4')).digest();
+const CLIP = process.env.CLIP ?? 'demo/assets/clip.mp4';
+const OUT = process.env.OUT ?? 'evidence/v2/selection-stage.json';
+const clipHash = createHash('sha256').update(readFileSync(CLIP)).digest();
 const licensee = createHash('sha256').update('Shadow Demo Agency Ltd').digest();
 const base = {
   creator: CREATOR, agentTokenId: 1294n, expectedWalletNonce: 2n,
@@ -77,6 +79,6 @@ out.mandate = await post('mandate-selection', {
   maxContractExecutionEnergy: { value: 20000n },
 }, AGENCY, 1);
 
-writeFileSync('evidence/v2/selection-stage.json', JSON.stringify(out, null, 2));
-console.log(JSON.stringify({ wrote: 'evidence/v2/selection-stage.json' }));
+writeFileSync(OUT, JSON.stringify(out, null, 2));
+console.log(JSON.stringify({ wrote: OUT }));
 process.exit(0);
