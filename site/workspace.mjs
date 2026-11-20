@@ -3,7 +3,7 @@ import { readMandate, readOffer, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
-import { packageAssembly, packageRelease } from './release-package.mjs';
+import { openCompositionPackage, packageAssembly, packageCompositionRelease, packageRelease } from './release-package.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
@@ -822,6 +822,10 @@ async function compositionPacket(input) {
     if (audio) approvals.audio = audio;
     packet = createCompositionPacket({ recipe, approvals });
   }
+  return attachCompositionPurchases(packet, input);
+}
+
+function attachCompositionPurchases(packet, input) {
   const purchases = { ...packet.purchases };
   for (const [role, tx] of [['video', input.videoPurchaseTx], ['audio', input.audioPurchaseTx]]) {
     if (!tx) continue;
@@ -830,6 +834,14 @@ async function compositionPacket(input) {
     purchases[role] = hash;
   }
   return Object.keys(purchases).length ? { ...packet, purchases } : packet;
+}
+
+async function compositionInputs(input) {
+  if (input.mediaMode === 'archive') {
+    const data = await openCompositionPackage(input.archive);
+    return { ...data, packet: attachCompositionPurchases(data.packet, input) };
+  }
+  return { packet: await compositionPacket(input), file: input.file, video: input.video, audio: input.audio };
 }
 
 function isPendingSource(result, source) {
@@ -843,7 +855,15 @@ function showCompositionDecision(result) {
   setNotice('composition-status', result.message, result.status !== 'verified');
 }
 
+function syncCompositionInput() {
+  const archive = compositionForm.elements.mediaMode.value === 'archive';
+  byId('composition-archive-input').hidden = !archive;
+  byId('composition-file-inputs').hidden = archive;
+}
+
+syncCompositionInput();
 compositionForm.addEventListener('input', () => {
+  syncCompositionInput();
   compositionRevision += 1;
   if (activeSourceReview) {
     states.campaignRevision += 1;
@@ -859,8 +879,8 @@ handleForm('composition-form', 'composition-status', async (form) => {
   clearComposition();
   const revision = compositionRevision;
   const input = values(form);
-  const packet = await compositionPacket(input);
-  const request = { packet, file: input.file, video: input.video, audio: input.audio,
+  const media = await compositionInputs(input);
+  const request = { ...media,
     placement: placementFrom(input), expected: componentExpectations(input) };
   const result = await verifyCompositionRelease(request);
   if (revision !== compositionRevision) return;
@@ -868,7 +888,7 @@ handleForm('composition-form', 'composition-status', async (form) => {
   if (purchasesAvailable && result.pendingPurchases?.length === 1) {
     const pending = result.pendingPurchases[0];
     pendingSourceReview = { ...pending, request, file: request[pending.role], creator: request.expected[pending.role].creator,
-      assetHash: pending.role === 'video' ? packet.recipe.videoSha256 : packet.recipe.audioSha256 };
+      assetHash: pending.role === 'video' ? media.packet.recipe.videoSha256 : media.packet.recipe.audioSha256 };
     byId('review-source-purchase').hidden = false;
   }
   if (result.status !== 'verified') return;
@@ -879,7 +899,7 @@ handleForm('composition-form', 'composition-status', async (form) => {
     ['Picture agreement', result.components.video.agreementRef],
     ['Soundtrack agreement', result.components.audio.agreementRef],
   ]);
-  compositionUrl = URL.createObjectURL(input.file);
+  compositionUrl = URL.createObjectURL(media.file);
   byId('composition-player').src = compositionUrl;
   byId('composition-result').hidden = false;
 });
@@ -888,13 +908,18 @@ const compositionDownload = byId('composition-download');
 compositionDownload.addEventListener('click', action(compositionDownload, 'composition-status', async () => {
   const request = verifiedComposition;
   if (!request) throw new Error('Verify the current cut before downloading its receipt.');
-  const result = await verifyCompositionRelease(request);
+  let archive;
+  try { archive = await packageCompositionRelease(request); }
+  catch (error) {
+    if (verifiedComposition === request) {
+      clearComposition();
+      byId('composition-summary').textContent = 'Verify the current cut again before creating a package.';
+    }
+    throw error;
+  }
   if (verifiedComposition !== request) return;
-  showCompositionDecision(result);
-  if (result.status !== 'verified') return clearComposition();
-  const receipt = createCompositionPacket({ recipe: result.recipe, approvals: request.packet.approvals, purchases: request.packet.purchases });
-  download(new Blob([JSON.stringify(receipt, null, 2)], { type: 'application/json' }), 'cleared-composition-receipt.json');
-  setNotice('composition-status', 'Send the receipt, delivered MP4, and the original sources to the brand.');
+  download(archive, 'cleared-verified-release.zip');
+  setNotice('composition-status', 'Verified release packaged with the original sources.');
 }));
 
 handleForm('component-rights-form', 'component-rights-status', async (form) => {
@@ -1026,14 +1051,15 @@ saveRevision.addEventListener('click', action(saveRevision, 'revision-status', a
   const id = enteredProjectId();
   const previous = activeCampaign;
   const expected = componentExpectations(input);
-  const packet = await parseEvidenceAttachment(input.packet);
-  if (packet && (input.recipe || input.videoApproval || input.audioApproval)) {
+  const fromArchive = input.mediaMode === 'archive' ? await compositionInputs(input) : null;
+  const packet = fromArchive?.packet ?? await parseEvidenceAttachment(input.packet);
+  if (!fromArchive && packet && (input.recipe || input.videoApproval || input.audioApproval)) {
     throw new Error('Choose one set of permission records before saving.');
   }
   const [outputHash, videoHash, audioHash, videoApproval, audioApproval] = await Promise.all([
-    hashCampaignFile(input.file), hashCampaignFile(input.video), hashCampaignFile(input.audio),
-    input.packet ? packet.approvals?.video : parseEvidenceAttachment(input.videoApproval),
-    input.packet ? packet.approvals?.audio : parseEvidenceAttachment(input.audioApproval),
+    hashCampaignFile(fromArchive?.file ?? input.file), hashCampaignFile(fromArchive?.video ?? input.video), hashCampaignFile(fromArchive?.audio ?? input.audio),
+    packet ? packet.approvals?.video : parseEvidenceAttachment(input.videoApproval),
+    packet ? packet.approvals?.audio : parseEvidenceAttachment(input.audioApproval),
   ]);
   const components = { video: { ...expected.video, assetHash: videoHash }, audio: { ...expected.audio, assetHash: audioHash } };
   for (const [role, approval] of [['video', videoApproval], ['audio', audioApproval]]) {
