@@ -10,7 +10,6 @@
 import { AccountTransactionType, CcdAmount, ContractAddress, ReceiveName, Parameter, AccountAddress } from '@concordium/web-sdk';
 import { createConcordiumClient } from '@concordium/node-sdk';
 import { credentials } from '@grpc/grpc-js';
-import { send } from './tx.mjs';
 import { decodeOffer, decodeMandate } from './cleared-v2-codec.mjs';
 
 const arg = (name, dflt) => {
@@ -113,6 +112,9 @@ if (live.redeemedOffer !== null || live.refunded || BigInt(Date.now()) > live.re
   process.exit(0);
 }
 
+// Imported here, not at the top: tx.mjs loads the signing seed when it is
+// imported, and the read-only path must run on a clean checkout with no key.
+const { send } = await import('./tx.mjs');
 const info = await client.getAccountInfo(AccountAddress.fromBase58(AGENT));
 const hash = await send(AccountTransactionType.Update, {
   amount: CcdAmount.fromMicroCcd(0n),
