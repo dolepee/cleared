@@ -159,9 +159,16 @@ independent read of a finalized grant is the separate check the owner is running
 
 ## Media evidence
 
-The bound asset is `demo/assets/clip.mp4`, a three-second title card (5,913 bytes,
-sha256 `a6f5294e…d943`). It is committed as **fixture evidence only**: a small,
-stable file whose bytes can be hashed and compared, not the creator-approved
-video. The original creator-approved MP4 will be staged against the v2 contract
-when it is available; until then every bundle, page and PR description should
-label the clip as a fixture rather than a licensed asset.
+Two files, and they are not interchangeable.
+
+`demo/assets/clip.mp4` is a three-second title card (5,913 bytes, sha256
+`a6f5294e…d943`), committed as **fixture evidence only**: a small, stable file
+whose bytes can be hashed and compared. The early evidence runs (offers 0–3,
+mandates 0–3) bind it. It is not a licensed asset and nothing should present it
+as one.
+
+`demo/assets/v2-demo-creative.mp4` is the eight-second creative bound to the live
+selection run, described under **Creative** above. It is owned by the build team
+and generated, not filmed, so it is also not the client's creator-approved
+footage. If the owner has an original creator-approved video that differs from
+both, staging it against the v2 contract is still open work.
