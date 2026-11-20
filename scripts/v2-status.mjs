@@ -1,0 +1,11 @@
+import { createConcordiumClient } from '@concordium/node-sdk';
+import { credentials } from '@grpc/grpc-js';
+const hex = process.argv[2];
+const ascii = Buffer.from(hex, 'hex').toString('utf8');
+const isHash = /^[0-9a-f]{64}$/.test(ascii) ? ascii : hex;
+const client = createConcordiumClient('grpc.testnet.concordium.com', 20000, credentials.createSsl());
+const st = await client.waitForTransactionFinalization(isHash, 1500, 180000);
+const s = JSON.stringify(st, (_k, v) => (typeof v === 'bigint' ? v.toString() : v));
+console.log('type:', st.type);
+console.log(s.slice(0, 900));
+process.exit(0);

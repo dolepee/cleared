@@ -6,7 +6,8 @@ This is the project’s canonical repository. The contract, application and repr
 
 ## Repository layout
 
-- `contract/` — the licence contract (`createOffer`, `purchase`, `revokeOffer`, `getOffer`, `getGrant`).
+- `contract/` — the licence contract (`createOffer`, `purchase`, `revokeOffer`, `getOffer`, `getGrant`). This is the ABI the Node service and the live preview call; it is not replaced by the v2 spike.
+- `contract-v2/` — the delegated-mandate spike (`createOffer`, `createMandate`, `redeem`, `refund`). Separate workspace member, built to `build/cleared_v2.wasm.v1`, not wired into the service. See `docs/V2-MANDATE.md`.
 - `mock-registry/` — a test-only registry that mirrors the **live** CIS-8004 instance's wire format, not an idealised one. It rejects a bare eight-byte token id so a wrong ABI cannot pass locally.
 - `demo/` — the campaign desk, manifest builder and its tests.
 - `scripts/` — deployment and inspection helpers. They read `keys/seed.hex` at runtime; that file is never committed.
@@ -21,9 +22,9 @@ cargo install cargo-concordium --version 5.0.0
 ./scripts/ci.sh
 ```
 
-`ci.sh` rebuilds **both** Wasm fixtures before running the tests, because the test harness loads `build/cleared.wasm.v1` and `build/mock_registry.wasm.v1` from disk. Running `cargo test` alone can pass against a stale artifact.
+`ci.sh` rebuilds **every** Wasm fixture before running the tests, because the test harness loads `build/cleared.wasm.v1`, `build/cleared_v2.wasm.v1` and `build/mock_registry.wasm.v1` from disk. Running `cargo test` alone can pass against a stale artifact. Each contract package is counted separately, so an empty v1 run cannot hide behind v2's tests.
 
-Current result: 13 contract tests and 6 manifest tests, all passing.
+Current result: 18 v1 contract tests, 13 v2 mandate tests and 43 demo tests, all passing.
 
 ## Testnet deployment, as run
 

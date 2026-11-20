@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   contract:
-    name: Contract and registry fixture
+    name: Contracts (v1 and v2) and registry fixture
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -42,8 +42,10 @@ jobs:
           fi
           cargo concordium --version
 
-      # Rebuilds build/cleared.wasm.v1 and build/mock_registry.wasm.v1 before
-      # running the tests, and fails if fewer than 13 tests actually execute.
+      # Rebuilds build/cleared.wasm.v1 (v1 purchase ABI), build/cleared_v2.wasm.v1
+      # (mandate spike) and build/mock_registry.wasm.v1 before running the tests.
+      # Each contract package is counted separately: fewer than 13 tests in
+      # either one fails the job.
       - name: Build Wasm fixtures and run contract tests
         run: ./scripts/ci.sh
 

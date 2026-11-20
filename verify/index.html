@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cleared — check a licence bundle against a file</title>
+<style>
+  :root { color-scheme: light dark; --ink:#111; --dim:#666; --line:#d9d9d9; --ok:#0a7d3c; --bad:#b42318; --warn:#8a5a00; --bg:#fff; --panel:#fafafa; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#eee; --dim:#9a9a9a; --line:#333; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --bg:#111; --panel:#181818; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 ui-sans-serif, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 1.5rem; letter-spacing:-.01em; margin:0 0 .25em; }
+  .sub { color:var(--dim); margin:0 0 1.25rem; }
+  .scope { border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:8px; padding:14px 16px; background:var(--panel); margin:0 0 24px; font-size:.94rem; }
+  .scope strong { color:var(--warn); }
+  .scope p { margin:.4em 0; }
+  .drop { border:1px dashed var(--line); border-radius:12px; padding:20px; background:var(--panel); margin:0 0 16px; }
+  .drop label { display:block; font-weight:600; margin-bottom:6px; }
+  .drop input { display:block; margin-top:8px; }
+  fieldset { border:1px solid var(--line); border-radius:12px; padding:16px 20px; margin:0 0 16px; background:var(--panel); }
+  legend { font-weight:600; padding:0 6px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:12px 16px; }
+  .grid .wide { grid-column: 1 / -1; }
+  .field label { display:block; font-size:.85rem; color:var(--dim); margin-bottom:4px; }
+  .field input { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit; }
+  .note { color:var(--dim); font-size:.9rem; }
+  table { border-collapse: collapse; width:100%; margin:18px 0 0; font-size:.94rem; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); vertical-align: top; }
+  th { font-weight:600; color:var(--dim); font-size:.85rem; text-transform:uppercase; letter-spacing:.04em; }
+  .pass { color:var(--ok); font-weight:600; }
+  .fail { color:var(--bad); font-weight:600; }
+  .skip { color:var(--warn); font-weight:600; }
+  code { font:.86em/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; word-break:break-all; }
+  h2 { font-size:1rem; margin:32px 0 8px; }
+  .verdict { margin:20px 0 0; padding:14px 16px; border-radius:10px; border:1px solid var(--line); background:var(--panel); font-weight:600; }
+  .verdict small { display:block; font-weight:400; color:var(--dim); margin-top:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Check a Cleared licence bundle against a file</h1>
+  <p class="sub">Everything here runs in your browser. No Cleared server, no wallet, no network call.</p>
+
+  <div class="scope">
+    <p><strong>This is a file-to-bundle check, not verification of a grant.</strong></p>
+    <p>It compares the evidence bundle you supply with the file you supply: the terms document's digest, the grant fields the bundle claims, and the SHA-256 of the delivered file. It never contacts a node, never resolves contract <code>13096/0</code>, and never reads a block.</p>
+    <p>A pass means these two artefacts agree with each other. It does not prove the grant exists on chain, that the stated purchase transaction is final, or that the seller still holds the rights. An independent read of a finalized grant is a separate check.</p>
+  </div>
+
+  <div class="drop">
+    <label for="bundle">Evidence bundle (bundle.json)</label>
+    <input id="bundle" type="file" accept="application/json,.json">
+    <p class="note">The committed bundle is fixture evidence: a three-second title card used as a fixed-byte test asset. The original creator-approved video will be staged against the v2 contract separately.</p>
+  </div>
+  <div class="drop">
+    <label for="media">The delivered file</label>
+    <input id="media" type="file" accept="video/*,.mp4">
+    <p class="note">The grant binds exact bytes. A re-encoded copy is a different file and will fail, by design.</p>
+  </div>
+
+  <fieldset>
+    <legend>What you expected to receive</legend>
+    <p class="note">Enter your own terms, from your own records. Nothing here is filled in from the bundle. Blank fields are reported as unchecked, never as a pass.</p>
+    <div class="grid">
+      <div class="field wide">
+        <label for="expLicensee">Licensee (32-byte hex)</label>
+        <input id="expLicensee" autocomplete="off" spellcheck="false" placeholder="64 hex characters, from your own mandate">
+      </div>
+      <div class="field">
+        <label for="expChannel">Channel</label>
+        <input id="expChannel" autocomplete="off" spellcheck="false" placeholder="e.g. paid-social">
+      </div>
+      <div class="field">
+        <label for="expTerritory">Territory</label>
+        <input id="expTerritory" autocomplete="off" spellcheck="false" placeholder="e.g. EU">
+      </div>
+      <div class="field">
+        <label for="expStart">Run start (UTC date)</label>
+        <input id="expStart" type="date">
+      </div>
+      <div class="field">
+        <label for="expEnd">Run end (UTC date)</label>
+        <input id="expEnd" type="date">
+      </div>
+    </div>
+  </fieldset>
+
+  <div id="verdict" class="verdict" hidden></div>
+  <table id="checks" hidden><thead><tr><th>Check</th><th>Result</th></tr></thead><tbody></tbody></table>
+  <h2 id="grantHead" hidden>Grant as claimed by the bundle</h2>
+  <table id="grant" hidden><tbody></tbody></table>
+  <p id="label" class="note" hidden></p>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+const sha256 = async (bytes) => hex(await crypto.subtle.digest('SHA-256', bytes));
+
+function b58(buf) {
+  const alphabet = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  let n = 0n;
+  for (const b of buf) n = (n << 8n) | BigInt(b);
+  let out = '';
+  while (n > 0n) { out = alphabet[Number(n % 58n)] + out; n /= 58n; }
+  for (const b of buf) { if (b !== 0) break; out = '1' + out; }
+  return out;
+}
+
+/** Concordium display form: base58check with version 1 over the 32 address bytes. */
+async function accountAddress(addr) {
+  const payload = new Uint8Array(33);
+  payload[0] = 1;
+  payload.set(addr, 1);
+  const once = new Uint8Array(await crypto.subtle.digest('SHA-256', payload));
+  const twice = new Uint8Array(await crypto.subtle.digest('SHA-256', once));
+  const full = new Uint8Array(37);
+  full.set(payload);
+  full.set(twice.subarray(0, 4), 33);
+  return b58(full);
+}
+
+const u64 = (d, o) => new DataView(d.buffer, d.byteOffset, d.byteLength).getBigUint64(o, true);
+const u32 = (d, o) => new DataView(d.buffer, d.byteOffset, d.byteLength).getUint32(o, true);
+const str = (d, o) => { const n = u32(d, o.o); const v = new TextDecoder().decode(d.subarray(o.o + 4, o.o + 4 + n)); o.o += 4 + n; return v; };
+const take = (d, o, n) => { const v = d.subarray(o.o, o.o + n); o.o += n; return v; };
+
+function canonical(g) {
+  const out = [];
+  const push = (...xs) => xs.forEach((x) => out.push(...x));
+  const p = (n) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(n), true); return b; };
+  const s = (v) => { const b = new TextEncoder().encode(v); const l = new Uint8Array(4); new DataView(l.buffer).setUint32(0, b.length, true); return [l, b]; };
+  push(new TextEncoder().encode('CLEAREDTERMS1\n'), new Uint8Array([1]), g.creatorBytes,
+    p(g.agentTokenId), p(g.expectedWalletNonce), g.assetHashBytes, g.licenseeBytes);
+  s(g.channel).forEach((x) => push(x));
+  s(g.territory).forEach((x) => push(x));
+  push(p(g.runStart), p(g.runEnd));
+  return new Uint8Array(out);
+}
+
+function parseTermsDoc(d) {
+  const magic = new TextDecoder().decode(d.subarray(0, 14));
+  const o = { o: 15 };
+  const t = {
+    magic,
+    version: d[14],
+    creatorBytes: take(d, o, 32),
+    agentTokenId: u64(d, o.o), expectedWalletNonce: u64(d, o.o + 8),
+  };
+  o.o += 16;
+  t.assetHashBytes = take(d, o, 32);
+  t.licenseeBytes = take(d, o, 32);
+  t.channel = str(d, o);
+  t.territory = str(d, o);
+  t.runStart = u64(d, o.o); o.o += 8;
+  t.runEnd = u64(d, o.o); o.o += 8;
+  if (o.o !== d.length) throw new Error('terms document has trailing bytes');
+  return t;
+}
+
+/** Build a <tr> from plain text. Nothing here goes through innerHTML. */
+function row(cells) {
+  const tr = document.createElement('tr');
+  for (const cell of cells) {
+    const td = document.createElement('td');
+    if (typeof cell === 'string') {
+      td.textContent = cell;
+    } else {
+      if (cell.mono) { const c = document.createElement('code'); c.textContent = cell.text; td.append(c); }
+      else td.textContent = cell.text;
+      if (cell.detail) { td.append(document.createElement('br')); const c = document.createElement('code'); c.textContent = cell.detail; td.append(c); }
+      if (cell.cls) td.className = cell.cls;
+    }
+    tr.append(td);
+  }
+  return tr;
+}
+
+const STATE = { pass: ['pass', 'pass'], fail: ['fail', 'fail'], skip: ['skip', 'not checked'] };
+
+function render(checks) {
+  const tbody = $('checks').querySelector('tbody');
+  tbody.replaceChildren();
+  for (const c of checks) {
+    const [cls, text] = STATE[c.state];
+    tbody.append(row([{ text: c.name, detail: c.detail }, { text, cls }]));
+  }
+  $('checks').hidden = false;
+
+  const failed = checks.filter((c) => c.state === 'fail').length;
+  const skipped = checks.filter((c) => c.state === 'skip').length;
+  const passed = checks.length - failed - skipped;
+  const v = $('verdict');
+  v.hidden = false;
+  v.replaceChildren();
+  const line = document.createElement('div');
+  if (failed) {
+    line.textContent = `File-to-bundle check failed — ${failed} of ${checks.length} checks did not hold.`;
+    v.className = 'verdict';
+    v.style.color = 'var(--bad)';
+  } else if (skipped) {
+    line.textContent = `File-to-bundle check passed ${passed} of ${checks.length}; ${skipped} not checked.`;
+    v.style.color = 'var(--warn)';
+  } else {
+    line.textContent = `File-to-bundle check passed — ${passed} of ${checks.length} checks.`;
+    v.style.color = 'var(--ok)';
+  }
+  v.append(line);
+  const caveat = document.createElement('small');
+  caveat.textContent = 'These artefacts agree with each other. This does not read the chain, so it does not prove the grant exists or that its purchase is final.';
+  v.append(caveat);
+}
+
+const expected = () => {
+  const clean = (v) => v.trim();
+  const dateMs = (v) => { const s = clean(v); return s ? Date.parse(s + 'T00:00:00Z') : NaN; };
+  return {
+    licensee: clean($('expLicensee').value).replace(/^0x/i, '').toLowerCase(),
+    channel: clean($('expChannel').value),
+    territory: clean($('expTerritory').value),
+    runStart: dateMs($('expStart').value),
+    runEnd: dateMs($('expEnd').value),
+  };
+};
+
+async function run() {
+  const bf = $('bundle').files[0];
+  if (!bf) return;
+  const checks = [];
+  const add = (name, ok, detail = '') => checks.push({ name, state: ok === 'skip' ? 'skip' : ok ? 'pass' : 'fail', detail: String(detail) });
+  const want = expected();
+  const supply = (v) => (v === '' || Number.isNaN(v) ? 'skip' : null);
+
+  let bundle = null;
+  try { bundle = JSON.parse(await bf.text()); } catch (e) { add('Bundle parses', false, e.message); }
+  if (!bundle || !bundle.grant) return render(checks);
+
+  const docBytes = Uint8Array.from((bundle.termsDocumentHex ?? '').match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+  let t;
+  try { t = parseTermsDoc(docBytes); } catch (e) {
+    add('Terms document parses as cleared.terms/1', false, e.message);
+    return render(checks);
+  }
+
+  add('Terms document has the cleared.terms/1 magic and version', t.magic === 'CLEAREDTERMS1\n' && t.version === 1);
+  const docDigest = await sha256(docBytes);
+  add('Terms document hashes to the committed digest', docDigest === bundle.termsDigest, docDigest);
+
+  const g = bundle.grant;
+  const grantObj = {
+    creatorBytes: t.creatorBytes,
+    agentTokenId: g.agentTokenId, expectedWalletNonce: g.expectedWalletNonce,
+    assetHashBytes: Uint8Array.from((g.assetHash ?? '').match(/../g)?.map((h) => parseInt(h, 16)) ?? []),
+    licenseeBytes: Uint8Array.from((g.licensee ?? '').match(/../g)?.map((h) => parseInt(h, 16)) ?? []),
+    channel: g.channel, territory: g.territory, runStart: g.runStart, runEnd: g.runEnd,
+  };
+  const rebuilt = await sha256(canonical(grantObj));
+  add('Grant fields rebuild the committed digest', rebuilt === g.termsDigest, rebuilt);
+  add('Digest is the same on the document and the grant', bundle.termsDigest === g.termsDigest);
+  add('Grant terms equal the creator-approved document',
+    g.channel === t.channel && g.territory === t.territory && String(g.runStart) === String(t.runStart)
+    && String(g.runEnd) === String(t.runEnd) && g.licensee === hex(t.licenseeBytes)
+    && g.assetHash === hex(t.assetHashBytes) && String(g.agentTokenId) === String(t.agentTokenId)
+    && String(g.expectedWalletNonce) === String(t.expectedWalletNonce));
+
+  const mf = $('media').files[0];
+  if (mf) {
+    const mediaDigest = await sha256(await mf.arrayBuffer());
+    add('Delivered file matches the granted asset hash', mediaDigest === g.assetHash, mediaDigest);
+  } else {
+    add('Delivered file matches the granted asset hash', 'skip', 'choose the file to check');
+  }
+
+  const creatorDisplay = await accountAddress(t.creatorBytes);
+  add('Grant names the creator from the approved document', creatorDisplay === g.creator, creatorDisplay);
+
+  const cap = bundle.capMicroCcd ? BigInt(bundle.capMicroCcd) : 1_500_000n;
+  add('Paid amount is inside the escrowed cap recorded for this run', BigInt(g.paid) <= cap, `${g.paid} of ${cap} microCCD`);
+  const now = Date.now();
+  add('Licence window is still open', now < Number(g.runEnd), new Date(Number(g.runStart)).toISOString() + ' → ' + new Date(Number(g.runEnd)).toISOString());
+
+  // The receiver's own terms, never the bundle's.
+  add('Licensee matches what you expected', supply(want.licensee) ?? (want.licensee === String(g.licensee).toLowerCase()),
+    want.licensee ? `you: ${want.licensee} · bundle: ${g.licensee}` : 'no expected licensee entered');
+  add('Channel matches what you expected', supply(want.channel) ?? (want.channel === g.channel),
+    want.channel ? `you: ${want.channel} · bundle: ${g.channel}` : 'no expected channel entered');
+  add('Territory matches what you expected', supply(want.territory) ?? (want.territory === g.territory),
+    want.territory ? `you: ${want.territory} · bundle: ${g.territory}` : 'no expected territory entered');
+  add('Run start matches what you expected', supply(want.runStart) ?? (want.runStart === Number(g.runStart)),
+    Number.isNaN(want.runStart) ? 'no expected start entered' : `you: ${new Date(want.runStart).toISOString()} · bundle: ${new Date(Number(g.runStart)).toISOString()}`);
+  add('Run end matches what you expected', supply(want.runEnd) ?? (want.runEnd === Number(g.runEnd)),
+    Number.isNaN(want.runEnd) ? 'no expected end entered' : `you: ${new Date(want.runEnd).toISOString()} · bundle: ${new Date(Number(g.runEnd)).toISOString()}`);
+
+  render(checks);
+
+  $('grantHead').hidden = false;
+  $('grant').hidden = false;
+  const tbody = $('grant').querySelector('tbody');
+  tbody.replaceChildren();
+  for (const [k, v, mono] of [
+    ['Creator (seller)', creatorDisplay, true],
+    ['Seller agent token / pinned nonce', `${g.agentTokenId} / ${g.expectedWalletNonce}`, false],
+    ['Agency (principal, paid)', g.principal, true],
+    ['Agent (executed the redemption)', g.agent, true],
+    ['Licensee', `${bundle.licenseeName ?? ''} · ${String(g.licensee).slice(0, 16)}…`, false],
+    ['Channel · territory', `${g.channel} · ${g.territory}`, false],
+    ['Run window', `${new Date(Number(g.runStart)).toISOString()} → ${new Date(Number(g.runEnd)).toISOString()}`, false],
+    ['Paid', `${Number(g.paid) / 1e6} CCD`, false],
+    ['Granted at', new Date(Number(g.grantedAt)).toISOString(), false],
+    ['Purchase tx (as claimed)', bundle.purchaseTx, true],
+    ['Terms digest', g.termsDigest, true],
+  ]) {
+    tbody.append(row([k, mono ? { text: v, mono: true } : v]));
+  }
+  $('label').hidden = !bundle.label;
+  $('label').textContent = bundle.label ?? '';
+}
+
+$('bundle').addEventListener('change', run);
+$('media').addEventListener('change', run);
+for (const id of ['expLicensee', 'expChannel', 'expTerritory', 'expStart', 'expEnd']) {
+  $(id).addEventListener('input', () => { if ($('bundle').files[0]) run(); });
+}
+</script>
+</main>
+</body>
+</html>

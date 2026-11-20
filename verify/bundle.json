@@ -1,0 +1,100 @@
+{
+  "format": "cleared.bundle/1",
+  "contract": {
+    "index": "13096",
+    "subindex": "0"
+  },
+  "module": "a975493e9f2141ec98379363d628540e8eb8880c71c6b147ef326164409b2fa1",
+  "termsFormat": "cleared.terms/1",
+  "termsDocumentHex": "434c45415245445445524d53310a010335dc195c80d2f0cfabca5ee8f44e988d3de7c4e0ea89f5eb8a3579105075660e05000000000000020000000000000047ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c76fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b78490b000000706169642d736f6369616c02000000455500b0e62ea2010000007865c9a2010000",
+  "termsDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
+  "grant": {
+    "offerId": "9",
+    "mandateId": "5",
+    "principal": "4Ky9CaSPw7VkiwZARBYw77U3avB7Vrps9oHLaAq4ET7KEMJ8dy",
+    "agent": "31b48e8CwvGaD8wF1WEwXGv2QMfVPxwFtoXARJukdgKJZomsHg",
+    "creator": "2yABXbKLU6g1MukCqSCorvkXPwBqS8Q569ze9fSVDiApLf1E5q",
+    "agentTokenId": "1294",
+    "expectedWalletNonce": "2",
+    "licensee": "76fbaefe5a5bd9004af79028f6a6b4485668b6f2cec6a0924fb2a209f44b7849",
+    "assetHash": "47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c",
+    "termsDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
+    "channel": "paid-social",
+    "territory": "EU",
+    "runStart": "1796083200000",
+    "runEnd": "1798675200000",
+    "paid": "1000000",
+    "grantedAt": "1795161556177"
+  },
+  "media": {
+    "name": "demo/assets/v2-demo-creative.mp4",
+    "sha256": "47ff2051a7f76668dad3c3011cf197bb7e041bf520bffc87d83c6ee67833d44c",
+    "bytes": 1570487,
+    "note": "Original synthetic creative owned by the build team: eight seconds, generated, not filmed and not third-party footage."
+  },
+  "licenseeName": "Shadow Demo Agency Ltd",
+  "purchaseTx": "f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba",
+  "explorer": "https://ccdexplorer.io/testnet/transaction/f5dd5ee83fcf073ce82cb909618af9930837794390c0df3ea8af49b9349cb1ba",
+  "stagingTxs": [
+    {
+      "label": "offer-us-cheaper-clip",
+      "hash": "32f2e40ef9e218d0029e4ee50e7676f8b6948c48a35edd25da08ccaaf4d0d18c"
+    },
+    {
+      "label": "offer-eu-over-cap-clip",
+      "hash": "325d44568e68ed29fe558c6c36275d8a575e0cfa9126c0b73adc76b4427151b3"
+    },
+    {
+      "label": "offer-eu-valid-clip",
+      "hash": "5d8ac17a86a93bc17105f0b02de8e00dddee98d87f6b5495c7139eb0c24fccb8"
+    },
+    {
+      "label": "mandate-selection",
+      "hash": "caf2429ed661f275b79ae6ec4f46242c8e7bf9a3afe0a75a23e4fc964fa5a813"
+    }
+  ],
+  "refusals": {
+    "wrongTerritory": {
+      "tx": "2bb74809453948730a81019264536a304a6bf7855f3472c8bd69b2fdb3b40736",
+      "code": 10,
+      "reason": "TermsMismatch",
+      "nodeReject": -11,
+      "fixture": true
+    },
+    "overCap": {
+      "tx": "e778bd07e4ffd5e5fcec8dfcbd4d0b97f2ecca47684abc9a175a4fe48302192d",
+      "code": 11,
+      "reason": "PriceAboveCap",
+      "nodeReject": -12,
+      "fixture": true
+    },
+    "replay": {
+      "tx": "179cb2d2be398229e11bda8e89421e61fadf27c4fac5348d845fda1d90807147",
+      "code": 4,
+      "reason": "AlreadyRedeemed",
+      "nodeReject": -5
+    },
+    "refundThenRedeem": {
+      "tx": "f78167473a59fc133a2645435e383d5dc7dc6a7fc1ce770698ec9ab75cf77027",
+      "code": 5,
+      "reason": "MandateRefunded",
+      "nodeReject": -6
+    }
+  },
+  "refundTx": "5ba955cc757353d97ab2020123ac911b7168eb113b51650657d637370f846e5e",
+  "escrow": {
+    "afterFunding": "1500000",
+    "afterRefusals": "1500000"
+  },
+  "label": "Self-supplied bundle. Verifier checks internal consistency and your file; provenance needs an independent chain read.",
+  "labels": [
+    "All accounts are build-team credentials derived from one seed: address separation, not operator separation.",
+    "The buyer side is a named delegate account. There is no buyer agent token or wallet pin in this build.",
+    "Seller rotation is fixture evidence only; registry token 1294 was not touched.",
+    "This bundle is self-supplied. The verifier checks its internal consistency and the file you provide; it cannot prove the bundle came from chain. Use the explorer link or a node read for that."
+  ],
+  "selfCheck": {
+    "rebuiltDigest": "d9d4ff781d5982cb2f22543ae06b743022125a4279ec22b92af65095ff0a1a6a",
+    "matches": true
+  }
+}
