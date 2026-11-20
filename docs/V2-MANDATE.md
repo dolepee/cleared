@@ -3,6 +3,11 @@
 Status: spike, testnet only. Branch `feat/v2-mandate`. The live preview, contract
 13087 and registry token 1294 are untouched.
 
+This is a separate workspace member (`contract-v2/`, package `cleared-v2`, built
+to `build/cleared_v2.wasm.v1`). `contract/` keeps the v1 `purchase` ABI that the
+Node service still calls, and both test suites run in CI. Merging this branch is
+not a release until the service is wired to v2 deliberately.
+
 ## What changed
 
 V1 let a buyer purchase an offer with a single shared signer. V2 splits the buyer
@@ -96,9 +101,26 @@ Contract `13096/0`, module
 Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
 untouched before a valid redemption.
 
-## Verifier
+## Verifier scope
 
-`verify/index.html` is static and dependency-free. Load `evidence/v2/bundle.json`
-and the delivered file; it recomputes the document digest, rebuilds the digest
-from the grant fields, checks the grant against the document, and hashes the file
-you actually have. No Cleared API, no wallet, no network.
+`verify/index.html` is static and dependency-free. Load `verify/bundle.json` and
+the delivered file.
+
+**It is a file-to-bundle check, not verification of a grant.** It recomputes the
+document digest, rebuilds the digest from the grant fields, checks the grant
+against the document, re-encodes the creator address in Concordium's display form
+and hashes the file you actually have. It never contacts a node, resolves
+`13096/0` or reads a block, so a pass means the two artefacts you supplied agree
+with each other — not that the grant exists on chain or that its purchase is
+final. The receiver can type their own expected licensee, channel, territory and
+run window; anything left blank is reported as unchecked, never as a pass. An
+independent read of a finalized grant is the separate check the owner is running.
+
+## Media evidence
+
+The bound asset is `demo/assets/clip.mp4`, a three-second title card (5,913 bytes,
+sha256 `a6f5294e…d943`). It is committed as **fixture evidence only**: a small,
+stable file whose bytes can be hashed and compared, not the creator-approved
+video. The original creator-approved MP4 will be staged against the v2 contract
+when it is available; until then every bundle, page and PR description should
+label the clip as a fixture rather than a licensed asset.

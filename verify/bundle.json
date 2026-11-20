@@ -81,7 +81,7 @@
     "creatorDeltaMicro": "1000000",
     "agencyDeltaMicro": "500000"
   },
-  "label": "All accounts are build-team credentials derived from one seed. Address separation only; not independent operators.",
+  "label": "All accounts are build-team credentials derived from one seed. Address separation only; not independent operators. The bound media is a three-second title card kept as fixture evidence; the original creator-approved MP4 will be staged against the v2 contract separately.",
   "selfCheck": {
     "rebuiltDigest": "75dea78810ea87b3335742a71782ea23e73f46391a6421714aabf39ddec296c1",
     "matches": true
