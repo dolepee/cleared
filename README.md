@@ -24,7 +24,7 @@ cargo install cargo-concordium --version 5.0.0
 
 `ci.sh` rebuilds **every** Wasm fixture before running the tests, because the test harness loads `build/cleared.wasm.v1`, `build/cleared_v2.wasm.v1` and `build/mock_registry.wasm.v1` from disk. Running `cargo test` alone can pass against a stale artifact. Each contract package is counted separately, so an empty v1 run cannot hide behind v2's tests.
 
-Current result: 18 v1 contract tests, 13 v2 mandate tests and 6 manifest tests, all passing.
+Current result: 18 v1 contract tests, 13 v2 mandate tests and 43 demo tests, all passing.
 
 ## Testnet deployment, as run
 
