@@ -1,8 +1,9 @@
 import { zipSync, strToU8 } from 'fflate';
 import { createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
-import { readMandate, verifyRelease } from './chain.mjs';
+import { readMandate } from './chain.mjs';
 import { ACTIVE_DEPLOYMENT } from './deployments.mjs';
-import { prepareExistingRights, signExistingRights, verifyExistingRights } from './existing-rights.mjs';
+import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
+import { verifyEvidence } from './release-evidence.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -194,21 +195,7 @@ async function evidenceFrom(input) {
 async function existingEvidence(input, tx) {
   validateMedia(input.file);
   const evidence = await evidenceFrom(input.authorization);
-  if (evidence && tx) throw new Error('Choose either a purchase transaction or a rights evidence file.');
-  const packet = evidence?.format === 'cleared.release/1' ? evidence : null;
-  const authorization = packet ? packet.authorization : evidence;
-  const purchaseTx = packet ? packet.purchaseTx : tx;
-  if (packet && Boolean(authorization) === Boolean(purchaseTx)) throw new Error('The release package must identify exactly one purchase or signed approval.');
-  if (authorization) {
-    const proof = await verifyExistingRights({ ...input, evidence: authorization });
-    return { proof, authorization, evidence: 'signed existing rights' };
-  }
-  if (purchaseTx) {
-    if (!hashIsValid(purchaseTx.toLowerCase?.())) throw new Error('Enter a valid Concordium purchase transaction hash.');
-    const proof = await verifyRelease({ ...input, tx: purchaseTx.toLowerCase() });
-    return { proof, evidence: 'finalized purchase' };
-  }
-  return null;
+  return verifyEvidence({ ...input, tx, evidence });
 }
 
 function listOffers(plan) {
@@ -335,6 +322,12 @@ handleForm('creator-form', 'creator-status', (form) => withWalletAction('creator
   await track('creator', 'offer', await buyer.publishOffer({
     ...useWallet, ...input, brief, expiry: Date.now() + Number(input.expiryHours) * hours,
   }));
+}));
+
+handleForm('withdraw-offer-form', 'creator-status', (form) => withWalletAction('creator', async () => {
+  const { offerId } = values(form);
+  const useWallet = await getWallet();
+  await track('creator', 'revokeOffer', await buyer.revokeOffer({ ...useWallet, offerId }));
 }));
 
 const signExisting = byId('sign-existing');

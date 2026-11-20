@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash } from '@concordium/web-sdk';
-import { CLEARED_CONTRACT, TESTNET_GENESIS } from '../chain.mjs';
+import { TESTNET_GENESIS } from '../chain.mjs';
+import { LEGACY_V2_DEPLOYMENT } from '../deployments.mjs';
 import { buildTerms, connectWallet, createBuyerActions, encodePurchaseCall, parseCcd, rankOffers, validateBrief } from '../buyer.mjs';
 
 const proof = JSON.parse(await readFile(new URL('../../verify/bundle.json', import.meta.url), 'utf8'));
+const CLEARED_CONTRACT = LEGACY_V2_DEPLOYMENT.contract;
 const input = {
   creator: proof.grant.creator,
   assetHash: proof.grant.assetHash,
@@ -42,6 +44,10 @@ test('browser approval uses the exact ABI of the settled v2 campaign', async () 
   }), termsOnChain + priceAndExpiry.toString('hex'));
   assert.equal(encodePurchaseCall('redeem', [5n, 9n]), '05000000000000000900000000000000');
   assert.equal(encodePurchaseCall('refund', 5n), '0500000000000000');
+  const mandate = { terms: data, agent: proof.grant.agent, redeem_by: '2026-11-27T07:58:54.420Z' };
+  assert.equal(encodePurchaseCall('createMandate', { ...mandate, buyer: { token_id: 1321n, wallet_nonce: 1n } }),
+    encodePurchaseCall('createMandate', mandate) + '29050000000000000100000000000000');
+  assert.equal(encodePurchaseCall('cancel', 5n), '0500000000000000');
 });
 
 test('brief rejects impossible dates, blank boundaries and amounts that round or overflow', async () => {
@@ -126,7 +132,7 @@ test('recovers the correct creation ID when identical transactions finalize toge
       return { tag: 'failure', reason: { tag: 'RejectedReceive', contractAddress: CLEARED_CONTRACT, receiveName: method, rejectReason: -2 } };
     },
   };
-  const result = await createBuyerActions(client).recoverCreation({ txHash: hashes[1], kind: 'offer' });
+  const result = await createBuyerActions(client, LEGACY_V2_DEPLOYMENT).recoverCreation({ txHash: hashes[1], kind: 'offer' });
   assert.equal(result.id, '1');
   assert.equal(result.txHash, hashes[1]);
 });

@@ -155,9 +155,7 @@ test('does not reinterpret a legacy grant that claims a buyer authority suffix',
   await assert.rejects(getFinalizedGrant(brief.tx, { client: nodeFixture({ fields }) }), { code: 'INVALID_PROOF' });
 });
 
-test('checks the buyer-authority grant against its own finalized mandate and trusted registry', {
-  skip: BUYER_AUTHORITY_DEPLOYMENT ? false : 'buyer-authority instance unconfigured',
-}, async () => {
+test('checks the buyer-authority grant against its own finalized mandate and trusted registry', async () => {
   const fields = { ...grant, buyerTokenId: '20', buyerWalletNonce: '53' };
   const deployment = BUYER_AUTHORITY_DEPLOYMENT;
   const client = nodeFixture({ fields, deployment });
@@ -175,4 +173,6 @@ test('checks the buyer-authority grant against its own finalized mandate and tru
   await assert.rejects(verifyRelease(brief, { client: wrongPin }), { code: 'INVALID_PROOF' });
   const wrongCap = nodeFixture({ fields, deployment, cap: 2_000_000n });
   await assert.rejects(verifyRelease(brief, { client: wrongCap }), { code: 'INVALID_PROOF' });
+  const missingBuyerPin = nodeFixture({ fields: grant, deployment, mandate: fields });
+  await assert.rejects(verifyRelease(brief, { client: missingBuyerPin }), { code: 'INVALID_PROOF' });
 });
