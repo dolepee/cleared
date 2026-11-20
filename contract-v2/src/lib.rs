@@ -105,15 +105,15 @@ pub struct Grant {
     pub buyer: BuyerAuthority,
 }
 
-#[derive(Serial)]
-#[cfg_attr(not(feature = "buyer-authority"), derive(Deserial, SchemaType))]
-#[cfg_attr(feature = "buyer-authority", derive(DeserialWithState))]
-#[cfg_attr(feature = "buyer-authority", concordium(state_parameter = "StateApi"))]
+#[derive(Serial, DeserialWithState)]
+#[concordium(state_parameter = "StateApi")]
 pub struct State {
     pub registry: ContractAddress,
-    pub offers: Vec<Offer>,
-    pub mandates: Vec<Mandate>,
-    pub grants: Vec<Grant>,
+    // Keep individual records outside the root state so each call reads and
+    // writes only the offers, mandates and grants it needs.
+    pub offers: StateMap<OfferId, Offer>,
+    pub mandates: StateMap<MandateId, Mandate>,
+    pub grants: StateMap<OfferId, Grant>,
     pub next_offer: OfferId,
     pub next_mandate: MandateId,
     /// The latest mandate for the agency's exact authorization. Replacement
@@ -131,17 +131,17 @@ pub struct InitParam {
 }
 
 #[init(contract = "cleared", parameter = "InitParam")]
-fn init(ctx: &InitContext, _state_builder: &mut StateBuilder) -> InitResult<State> {
+fn init(ctx: &InitContext, state_builder: &mut StateBuilder) -> InitResult<State> {
     let param: InitParam = ctx.parameter_cursor().get()?;
     Ok(State {
         registry: param.registry,
-        offers: Vec::new(),
-        mandates: Vec::new(),
-        grants: Vec::new(),
+        offers: state_builder.new_map(),
+        mandates: state_builder.new_map(),
+        grants: state_builder.new_map(),
         next_offer: 0,
         next_mandate: 0,
         #[cfg(feature = "buyer-authority")]
-        purchase_mandates: _state_builder.new_map(),
+        purchase_mandates: state_builder.new_map(),
     })
 }
 
@@ -267,15 +267,16 @@ fn create_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Crea
     if !digest_matches(&param.terms) {
         return Err(CreateOfferError::TermsDigestMismatch);
     }
-    let id = host.state().next_offer;
-    host.state_mut().offers.push(Offer {
+    let state = host.state_mut();
+    let id = state.next_offer;
+    state.next_offer = id.checked_add(1).unwrap_abort();
+    let _ = state.offers.insert(id, Offer {
         terms: param.terms,
         price: param.price,
         expiry: param.expiry,
         active: true,
         purchased_by: None,
     });
-    host.state_mut().next_offer = id + 1;
     Ok(())
 }
 
@@ -341,8 +342,7 @@ fn create_mandate(
     let purchase = {
         let key = purchase_key(principal, &param.terms);
         if let Some(id) = host.state().purchase_mandates.get(&key) {
-            let refunded = mandate_index(*id)
-                .and_then(|index| host.state().mandates.get(index))
+            let refunded = host.state().mandates.get(&id)
                 .is_some_and(|mandate| mandate.refunded);
             if !refunded {
                 return Err(CreateMandateError::DuplicatePurchase);
@@ -353,8 +353,10 @@ fn create_mandate(
             .map_err(CreateMandateError::BuyerAuthority)?;
         key
     };
-    let id = host.state().next_mandate;
-    host.state_mut().mandates.push(Mandate {
+    let state = host.state_mut();
+    let id = state.next_mandate;
+    state.next_mandate = id.checked_add(1).unwrap_abort();
+    let _ = state.mandates.insert(id, Mandate {
         principal,
         agent: param.agent,
         terms: param.terms,
@@ -365,9 +367,8 @@ fn create_mandate(
         #[cfg(feature = "buyer-authority")]
         buyer: param.buyer,
     });
-    host.state_mut().next_mandate = id + 1;
     #[cfg(feature = "buyer-authority")]
-    let _ = host.state_mut().purchase_mandates.insert(purchase, id);
+    let _ = state.purchase_mandates.insert(purchase, id);
     Ok(())
 }
 
@@ -438,12 +439,10 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
         Address::Contract(_) => return Err(RedeemError::ContractSender),
     };
 
-    let mandate_index = mandate_index(mandate_id).ok_or(RedeemError::UnknownMandate)?;
     let mandate = host
         .state()
         .mandates
-        .get(mandate_index)
-        .cloned()
+        .get(&mandate_id)
         .ok_or(RedeemError::UnknownMandate)?;
     if mandate.agent != sender {
         return Err(RedeemError::NotAgent);
@@ -458,12 +457,10 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
         return Err(RedeemError::MandateExpired);
     }
 
-    let offer_index = offer_index(offer_id).ok_or(RedeemError::UnknownOffer)?;
     let offer = host
         .state()
         .offers
-        .get(offer_index)
-        .cloned()
+        .get(&offer_id)
         .ok_or(RedeemError::UnknownOffer)?;
     if offer.purchased_by.is_some() || !offer.active {
         return Err(RedeemError::OfferAlreadySold);
@@ -501,17 +498,9 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
     let paid = offer.price;
     let change = Amount::from_micro_ccd(mandate.max_price.micro_ccd() - paid.micro_ccd());
 
-    // State writes finish before any transfer. The mandate flips to redeemed in
-    // the same execution that pays, so a refund can never race a redemption.
-    let (principal, terms, creator) = (mandate.principal, mandate.terms.clone(), offer.terms.creator);
-    if let Some(m) = host.state_mut().mandates.get_mut(mandate_index) {
-        m.redeemed_offer = Some(offer_id);
-    }
-    if let Some(o) = host.state_mut().offers.get_mut(offer_index) {
-        o.purchased_by = Some(sender);
-        o.active = false;
-    }
-    host.state_mut().grants.push(Grant {
+    let (principal, creator) = (mandate.principal, offer.terms.creator);
+    let terms = &mandate.terms;
+    let grant = Grant {
         offer_id,
         mandate_id,
         principal,
@@ -530,7 +519,18 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
         granted_at: now,
         #[cfg(feature = "buyer-authority")]
         buyer: mandate.buyer,
-    });
+    };
+
+    // Commit the keyed records before either transfer. A failure rolls the
+    // whole execution back, including the offer and mandate updates.
+    let state = host.state_mut();
+    state.mandates.get_mut(&mandate_id).ok_or(RedeemError::UnknownMandate)?.redeemed_offer = Some(offer_id);
+    {
+        let mut offer = state.offers.get_mut(&offer_id).ok_or(RedeemError::UnknownOffer)?;
+        offer.purchased_by = Some(sender);
+        offer.active = false;
+    }
+    let _ = state.grants.insert(offer_id, grant);
 
     host.invoke_transfer(&creator, paid)
         .map_err(|_| RedeemError::TransferFailed)?;
@@ -562,13 +562,7 @@ fn refund(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RefundErro
         .get()
         .map_err(|_| RefundError::MalformedParameter)?;
     let now = ctx.metadata().slot_time();
-    let index = mandate_index(mandate_id).ok_or(RefundError::UnknownMandate)?;
-    let mandate = host
-        .state()
-        .mandates
-        .get(index)
-        .cloned()
-        .ok_or(RefundError::UnknownMandate)?;
+    let mut mandate = host.state_mut().mandates.get_mut(&mandate_id).ok_or(RefundError::UnknownMandate)?;
     if mandate.redeemed_offer.is_some() {
         return Err(RefundError::AlreadyRedeemed);
     }
@@ -578,12 +572,10 @@ fn refund(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RefundErro
     if now < mandate.redeem_by {
         return Err(RefundError::NotYetRefundable);
     }
-    return_escrow(host, index, &mandate).map_err(|_| RefundError::TransferFailed)
-}
-
-fn return_escrow(host: &mut Host<State>, index: usize, mandate: &Mandate) -> TransferResult {
-    host.state_mut().mandates[index].refunded = true;
-    host.invoke_transfer(&mandate.principal, mandate.max_price)
+    mandate.refunded = true;
+    let (principal, amount) = (mandate.principal, mandate.max_price);
+    drop(mandate);
+    host.invoke_transfer(&principal, amount).map_err(|_| RefundError::TransferFailed)
 }
 
 #[cfg(feature = "buyer-authority")]
@@ -603,8 +595,7 @@ pub enum CancelError {
 #[receive(contract = "cleared", name = "cancel", parameter = "u64", error = "CancelError", mutable)]
 fn cancel(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), CancelError> {
     let mandate_id: u64 = ctx.parameter_cursor().get().map_err(|_| CancelError::MalformedParameter)?;
-    let index = mandate_index(mandate_id).ok_or(CancelError::UnknownMandate)?;
-    let mandate = host.state().mandates.get(index).cloned().ok_or(CancelError::UnknownMandate)?;
+    let mut mandate = host.state_mut().mandates.get_mut(&mandate_id).ok_or(CancelError::UnknownMandate)?;
     if !matches!(ctx.sender(), Address::Account(sender) if sender.is_alias(&mandate.principal)) {
         return Err(CancelError::NotPrincipal);
     }
@@ -614,7 +605,10 @@ fn cancel(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), CancelErro
     if mandate.refunded {
         return Err(CancelError::AlreadyRefunded);
     }
-    return_escrow(host, index, &mandate).map_err(|_| CancelError::TransferFailed)
+    mandate.refunded = true;
+    let (principal, amount) = (mandate.principal, mandate.max_price);
+    drop(mandate);
+    host.invoke_transfer(&principal, amount).map_err(|_| CancelError::TransferFailed)
 }
 
 // --- offer revocation -----------------------------------------------------
@@ -637,11 +631,10 @@ fn revoke_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Revo
         Address::Account(a) => a,
         Address::Contract(_) => return Err(RevokeOfferError::ContractSender),
     };
-    let index = offer_index(offer_id).ok_or(RevokeOfferError::UnknownOffer)?;
-    let offer = host
+    let mut offer = host
         .state_mut()
         .offers
-        .get_mut(index)
+        .get_mut(&offer_id)
         .ok_or(RevokeOfferError::UnknownOffer)?;
     if offer.terms.creator != sender {
         return Err(RevokeOfferError::OwnerMismatch);
@@ -669,9 +662,8 @@ fn get_grant(ctx: &ReceiveContext, host: &Host<State>) -> Result<Grant, ReadErro
         .map_err(|_| ReadError::MalformedParameter)?;
     host.state()
         .grants
-        .iter()
-        .find(|g| g.offer_id == offer_id)
-        .cloned()
+        .get(&offer_id)
+        .map(|grant| grant.clone())
         .ok_or(ReadError::NotFound)
 }
 
@@ -681,11 +673,10 @@ fn get_offer(ctx: &ReceiveContext, host: &Host<State>) -> Result<Offer, ReadErro
         .parameter_cursor()
         .get()
         .map_err(|_| ReadError::MalformedParameter)?;
-    let index = offer_index(offer_id).ok_or(ReadError::NotFound)?;
     host.state()
         .offers
-        .get(index)
-        .cloned()
+        .get(&offer_id)
+        .map(|offer| offer.clone())
         .ok_or(ReadError::NotFound)
 }
 
@@ -695,11 +686,10 @@ fn get_mandate(ctx: &ReceiveContext, host: &Host<State>) -> Result<Mandate, Read
         .parameter_cursor()
         .get()
         .map_err(|_| ReadError::MalformedParameter)?;
-    let index = mandate_index(mandate_id).ok_or(ReadError::NotFound)?;
     host.state()
         .mandates
-        .get(index)
-        .cloned()
+        .get(&mandate_id)
+        .map(|mandate| mandate.clone())
         .ok_or(ReadError::NotFound)
 }
 
@@ -757,16 +747,6 @@ fn probe(ctx: &ReceiveContext, host: &Host<State>) -> ReceiveResult<u8> {
 
 // --- registry reads -------------------------------------------------------
 
-/// Offer ids are u64 on the wire but index a vector, so reject anything that
-/// does not fit rather than truncating and addressing a different offer.
-fn offer_index(offer_id: u64) -> Option<usize> {
-    usize::try_from(offer_id).ok()
-}
-
-fn mandate_index(mandate_id: u64) -> Option<usize> {
-    usize::try_from(mandate_id).ok()
-}
-
 /// AgentTokenId wire form: 1 byte with value 8, then the id as a u64.
 fn token_param(token_id: u64) -> Vec<u8> {
     let mut v = Vec::with_capacity(9);
@@ -776,7 +756,7 @@ fn token_param(token_id: u64) -> Vec<u8> {
 }
 
 fn invoke_call(
-    host: &mut Host<State>,
+    host: &Host<State>,
     registry: &ContractAddress,
     entrypoint: &str,
     param: Vec<u8>,
@@ -793,7 +773,7 @@ fn invoke_call(
 }
 
 fn read_agent(
-    host: &mut Host<State>,
+    host: &Host<State>,
     registry: &ContractAddress,
     token_id: u64,
 ) -> Result<AgentFacts, PurchaseError> {
@@ -827,7 +807,7 @@ pub enum BuyerAuthorityError {
 
 #[cfg(feature = "buyer-authority")]
 fn check_buyer_authority(
-    host: &mut Host<State>,
+    host: &Host<State>,
     registry: &ContractAddress,
     principal: AccountAddress,
     delegate: AccountAddress,
@@ -863,7 +843,7 @@ fn check_buyer_authority(
 }
 
 fn read_wallet_nonce(
-    host: &mut Host<State>,
+    host: &Host<State>,
     registry: &ContractAddress,
     token_id: u64,
 ) -> Result<u64, PurchaseError> {

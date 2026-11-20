@@ -753,6 +753,57 @@ fn cancel(f: &mut Fixture, caller: AccountAddress, mandate: u64) -> Result<Contr
 
 #[cfg(feature = "buyer-authority")]
 #[test]
+fn settlement_and_escrow_exit_energy_do_not_grow_with_history() {
+    fn unique_terms(asset: u64) -> Terms {
+        let mut t = terms("paid-social", "EU");
+        t.asset_hash[..8].copy_from_slice(&asset.to_le_bytes());
+        t.terms_digest = digest_of(&t);
+        t
+    }
+
+    fn measure(prior_settlements: u64) -> [u64; 4] {
+        let mut f = setup();
+        set_agent(&mut f, TOKEN, CREATOR, 0, 1);
+        for id in 0..prior_settlements {
+            let t = unique_terms(id);
+            create_offer(&mut f, t.clone(), PRICE).expect("publish historical offer");
+            create_mandate(&mut f, t, AGENT, REDEEM_BY, CAP).expect("fund historical mandate");
+            redeem(&mut f, AGENT, id, id).expect("settle historical offer");
+        }
+
+        let id = prior_settlements;
+        let t = unique_terms(id);
+        create_offer(&mut f, t.clone(), PRICE).expect("publish measured offer");
+        let funding = create_mandate(&mut f, t, AGENT, REDEEM_BY, CAP).expect("fund measured mandate");
+        create_mandate(&mut f, unique_terms(id + 1), AGENT, REDEEM_BY, CAP).expect("fund cancellation mandate");
+        create_mandate(&mut f, unique_terms(id + 2), AGENT, REDEEM_BY, CAP).expect("fund refund mandate");
+        let redemption = redeem(&mut f, AGENT, id, id).expect("settle measured offer");
+        let cancellation = cancel(&mut f, AGENCY, id + 1).expect("cancel funded mandate");
+        f.chain.tick_block_time(Duration::from_millis(REDEEM_BY + 1)).unwrap();
+        let refund = refund(&mut f, id + 2).expect("refund expired mandate");
+
+        [
+            funding.energy_used.energy,
+            redemption.energy_used.energy,
+            cancellation.energy_used.energy,
+            refund.energy_used.energy,
+        ]
+    }
+
+    let fresh = measure(0);
+    let populated = measure(24);
+    for (action, (before, after)) in ["fund", "redeem", "cancel", "refund"]
+        .into_iter()
+        .zip(fresh.into_iter().zip(populated))
+    {
+        // Compare within this Wasm and harness so incidental toolchain costs
+        // cannot turn a storage regression into a brittle absolute gas check.
+        assert!(after <= before + 1_000, "{action} energy rose from {before} to {after}");
+    }
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
 fn principal_can_cancel_before_deadline_even_after_buyer_authority_changes() {
     let mut f = setup();
     let (offer, _) = stage_eu_with_us_distractor(&mut f);

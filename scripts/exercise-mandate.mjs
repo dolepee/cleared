@@ -5,7 +5,7 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  AccountAddress, AccountTransactionType, BlockHash, ContractAddress, Parameter, ReceiveName,
+  AccountAddress, AccountTransactionType, BlockHash, ContractAddress, Energy, Parameter, ReceiveName,
   TransactionExpiry, buildBasicAccountSigner, convertEnergyToMicroCcd,
   getAccountTransactionHash, getEnergyCost, signTransaction,
 } from '@concordium/web-sdk';
@@ -142,12 +142,37 @@ function walletRequest(mandateId, agent, address, type, payload, params) {
 
 async function transaction({ client, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
   const sender = AccountAddress.fromBase58(account);
-  const key = await signerFromFile(signerPath, account);
-  const snapshot = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
-  const [accountInfo, nonce, rates] = await Promise.all([
-    client.getAccountInfo(sender, snapshot.block),
+  const { block } = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
+  const message = Parameter.fromHexString(encodePurchaseCall('redeem', params));
+  const [simulation, rates] = await Promise.all([
+    client.invokeContract({
+      invoker: sender,
+      contract: payload.address,
+      method: payload.receiveName,
+      parameter: message,
+      amount: payload.amount,
+    }, block),
+    client.getBlockChainParameters(block),
+  ]).catch(() => { throw new RunnerError('FEE_PREFLIGHT_UNAVAILABLE'); });
+  requireThat(simulation?.tag !== 'failure', 'REDEEM_SIMULATION_REJECTED');
+  const usedEnergy = simulation?.usedEnergy?.value;
+  const blockLimit = rates?.blockEnergyLimit?.value;
+  requireThat(simulation?.tag === 'success' && typeof usedEnergy === 'bigint' && usedEnergy > 0n &&
+    typeof blockLimit === 'bigint' && blockLimit <= MAX_U64 && usedEnergy <= blockLimit, 'INVALID_FEE_PREFLIGHT');
+  // Leave twenty percent headroom for state changes between the finalized
+  // snapshot and execution. The SDK adds payload and one-signature overhead.
+  const executionLimit = usedEnergy + (usedEnergy + 4n) / 5n;
+  requireThat(executionLimit <= blockLimit, 'BLOCK_ENERGY_LIMIT_EXCEEDED');
+  const redemption = { ...payload, message, maxContractExecutionEnergy: Energy.create(executionLimit) };
+  const energy = getEnergyCost(AccountTransactionType.Update, redemption);
+  requireThat(energy.value <= blockLimit, 'BLOCK_ENERGY_LIMIT_EXCEEDED');
+  const feeQuote = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
+  requireThat(feeQuote <= maxFeeMicroCcd, 'NETWORK_FEE_BUDGET_EXCEEDED');
+
+  const [key, accountInfo, nonce] = await Promise.all([
+    signerFromFile(signerPath, account),
+    client.getAccountInfo(sender, block),
     client.getNextAccountNonce(sender),
-    client.getBlockChainParameters(snapshot.block),
   ]);
   const credential = accountInfo.accountCredentials?.[0]?.value?.contents?.credentialPublicKeys;
   requireThat(AccountAddress.equals(sender, accountInfo.accountAddress) && accountInfo.accountThreshold === 1 &&
@@ -158,11 +183,8 @@ async function transaction({ client, account, mandate, payload, params, signerPa
   const tx = {
     header: { sender, nonce: nonce.nonce, expiry: TransactionExpiry.fromDate(expiresAt) },
     type: AccountTransactionType.Update,
-    payload: { ...payload, message: Parameter.fromHexString(encodePurchaseCall('redeem', params)) },
+    payload: redemption,
   };
-  const energy = getEnergyCost(tx.type, tx.payload);
-  const feeQuote = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
-  requireThat(feeQuote <= maxFeeMicroCcd, 'NETWORK_FEE_BUDGET_EXCEEDED');
   const signature = await signTransaction(tx, key.signer);
   return {
     tx, signature, hash: getAccountTransactionHash(tx, signature), expiresAt: expiresAt.toISOString(),
