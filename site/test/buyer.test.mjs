@@ -240,4 +240,18 @@ test('persists exact approval before signing and recovers a funded mandate after
   assert.equal((await reload.recoverApproval({ intent: unmatched })).status, 'expired');
   await assert.rejects(reload.recoverApproval({ intent: { ...unmatched, expiresAtMs: deadline - 1 } }), { code: 'INVALID_APPROVAL' });
   assert.equal(walletPrompts, 1);
+
+  head = blocks[1];
+  const redeemIntent = { ...intent, kind: 'redeem', entrypoint: 'redeem', targetId: '0',
+    amountMicroCcd: '0', parameter: encodePurchaseCall('redeem', [0n, 0n]),
+  };
+  summary = {
+    sender: agency, transactionType: 'failed', failedTransactionType: 'update', hash: TransactionHash.fromHexString(txHash),
+    rejectReason: { tag: 'RejectedReceive', contractAddress: CLEARED_CONTRACT, receiveName: ReceiveName.fromString('cleared.redeem'),
+      parameter: Parameter.fromBuffer(Buffer.from(redeemIntent.parameter, 'hex')), rejectReason: -10,
+    },
+  };
+  assert.deepEqual(await reload.recoverApproval({ intent: redeemIntent }), {
+    status: 'rejected', txHash, reason: 'RejectedReceive',
+  });
 });

@@ -42,20 +42,31 @@ function setup({ slots = new Map(), heights = 16, missingEvents = false } = {}) 
   return { client, snapshot, latest: { block: head.blockHash }, seenBlocks };
 }
 
-function update(hash, { from = account, parameter = intendedParameter, attached = amount } = {}) {
+function update(hash, { from = account, parameter = intendedParameter, attached = amount, entrypoint = 'createMandate' } = {}) {
   return {
     sender: from, transactionType: 'update', hash: TransactionHash.fromHexString(hexHash(hash)),
     events: [{
-      tag: 'Updated', address: deployment.contract, receiveName: ReceiveName.fromString('cleared.createMandate'),
+      tag: 'Updated', address: deployment.contract, receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
       message: Parameter.fromBuffer(Buffer.from(parameter, 'hex')), amount: CcdAmount.fromMicroCcd(attached),
       instigator: { type: 'AddressAccount', address: from },
     }],
   };
 }
 
-async function saveApproval({ client, snapshot }, expiresAtMs = time(15)) {
-  const value = await recordApproval({ client, deployment, snapshot, sender, entrypoint: 'createMandate',
-    parameter: intendedParameter, attached: amount, expiresAtMs,
+function rejection(hash, { from = account, contract = deployment.contract,
+  entrypoint = 'redeem', parameter = intendedParameter, code = -10, kind = 'update' } = {}) {
+  return {
+    sender: from, transactionType: 'failed', failedTransactionType: kind, hash: TransactionHash.fromHexString(hexHash(hash)),
+    rejectReason: {
+      tag: 'RejectedReceive', contractAddress: contract, receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
+      parameter: parameter === null ? undefined : Parameter.fromBuffer(Buffer.from(parameter, 'hex')), rejectReason: code,
+    },
+  };
+}
+
+async function saveApproval({ client, snapshot }, expiresAtMs = time(15), { entrypoint = 'createMandate', attached = amount } = {}) {
+  const value = await recordApproval({ client, deployment, snapshot, sender, entrypoint,
+    parameter: intendedParameter, attached, expiresAtMs,
   });
   return JSON.parse(JSON.stringify(value));
 }
@@ -92,4 +103,29 @@ test('ambiguous finalizations keep the approval pending rather than fabricating 
   const fake = setup({ slots: new Map([[3, [update(20), update(21)]]]) });
   const intent = await saveApproval(fake);
   assert.match((await searchApprovalHistory({ ...fake, deployment, intent })).reason, /Several identical approvals finalized/);
+});
+
+test('finds only the rejection that matches a saved nonpayable approval', async () => {
+  const fake = setup({ slots: new Map([[3, [
+    rejection(20, { from: AccountAddress.getAlias(account, 2) }),
+    rejection(21, { contract: ContractAddress.create(1235, 0) }),
+    rejection(22, { entrypoint: 'cancel' }),
+    rejection(23, { parameter: '0200' }),
+    rejection(24, { parameter: null }),
+    rejection(25, { code: -2147483636 }),
+    rejection(26, { kind: 'initContract' }),
+    rejection(27),
+  ]]]) });
+  const intent = await saveApproval(fake, time(15), { entrypoint: 'redeem', attached: 0n });
+  assert.deepEqual(await searchApprovalHistory({ ...fake, deployment, intent }), { status: 'found', txHash: hexHash(27) });
+});
+
+test('keeps a lost hash pending when the rejection cannot prove escrow or several updates match', async () => {
+  const funded = setup({ heights: 14, slots: new Map([[3, [rejection(20, { entrypoint: 'createMandate' })]]]) });
+  const fundIntent = await saveApproval(funded);
+  assert.equal((await searchApprovalHistory({ ...funded, deployment, intent: fundIntent })).status, 'pending');
+
+  const mixed = setup({ slots: new Map([[3, [rejection(20), update(21, { entrypoint: 'redeem', attached: 0n })]]]) });
+  const redeemIntent = await saveApproval(mixed, time(15), { entrypoint: 'redeem', attached: 0n });
+  assert.match((await searchApprovalHistory({ ...mixed, deployment, intent: redeemIntent })).reason, /Several identical approvals finalized/);
 });
