@@ -791,14 +791,14 @@ fn settlement_and_escrow_exit_energy_do_not_grow_with_history() {
     }
 
     let fresh = measure(0);
-    let populated = measure(24);
+    let populated = measure(64);
     for (action, (before, after)) in ["fund", "redeem", "cancel", "refund"]
         .into_iter()
         .zip(fresh.into_iter().zip(populated))
     {
         // Compare within this Wasm and harness so incidental toolchain costs
         // cannot turn a storage regression into a brittle absolute gas check.
-        assert!(after <= before + 1_000, "{action} energy rose from {before} to {after}");
+        assert!(after <= before + 512, "{action} energy rose from {before} to {after}");
     }
 }
 

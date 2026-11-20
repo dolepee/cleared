@@ -241,6 +241,7 @@ pub enum CreateOfferError {
     CreatorMismatch,
     TermsDigestMismatch,
     ContractSender,
+    IdExhausted,
 }
 
 #[receive(contract = "cleared", name = "createOffer", parameter = "CreateOfferParam", error = "CreateOfferError", mutable)]
@@ -269,7 +270,7 @@ fn create_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Crea
     }
     let state = host.state_mut();
     let id = state.next_offer;
-    state.next_offer = id.checked_add(1).unwrap_abort();
+    state.next_offer = id.checked_add(1).ok_or(CreateOfferError::IdExhausted)?;
     let _ = state.offers.insert(id, Offer {
         terms: param.terms,
         price: param.price,
@@ -305,6 +306,7 @@ pub enum CreateMandateError {
     BuyerAuthority(BuyerAuthorityError),
     #[cfg(feature = "buyer-authority")]
     DuplicatePurchase,
+    IdExhausted,
 }
 
 #[receive(contract = "cleared", name = "createMandate", parameter = "CreateMandateParam", payable, error = "CreateMandateError", mutable)]
@@ -355,7 +357,7 @@ fn create_mandate(
     };
     let state = host.state_mut();
     let id = state.next_mandate;
-    state.next_mandate = id.checked_add(1).unwrap_abort();
+    state.next_mandate = id.checked_add(1).ok_or(CreateMandateError::IdExhausted)?;
     let _ = state.mandates.insert(id, Mandate {
         principal,
         agent: param.agent,
@@ -401,6 +403,7 @@ pub enum RedeemError {
     TransferFailed,
     #[cfg(feature = "buyer-authority")]
     BuyerAuthority(BuyerAuthorityError),
+    GrantAlreadyExists,
 }
 
 impl From<PurchaseError> for RedeemError {
@@ -530,7 +533,9 @@ fn redeem(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), RedeemErro
         offer.purchased_by = Some(sender);
         offer.active = false;
     }
-    let _ = state.grants.insert(offer_id, grant);
+    if state.grants.insert(offer_id, grant).is_some() {
+        return Err(RedeemError::GrantAlreadyExists);
+    }
 
     host.invoke_transfer(&creator, paid)
         .map_err(|_| RedeemError::TransferFailed)?;

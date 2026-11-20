@@ -1,5 +1,6 @@
 import { verifyRelease } from './chain.mjs';
 import { sha256Hex } from './buyer.mjs';
+import { TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { checkExistingRightsProvenance, verifyExistingRights } from './existing-rights.mjs';
 import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay, VerificationError } from './rights-scope.mjs';
 
@@ -83,6 +84,12 @@ export async function verifyEvidence({ evidence, tx, file, ...scope }, options =
     ensure(Object.hasOwn(packet, 'authorization') ? plainObject(authorization)
       : typeof purchaseTx === 'string' && /^[0-9a-f]{64}$/i.test(purchaseTx), 'INVALID_PROOF',
     'The release package must include a valid purchase hash or signed approval.');
+    if (purchaseTx) {
+      ensure(typeof packet.provenance.deployment === 'string' && packet.provenance.deployment.length > 0,
+        'INVALID_PROOF', 'The paid receipt must name its settlement deployment.');
+      ensure(TRUSTED_DEPLOYMENTS.some(({ id }) => id === packet.provenance.deployment),
+        'RECEIPT_DEPLOYMENT_UNTRUSTED', 'This receipt names a deployment outside this verifier’s trusted list.');
+    }
   }
   if (authorization !== undefined) {
     const proof = await verifyExistingRights({ ...scope, file, evidence: authorization }, {
