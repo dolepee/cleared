@@ -1,0 +1,104 @@
+# Cleared v2 — delegated purchase
+
+Status: spike, testnet only. Branch `feat/v2-mandate`. The live preview, contract
+13087 and registry token 1294 are untouched.
+
+## What changed
+
+V1 let a buyer purchase an offer with a single shared signer. V2 splits the buyer
+side into an **agency** that funds a single-use mandate and an **agent** that may
+redeem exactly one matching offer inside terms the agency approved.
+
+* Agency: `createMandate(terms, agent, redeemBy)` payable. Escrow equals the cap.
+  The caller is the principal and the only address that can be refunded.
+* Creator: `createOffer(terms, price, expiry)`. The caller must be the creator in
+  the terms, and the contract recomputes the terms digest before storing it.
+* Agent: `redeem(mandateId, offerId)`. Sender must be the mandate's agent. The
+  offer must reproduce every field of the approved terms, sit at or below the cap,
+  and be live. In the same execution the contract reads the seller's CIS-8004
+  agent (owner, active, wallet nonce) before paying.
+* Anyone: `refund(mandateId)` after `redeemBy`, paying the principal only.
+
+Reads: `getGrant(offerId)`, `getOffer(offerId)`, `getMandate(mandateId)`,
+`getRegistry()`, `probe(tokenId)`.
+
+## Two clocks
+
+`redeemBy` lives on the mandate: how long the agency's money may be claimed.
+`runStart`/`runEnd` live in the terms: when the ad may run. They are separate
+fields and never interchangeable. Refund opens only after `redeemBy`.
+
+## Terms document — `cleared.terms/1`
+
+```
+"CLEAREDTERMS1\n"      14 bytes
+version                u8   = 1
+creator                32   raw account address
+agent_token_id         u64  little-endian
+expected_wallet_nonce  u64  little-endian
+asset_hash             32
+licensee               32
+channel_len            u32  little-endian
+channel                UTF-8
+territory_len          u32  little-endian
+territory              UTF-8
+run_start_ms           u64  little-endian
+run_end_ms             u64  little-endian
+```
+
+SHA-256 over exactly those bytes is `terms_digest`. Price, expiry, principal and
+agent are outside the digest on purpose: one creator-approved document can back
+several offers at different prices and several agencies' mandates.
+
+Known-good vector (tests use it): creator `01`×32, tokenId 1, nonce 1, asset
+`07`×32, licensee `09`×32, channel `paid-social`, territory `EU`, run 1000 →
+2592000000, digest
+`b40832d08af3e0bb33ec41e12db993a897615a0d1806883c744deba59e0bb369`.
+
+## Grant
+
+`offerId, mandateId, principal, agent, creator, agentTokenId,
+expectedWalletNonce, licensee, assetHash, termsDigest, channel, territory,
+runStart, runEnd, paid, grantedAt`.
+
+The seller token id and pinned nonce travel with the grant so a verifier can
+rebuild the digest from `getGrant` alone, without a second read at a different
+block. The offer is not returned: it is mutable state, and a verifier should not
+depend on it.
+
+## What this build does not claim
+
+* **No buyer agent token.** Redemption ties the signer to the mandate's `agent`
+  account address. There is no CIS-8004 record and no wallet pin on the buyer
+  side. The guarantee is a named delegate, one redemption, capped and
+  deadline-bounded.
+* **Role separation is address separation.** The testnet accounts are
+  build-team credentials from one seed.
+* **Rotation is fixture evidence.** The mock registry rotates the seller and
+  proves new purchases fail while completed grants still read; token 1294 was not
+  touched.
+* No MCP, no LLM, no editing claims. One clip, one licence, one receipt.
+
+## Testnet evidence
+
+Contract `13096/0`, module
+`a975493e9f2141ec98379363d628540e8eb8880c71c6b147ef326164409b2fa1`.
+
+| Case | Result | Tx |
+| --- | --- | --- |
+| Grant bound to the shipped MP4 | success | `79869c0868698145dbe90b047d2b2d3f89aa4c7896a11dea9dc57673f9b3d11f` |
+| Wrong territory, cheaper offer | code 10 `TermsMismatch` | `2bb74809453948730a81019264536a304a6bf7855f3472c8bd69b2fdb3b40736` |
+| Over cap | code 11 `PriceAboveCap` | `e778bd07e4ffd5e5fcec8dfcbd4d0b97f2ecca47684abc9a175a4fe48302192d` |
+| Replay of a redeemed mandate | code 4 `AlreadyRedeemed` | `179cb2d2be398229e11bda8e89421e61fadf27c4fac5348d845fda1d90807147` |
+| Refund after deadline | principal paid, caller not | `5ba955cc757353d97ab2020123ac911b7168eb113b51650657d637370f846e5e` |
+| Redeem after refund | code 5 `MandateRefunded` | `f78167473a59fc133a2645435e383d5dc7dc6a7fc1ce770698ec9ab75cf77027` |
+
+Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
+untouched before a valid redemption.
+
+## Verifier
+
+`verify/index.html` is static and dependency-free. Load `evidence/v2/bundle.json`
+and the delivered file; it recomputes the document digest, rebuilds the digest
+from the grant fields, checks the grant against the document, and hashes the file
+you actually have. No Cleared API, no wallet, no network.
