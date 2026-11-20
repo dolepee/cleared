@@ -76,7 +76,10 @@
         <div class="well">
           <h3>Existing mandate</h3>
           <form id="mandate-form">
-            <fieldset><label class="field">Mandate ID <input name="mandateId" inputmode="numeric" pattern="[0-9]+" required></label></fieldset>
+            <fieldset>
+              <label class="field">Testnet contract <select name="deployment" required></select></label>
+              <label class="field">Mandate ID <input name="mandateId" inputmode="numeric" pattern="0|[1-9][0-9]{0,19}" required></label>
+            </fieldset>
             <div class="actions"><button class="button button-outline" type="submit">Look up mandate</button></div>
           </form>
           <dl id="mandate-details" class="records" hidden></dl>
@@ -171,7 +174,10 @@
         <div class="well">
           <h3>Withdraw an unsold offer</h3>
           <form id="withdraw-offer-form">
-            <fieldset><label class="field">Offer ID <input name="offerId" inputmode="numeric" pattern="[0-9]+" required></label></fieldset>
+            <fieldset>
+              <label class="field">Testnet contract <select name="deployment" required></select></label>
+              <label class="field">Offer ID <input name="offerId" inputmode="numeric" pattern="0|[1-9][0-9]{0,19}" required></label>
+            </fieldset>
             <div class="actions"><button class="button button-outline" type="submit">Withdraw in wallet</button></div>
           </form>
         </div>

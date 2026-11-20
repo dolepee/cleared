@@ -1,5 +1,5 @@
 import { createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
-import { readMandate } from './chain.mjs';
+import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { prepareExistingRights, signExistingRights } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
@@ -11,7 +11,7 @@ const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
 const hours = 3_600_000;
 const query = new URLSearchParams(location.search);
-const states = { campaign: null, covered: null, campaignRevision: 0, mandate: null, release: null, releaseRevision: 0, videoUrl: null, cut: null, cutRevision: 0 };
+const states = { campaign: null, covered: null, campaignRevision: 0, mandate: null, mandateRevision: 0, release: null, releaseRevision: 0, videoUrl: null, cut: null, cutRevision: 0 };
 const purchasesAvailable = PURCHASE_DEPLOYMENT?.purchaseIndex === true;
 const explorer = (tx) => `https://ccdexplorer.io/testnet/transaction/${tx}`;
 const hashIsValid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
@@ -35,6 +35,24 @@ byId('buyer-token-field').hidden = !DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('fund-form').elements.buyerTokenId.required = DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('publish-offer').disabled = !purchasesAvailable;
 byId('offer-availability').hidden = purchasesAvailable;
+
+function contractLabel({ contract }) { return `${contract.index}/${contract.subindex}`; }
+
+function selectDeployment(id) {
+  const deployment = TRUSTED_DEPLOYMENTS.find((pin) => pin.id === id);
+  if (!deployment) throw new Error('Choose a trusted Cleared testnet contract.');
+  return deployment;
+}
+
+function buyerFor(deployment) {
+  return deployment === DEFAULT_DEPLOYMENT ? buyer : createBuyerActions(undefined, deployment);
+}
+
+for (const form of ['mandate-form', 'withdraw-offer-form']) {
+  const select = byId(form).elements.deployment;
+  for (const pin of TRUSTED_DEPLOYMENTS) select.add(new Option(contractLabel(pin), pin.id));
+  select.value = DEFAULT_DEPLOYMENT.id;
+}
 
 function setNotice(id, message = '', isError = false) {
   const line = byId(id);
@@ -292,30 +310,47 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   else setNotice('campaign-status', 'Review the approval status under Rights decision.');
 });
 
-async function showMandate(id) {
-  const mandate = await readMandate(id);
-  states.mandate = mandate;
-  byId('mandate-controls').hidden = !mandate;
-  byId('mandate-details').hidden = !mandate;
+function clearMandate() {
+  states.mandateRevision += 1;
+  states.mandate = null;
+  byId('mandate-controls').hidden = true;
+  byId('mandate-details').hidden = true;
   byId('delegate-handoff').hidden = true;
-  if (!mandate) throw new Error('No mandate with this ID is finalized.');
+}
+
+async function showMandate(id, deployment) {
+  clearMandate();
+  const fields = byId('mandate-form').elements;
+  fields.deployment.value = deployment.id;
+  fields.mandateId.value = id;
+  const revision = states.mandateRevision;
+  const { block, blockTimeMs } = await readSnapshot({ deployment: deployment.id });
+  const mandate = await readMandate(id, { block, deployment: deployment.id });
+  if (revision !== states.mandateRevision) return;
+  if (!mandate) throw new Error('This contract has no finalized mandate with that ID.');
+  states.mandate = mandate;
   const isOpen = mandate.redeemedOffer === null && !mandate.refunded;
-  const expired = Date.now() >= Number(mandate.redeemBy);
+  const expired = blockTimeMs >= Number(mandate.redeemBy);
+  const canRedeem = isOpen && !expired && purchasesAvailable && deployment === PURCHASE_DEPLOYMENT;
   details('mandate-details', [
-    ['Mandate', mandate.id], ['Agency', mandate.principal], ['Delegate', mandate.agent],
+    ['Mandate', mandate.id], ['Testnet contract', contractLabel(deployment)], ['Agency', mandate.principal], ['Delegate', mandate.agent],
     ...(mandate.buyerTokenId == null ? [] : [['Registered buyer agent', mandate.buyerTokenId], ['Buyer wallet nonce', mandate.buyerWalletNonce]]),
     ['Escrow cap', formatCcd(mandate.maxPrice)],
     ['State', mandate.refunded ? 'Refunded' : mandate.redeemedOffer !== null ? `Redeemed · offer ${mandate.redeemedOffer}` : expired ? 'Expired' : 'Open'],
   ]);
-  byId('redeem-button').hidden = !isOpen || expired || !purchasesAvailable;
-  byId('cancel-button').hidden = !isOpen || !DEFAULT_DEPLOYMENT.buyerAuthority;
-  byId('refund-button').hidden = !isOpen || !expired || DEFAULT_DEPLOYMENT.buyerAuthority;
-  byId('delegate-handoff').hidden = !isOpen || expired || !purchasesAvailable;
-  byId('mandate-form').elements.mandateId.value = mandate.id;
+  byId('redeem-button').hidden = !canRedeem;
+  byId('cancel-button').hidden = !isOpen || !deployment.buyerAuthority;
+  byId('refund-button').hidden = !isOpen || !expired || deployment.buyerAuthority;
+  byId('delegate-handoff').hidden = !canRedeem;
+  byId('mandate-controls').hidden = false;
   setNotice('mandate-status');
 }
 
-handleForm('mandate-form', 'mandate-status', (form) => showMandate(values(form).mandateId));
+byId('mandate-form').addEventListener('input', clearMandate);
+handleForm('mandate-form', 'mandate-status', (form) => {
+  const { mandateId, deployment } = values(form);
+  return showMandate(mandateId, selectDeployment(deployment));
+});
 
 const copyDelegate = byId('copy-delegate-command');
 copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', async () => {
@@ -329,13 +364,17 @@ copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', as
 for (const kind of ['redeem', 'refund', 'cancel']) {
   const button = byId(`${kind}-button`);
   button.addEventListener('click', action(button, 'mandate-status', async () => {
-    if (kind === 'redeem' && !purchasesAvailable) throw new Error('Redemption requires the updated testnet deployment.');
     const mandate = states.mandate;
     if (!mandate) throw new Error('Look up the mandate first.');
+    const deployment = selectDeployment(mandate.deployment);
+    if (kind === 'redeem' && (!purchasesAvailable || deployment !== PURCHASE_DEPLOYMENT)) {
+      throw new Error('Redemption requires a mandate on the updated testnet deployment.');
+    }
     const useWallet = await getWallet(kind === 'redeem' ? mandate.agent : mandate.principal);
-    await withWalletAction('campaign', { description: `${kind} mandate ${mandate.id}`, subject: mandate.id },
-      (beforeApproval) => buyer[kind]({ ...useWallet, mandateId: mandate.id, beforeApproval: (intent) => {
-        if (states.mandate?.id !== mandate.id) throw new Error('The selected mandate changed. Check it before approving.');
+    if (states.mandate !== mandate) throw new Error('The selected mandate changed. Check it before approving.');
+    await withWalletAction('campaign', { description: `${kind} mandate ${mandate.id} on ${contractLabel(deployment)}`, subject: mandate.id },
+      (beforeApproval) => buyerFor(deployment)[kind]({ ...useWallet, mandateId: mandate.id, beforeApproval: (intent) => {
+        if (states.mandate !== mandate) throw new Error('The selected mandate changed. Check it before approving.');
         return beforeApproval(intent);
       } }));
   }));
@@ -354,10 +393,17 @@ handleForm('creator-form', 'creator-status', async (form) => {
 });
 
 handleForm('withdraw-offer-form', 'creator-status', async (form) => {
-  const { offerId } = values(form);
+  const { offerId, deployment: deploymentId } = values(form);
+  const deployment = selectDeployment(deploymentId);
   const useWallet = await getWallet();
-  await withWalletAction('creator', { description: `Withdraw offer ${offerId}`, subject: offerId },
-    (beforeApproval) => buyer.revokeOffer({ ...useWallet, offerId, beforeApproval }));
+  await withWalletAction('creator', { description: `Withdraw offer ${offerId} on ${contractLabel(deployment)}`, subject: offerId },
+    (beforeApproval) => buyerFor(deployment).revokeOffer({ ...useWallet, offerId, beforeApproval: (intent) => {
+      const current = values(form);
+      if (current.offerId !== offerId || current.deployment !== deploymentId) {
+        throw new Error('The selected offer changed. Check it before approving.');
+      }
+      return beforeApproval(intent);
+    } }));
 });
 
 const signExisting = byId('sign-existing');
@@ -409,9 +455,8 @@ function showTransactionResult(notice, message, txHash, brandLink = false) {
 async function resume(group, record) {
   const notice = recoveryNotice(group);
   const deploymentId = record.intent?.deployment ?? record.deployment;
-  const deployment = TRUSTED_DEPLOYMENTS.find(({ id }) => id === deploymentId);
-  if (!deployment) throw new Error('This approval’s testnet deployment is unavailable.');
-  const readBuyer = deployment === DEFAULT_DEPLOYMENT ? buyer : createBuyerActions(undefined, deployment);
+  const deployment = selectDeployment(deploymentId);
+  const readBuyer = buyerFor(deployment);
   const kind = record.intent?.kind ?? record.kind;
   const outcome = record.intent
     ? await readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash })
@@ -452,11 +497,11 @@ async function resume(group, record) {
   if (kind === 'offer' && deployment === DEFAULT_DEPLOYMENT) {
     byId('creator-offer').hidden = false;
     details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
-  } else if (kind === 'mandate' && deployment === DEFAULT_DEPLOYMENT) {
-    byId('fund-controls').hidden = true;
-    await showMandate(outcome.id);
-  } else if (deployment === DEFAULT_DEPLOYMENT && states.mandate?.id === record.intent?.targetId) {
-    await showMandate(record.intent.targetId);
+  } else if (kind === 'mandate') {
+    if (deployment === DEFAULT_DEPLOYMENT) byId('fund-controls').hidden = true;
+    await showMandate(outcome.id, deployment);
+  } else if (states.mandate?.deployment === deploymentId && states.mandate.id === record.intent?.targetId) {
+    await showMandate(record.intent.targetId, deployment);
   }
   const message = deployment === DEFAULT_DEPLOYMENT ? 'Finalized on Concordium testnet.' : 'Finalized on an earlier Cleared deployment.';
   showTransactionResult(notice, message, txHash, kind === 'redeem');
