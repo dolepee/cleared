@@ -283,12 +283,13 @@ export async function connectWallet(provider = globalThis.window?.concordium) {
   return { provider: connected, accounts };
 }
 
-async function sign(wallet, account, contract, entrypoint, params, attached = 0n, record) {
+async function sign(wallet, account, contract, entrypoint, params, attached = 0n, record, beforeSend) {
   const provider = await testnetWallet(wallet);
   // Validate locally before any approval prompt. The identical schema gets
   // passed to the wallet so the user can inspect all transaction parameters.
   const parameter = Parameter.toHexString(serialized(entrypoint, params));
   if (record) await record(parameter);
+  beforeSend?.();
   let txHash;
   try {
     txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
@@ -451,13 +452,13 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
 export function createBuyerActions(client = createReadClient(), deployment = DEFAULT_DEPLOYMENT) {
   requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
   const readOptions = { client, deployment: deployment.id };
-  function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, targetId, expiresAtMs } = {}) {
+  function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, beforeSend, targetId, expiresAtMs } = {}) {
     const record = beforeApproval && (async (parameter) => {
       const snapshot = await readSnapshot(readOptions);
       const intent = await recordApproval({ client, deployment, snapshot, sender: account, entrypoint, parameter, attached, targetId, expiresAtMs });
       await beforeApproval(intent);
     });
-    return sign(wallet, account, deployment.contract, entrypoint, params, attached, record);
+    return sign(wallet, account, deployment.contract, entrypoint, params, attached, record, beforeSend);
   }
   async function checkAuthority(terms, block) {
     try {
@@ -511,7 +512,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     return { token_id: tokenId, wallet_nonce: BigInt(authority.nonce) };
   }
 
-  async function fundMandate({ wallet, account, delegate, buyerTokenId, brief, plan: selection, redeemBy, beforeApproval }) {
+  async function fundMandate({ wallet, account, delegate, buyerTokenId, brief, plan: selection, redeemBy, beforeApproval, beforeSend }) {
     const principal = address(account, 'agency account address');
     const agent = address(delegate, 'delegate account address');
     requireThat(!accountsMatch(principal, agent), 'WALLET_ROLE', 'Choose a delegate account distinct from the agency account.');
@@ -547,7 +548,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
       'WALLET_ROLE', 'Use the delegate’s primary account address rather than an alias.');
     const params = { terms, agent, redeem_by: iso(deadline) };
     if (deployment.buyerAuthority) params.buyer = await checkBuyerAuthority({ token: buyerTokenId, principal, agent, block });
-    const txHash = await send(wallet, principal, 'createMandate', params, cap, { beforeApproval, expiresAtMs: deadline });
+    const txHash = await send(wallet, principal, 'createMandate', params, cap, { beforeApproval, beforeSend, expiresAtMs: deadline });
     return { txHash, principal, delegate: agent, cap: cap.toString(), redeemBy: deadline.toString() };
   }
 

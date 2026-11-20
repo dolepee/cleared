@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import {
+  AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
+  buildBasicAccountSigner, signMessage,
+} from '@concordium/web-sdk';
+import { buildTerms, validateBrief } from '../buyer.mjs';
+import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from '../campaign-revisions.mjs';
+import { TESTNET_GENESIS } from '../chain.mjs';
+import { createCompositionPacket, verifyCompositionRelease } from '../composition-release.mjs';
+import { PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
+import {
+  COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT,
+  prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights,
+} from '../existing-rights.mjs';
+import { renderCut } from '../render-cut.mjs';
+
+const now = Date.parse('2026-11-20T00:00:00Z');
+const blockHash = BlockHash.fromHexString('be'.repeat(32));
+const placement = { licensee: 'Pine Creative Agency', channel: 'paid-social', territory: 'UK', start: '2026-12-01', endExclusive: '2026-12-21' };
+const video = new Blob([await readFile(new URL('../../demo/assets/v2-demo-creative.mp4', import.meta.url))]);
+const audio = new Blob([await readFile(new URL('../assets/release-sample.mp4', import.meta.url))]);
+const { file, recipe } = await renderCut({ video, audio });
+
+function creator(value, agreementRef) {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const seed = privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32).toString('hex');
+  const signer = buildBasicAccountSigner(seed);
+  const verifyKey = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
+  const accountAddress = AccountAddress.fromBuffer(new Uint8Array(32).fill(value));
+  const creator = AccountAddress.toBase58(accountAddress);
+  return {
+    authority: { creator, agreementRef },
+    wallet: {
+      getSelectedChain: async () => TESTNET_GENESIS,
+      signMessage: async (account, message) => {
+        assert.equal(account, creator);
+        return signMessage(accountAddress, message, signer);
+      },
+    },
+    credentials: {
+      accountAddress, accountThreshold: 1,
+      accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey } } } } } } },
+    },
+  };
+}
+
+const creators = { video: creator(7, 'Picture agreement §4'), audio: creator(8, 'Music agreement §2') };
+const expected = { video: creators.video.authority, audio: creators.audio.authority };
+const client = {
+  getConsensusStatus: async () => ({ genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS), lastFinalizedBlock: blockHash }),
+  getBlockInfo: async () => ({ finalized: true, blockHash, blockSlotTime: new Date(now) }),
+  getAccountInfo: async (account) => {
+    const issuer = Object.values(creators).find(({ authority }) => authority.creator === AccountAddress.toBase58(account));
+    assert(issuer);
+    return issuer.credentials;
+  },
+};
+
+const approvals = Object.fromEntries(await Promise.all(Object.entries({ video, audio }).map(async ([role, source]) => {
+  const terms = await prepareComponentRights({ file: source, role, scope: { ...placement, ...expected[role] } });
+  return [role, await signComponentRights({ wallet: creators[role].wallet, terms }, { client })];
+})));
+const packet = createCompositionPacket({ recipe, approvals });
+const input = { packet, file, video, audio, placement, expected };
+const check = (changes, options) => verifyCompositionRelease({ ...input, ...changes }, { client, now, ...options });
+
+const purchaseTx = '42'.repeat(32);
+const offerBrief = await validateBrief({ ...placement, ...expected.audio, assetHash: recipe.audioSha256 });
+const offerTerms = await buildTerms(offerBrief, 19n, 7n);
+const conditionalTerms = await prepareComponentRights({
+  file: audio, role: 'audio', scope: { ...placement, ...expected.audio }, purchaseTermsDigest: offerTerms.termsDigest,
+});
+const conditionalApproval = await signComponentRights({ wallet: creators.audio.wallet, terms: conditionalTerms }, { client });
+const conditionalApprovals = { ...approvals, audio: conditionalApproval };
+const unpaid = createCompositionPacket({ recipe, approvals: conditionalApprovals });
+const paid = createCompositionPacket({ recipe, approvals: conditionalApprovals, purchases: { audio: purchaseTx } });
+
+function u64(value) {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes;
+}
+
+function text(value) {
+  const bytes = Buffer.from(value);
+  const size = Buffer.alloc(4);
+  size.writeUInt32LE(bytes.length);
+  return Buffer.concat([size, bytes]);
+}
+
+function purchaseClient({ terms = offerTerms, grantedAt = now - 10_000, status = 'finalized' } = {}) {
+  const { contract, moduleRef } = PURCHASE_DEPLOYMENT;
+  const creator = AccountAddress.fromBase58(terms.creator);
+  const principal = AccountAddress.fromBuffer(Buffer.alloc(32, 9));
+  const agent = AccountAddress.fromBuffer(Buffer.alloc(32, 10));
+  const buyerPin = [u64(15), u64(1)];
+  const money = 1_000_000n;
+  const scopeBytes = [text(terms.channel), text(terms.territory), u64(terms.runStart), u64(terms.runEnd)];
+  const sellerBytes = [AccountAddress.toBuffer(creator), u64(terms.agentTokenId), u64(terms.expectedWalletNonce)];
+  const [asset, licensee, digest] = [terms.assetHash, terms.licensee, terms.termsDigest].map((value) => Buffer.from(value, 'hex'));
+  const actors = [AccountAddress.toBuffer(principal), AccountAddress.toBuffer(agent)];
+  const records = {
+    'cleared.getRegistry': [u64(TESTNET_REGISTRY.index), u64(TESTNET_REGISTRY.subindex)],
+    'cleared.getMandate': [...actors, ...sellerBytes, asset, licensee, ...scopeBytes, digest, u64(money),
+      u64(terms.runStart), Buffer.from([1]), u64(9), Buffer.from([0]), ...buyerPin],
+    'cleared.getGrant': [u64(9), u64(5), ...actors, ...sellerBytes, licensee, asset, digest, ...scopeBytes,
+      u64(money), u64(grantedAt), ...buyerPin],
+  };
+  return {
+    ...client,
+    getInstanceInfo: async () => ({ sourceModule: ModuleReference.fromHexString(moduleRef) }),
+    getBlockItemStatus: async () => ({ status, outcome: { blockHash, summary: {
+      type: 'accountTransaction', transactionType: 'update', sender: agent, cost: 1n,
+      hash: TransactionHash.fromHexString(purchaseTx), events: [
+        { tag: 'Transferred', from: contract, to: creator, amount: CcdAmount.fromMicroCcd(money) },
+        { tag: 'Updated', address: contract, receiveName: ReceiveName.fromString('cleared.redeem'),
+          instigator: { type: 'AddressAccount', address: agent }, message: Parameter.fromBuffer(Buffer.concat([u64(5), u64(9)])) },
+      ],
+    } } }),
+    invokeContract: async ({ method }) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(Buffer.concat(records[ReceiveName.toString(method)])) }),
+  };
+}
+
+test('verifies a reproduced cut with two separately issued component permissions and the brand’s own plan', async () => {
+  const recoveredPacket = JSON.parse(JSON.stringify(packet));
+  const verdict = await check({ packet: recoveredPacket, placement: { ...placement, start: '2026-12-02' } });
+  assert.equal(verdict.status, 'verified');
+  assert.equal(verdict.placement.start, '2026-12-02');
+  assert.equal(verdict.recipe.outputSha256, recipe.outputSha256);
+  assert.equal(verdict.components.audio.assetHash, recipe.audioSha256);
+  assert.equal(verdict.components.audio.creator, expected.audio.creator);
+  assert.notEqual(verdict.components.video.creator, verdict.components.audio.creator);
+});
+
+test('blocks on missing originals, missing permission, missing brand expectation or unavailable chain', async () => {
+  const { status, code, components } = await check({ audio: undefined });
+  assert.deepEqual({ status, code, components }, { status: 'incomplete', code: 'MISSING_MEDIA', components: undefined });
+  assert.equal((await check({ packet: createCompositionPacket({ recipe, approvals: { video: approvals.video } }) })).status, 'incomplete');
+  assert.equal((await check({ expected: { video: expected.video } })).code, 'MISSING_EXPECTATION');
+  const offline = { ...client, getConsensusStatus: async () => { throw new Error('offline'); } };
+  const failed = await check({}, { client: offline });
+  assert.equal(failed.status, 'incomplete');
+  assert.equal(failed.code, 'CHAIN_UNAVAILABLE');
+});
+
+test('denies substituted sources, complete output changes, creator changes and placement outside signed scope', async () => {
+  const cases = [
+    [{ audio: new Blob([audio, 'different']) }, 'SOURCE_MISMATCH'],
+    [{ file: new Blob([file, 'different']) }, 'OUTPUT_MISMATCH'],
+    [{ expected: { ...expected, audio: expected.video } }, 'SIGNER_MISMATCH'],
+    [{ placement: { ...placement, territory: 'US' } }, 'SCOPE_MISMATCH'],
+    [{ placement: { ...placement, endExclusive: '2026-12-22' } }, 'SCOPE_MISMATCH'],
+  ];
+  for (const [changes, code] of cases) {
+    const verdict = await check(changes);
+    assert.equal(verdict.status, 'denied');
+    assert.equal(verdict.code, code);
+  }
+  assert.equal((await check({}, { now: Date.parse('2026-12-21T00:00:00Z') })).code, 'EXPIRED');
+});
+
+test('an exact-file approval and a re-labelled signature cannot authorize a source edit', async () => {
+  const terms = await prepareExistingRights({ file: audio, ...placement, ...expected.audio });
+  const legacy = await signExistingRights({ wallet: creators.audio.wallet, terms }, { client });
+  const legacyPacket = createCompositionPacket({ recipe, approvals: { ...approvals, audio: legacy } });
+  assert.equal((await check({ packet: legacyPacket })).code, 'INVALID_PROOF');
+  const relabelled = createCompositionPacket({ recipe, approvals: {
+    ...approvals, audio: { ...approvals.audio, signature: legacy.signature },
+  } });
+  assert.equal((await check({ packet: relabelled })).code, 'INVALID_SIGNATURE');
+  const broadened = structuredClone(packet);
+  broadened.approvals.audio.terms.edit = 'unlimited-reuse';
+  assert.equal((await check({ packet: broadened })).code, 'INVALID_PROOF');
+});
+
+test('exposes a requested purchase only after reproducing the cut and validating every other permission', async () => {
+  assert.equal(conditionalApproval.format, PAID_COMPONENT_RIGHTS_FORMAT);
+  const verdict = await check({ packet: unpaid });
+  assert.equal(verdict.status, 'incomplete');
+  assert.deepEqual(verdict.pendingPurchases, [{ role: 'audio', termsDigest: offerTerms.termsDigest }]);
+  for (const input of [
+    { packet: unpaid, file: new Blob([file, 'different cut']) },
+    { packet: unpaid, video: undefined },
+    { packet: createCompositionPacket({ recipe, approvals: { ...conditionalApprovals, video: { ...approvals.video, signature: {} } } }) },
+    { packet: unpaid, expected: { ...expected, audio: expected.video } },
+  ]) assert.equal((await check(input)).pendingPurchases, undefined);
+});
+
+test('a valid finalized exact-source purchase activates the signed edit permission', async () => {
+  const outcome = await check({ packet: paid }, { client: purchaseClient() });
+  assert.equal(outcome.status, 'verified');
+  assert.equal(outcome.components.audio.purchase.tx, purchaseTx);
+  assert.equal(outcome.components.audio.purchase.assetHash, recipe.audioSha256);
+  assert.equal(outcome.components.audio.purchase.licensee, placement.licensee);
+  assert.equal(outcome.components.video.purchase, undefined);
+});
+
+test('an unpaid placement needs a future UTC start under both the verification clock and finalized chain time', async () => {
+  const start = Number(offerTerms.runStart);
+  assert.equal((await check({ packet: unpaid }, { now: start - 1 })).code, 'MISSING_PURCHASE');
+  const onChainStart = {
+    ...client, getBlockInfo: async () => ({ finalized: true, blockHash, blockSlotTime: new Date(start) }),
+  };
+  for (const options of [{ now: start }, { now: start + 1 }, { client: onChainStart }]) {
+    const verdict = await check({ packet: unpaid }, options);
+    assert.equal(verdict.status, 'denied');
+    assert.equal(verdict.code, 'PURCHASE_AFTER_START');
+    assert.equal(verdict.pendingPurchases, undefined);
+  }
+  const settled = await check({ packet: paid }, { client: purchaseClient({ grantedAt: start }), now: start + 1 });
+  assert.equal(settled.status, 'verified');
+  assert.equal(settled.components.audio.purchase.grantedAtMs, String(start));
+});
+
+test('a wrong transaction, exact terms mismatch, wrong placement or pre-purchase start cannot activate permission', async () => {
+  const badDigest = await buildTerms(offerBrief, 20n, 7n);
+  const wrongAsset = await buildTerms({ ...offerBrief, assetHash: recipe.videoSha256 }, 19n, 7n);
+  const wrongBrand = await validateBrief({ ...placement, ...expected.audio, assetHash: recipe.audioSha256, licensee: 'Different Brand' });
+  const wrongScope = await buildTerms(wrongBrand, 19n, 7n);
+  const cases = [
+    [{ packet: { ...paid, purchases: { audio: '31'.repeat(32) } } }, {}, 'INVALID_PROOF'],
+    [{ packet: paid }, { terms: badDigest }, 'PURCHASE_TERMS_MISMATCH'],
+    [{ packet: paid }, { terms: wrongAsset }, 'FILE_MISMATCH'],
+    [{ packet: paid }, { terms: wrongScope }, 'SCOPE_MISMATCH'],
+    [{ packet: paid }, { grantedAt: Number(offerTerms.runStart) + 1 }, 'PURCHASE_AFTER_START'],
+    [{ packet: paid }, { status: 'committed' }, 'NOT_FINALIZED'],
+  ];
+  for (const [inputs, clientOptions, code] of cases) {
+    const result = await check(inputs, { client: purchaseClient(clientOptions) });
+    assert.equal(result.status, code === 'NOT_FINALIZED' ? 'incomplete' : 'denied');
+    assert.equal(result.code, code);
+    assert.equal(result.pendingPurchases, undefined);
+  }
+});
+
+test('a serialized packet cannot remove or move a signed purchase requirement', async () => {
+  const edited = structuredClone(unpaid);
+  delete edited.approvals.audio.terms.purchaseTermsDigest;
+  assert.equal((await check({ packet: edited })).code, 'INVALID_PROOF');
+  edited.approvals.audio.format = COMPONENT_RIGHTS_FORMAT;
+  assert.equal((await check({ packet: edited })).code, 'INVALID_SIGNATURE');
+  const invented = structuredClone(packet);
+  invented.approvals.audio.terms.purchaseTermsDigest = offerTerms.termsDigest;
+  assert.equal((await check({ packet: invented })).code, 'INVALID_PROOF');
+  const misplaced = createCompositionPacket({ recipe, approvals: conditionalApprovals, purchases: { video: purchaseTx } });
+  const verdict = await check({ packet: misplaced }, { client: purchaseClient() });
+  assert.equal(verdict.code, 'UNEXPECTED_PURCHASE');
+  assert.equal(verdict.pendingPurchases, undefined);
+});
+
+test('three revisions recheck placement, recover one paid permission and retain the unaffected source', async () => {
+  const firstPlacement = { ...placement, territory: 'EU' };
+  async function approvalFor(role, source, intended) {
+    const terms = await prepareComponentRights({ file: source, role, scope: { ...intended, ...expected[role] } });
+    return signComponentRights({ wallet: creators[role].wallet, terms }, { client });
+  }
+  async function recordFor(receipt, intended) {
+    const components = {};
+    for (const role of ['video', 'audio']) {
+      const approval = receipt.approvals[role];
+      components[role] = { ...expected[role], assetHash: approval.terms.assetHash,
+        approvalRef: await hashCampaignFile(new Blob([JSON.stringify(approval)])),
+        purchaseTx: receipt.purchases?.[role] ?? null };
+    }
+    return { placement: intended, components, outputHash: receipt.recipe.outputSha256 };
+  }
+  const firstReceipt = createCompositionPacket({ recipe, approvals: {
+    video: await approvalFor('video', video, firstPlacement), audio: await approvalFor('audio', audio, firstPlacement),
+  } });
+  const first = await createCampaignProject({ projectId: 'Revised campaign', ...await recordFor(firstReceipt, firstPlacement) });
+  const initial = await check({ packet: firstReceipt, placement: firstPlacement });
+  assert.equal(initial.status, 'verified');
+  assert.equal(initial.components.audio.purchase, undefined);
+  assert.equal((await check({ packet: firstReceipt })).code, 'SCOPE_MISMATCH');
+  assert.deepEqual((await check({ packet: unpaid })).pendingPurchases, [{ role: 'audio', termsDigest: offerTerms.termsDigest }]);
+  assert.equal((await check({ packet: paid }, { client: purchaseClient() })).status, 'verified');
+  const second = await reviseCampaignProject(first, { expectedHead: first.headId, ...await recordFor(paid, placement) });
+  const saved = await readCampaignProject(JSON.stringify(second));
+  assert.equal(planCampaignRevision(saved).revision.components.audio.purchaseTx, purchaseTx);
+  assert.deepEqual(planCampaignRevision(saved).affected, ['video', 'audio']);
+
+  const alternate = await renderCut({ video, audio: video });
+  const finalReceipt = createCompositionPacket({ recipe: alternate.recipe, approvals: {
+    video: approvals.video, audio: await approvalFor('audio', video, placement),
+  } });
+  const third = await reviseCampaignProject(saved, { expectedHead: saved.headId, ...await recordFor(finalReceipt, placement) });
+  assert.deepEqual(planCampaignRevision(third).affected, ['audio']);
+  assert.equal(planCampaignRevision(third).components.video.status, 'retained-approval');
+  assert.equal((await check({ packet: finalReceipt, file: alternate.file, audio: video })).status, 'verified');
+  assert.equal((await check({ packet: finalReceipt, file: alternate.file, audio: undefined })).status, 'incomplete');
+});

@@ -27,6 +27,7 @@
       <a href="/workspace/" data-tab="campaign" aria-current="page">Campaign</a>
       <a href="/workspace/?view=creator" data-tab="creator">Creator offers</a>
       <a href="/workspace/?view=release" data-tab="release">Verify release</a>
+      <a href="/workspace/?view=composition" data-tab="composition">Campaign revisions</a>
     </nav>
     <noscript><p class="notice" data-tone="error">Enable JavaScript to read and verify grants from Concordium.</p></noscript>
 
@@ -36,7 +37,7 @@
         <p class="panel-intro">Use the final MP4 and the brand’s intended scope. The wallet signs only after you approve a matching offer.</p>
         <form id="campaign-form">
           <fieldset>
-            <label class="field">Campaign MP4 <input type="file" accept="video/mp4,.mp4" name="file" required></label>
+            <label class="field">File to license <input type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" name="file" required></label>
             <label class="field">Creator’s Concordium account <input name="creator" placeholder="Creator wallet address" required autocomplete="off" spellcheck="false"></label>
             <div class="fields">
               <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
@@ -58,6 +59,7 @@
           <div class="actions"><button type="submit" class="button button-primary">Check rights</button></div>
         </form>
         <p class="notice" id="campaign-status" role="status"></p>
+        <div class="actions"><button class="button button-outline" id="return-to-revision" type="button" hidden>Return to campaign revision</button></div>
         <div class="actions" id="covered-actions" hidden><button class="button button-dark" id="download-covered" type="button">Download covered release</button></div>
         <div class="well" id="fund-controls" hidden>
           <form id="fund-form">
@@ -151,7 +153,7 @@
         <p class="panel-intro">Approve the exact file, campaign terms, and testnet price your account is prepared to accept.</p>
         <form id="creator-form">
           <fieldset>
-            <label class="field">Final MP4 <input type="file" accept="video/mp4,.mp4" name="file" required></label>
+            <label class="field">File offered for licensing <input type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" name="file" required></label>
             <label class="field">Creator’s registry agent ID <input name="agentTokenId" inputmode="numeric" pattern="[0-9]+" required></label>
             <div class="fields">
               <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
@@ -234,6 +236,92 @@
             <a class="text-link" id="release-explorer" target="_blank" rel="noopener noreferrer">View transaction</a>
           </div>
         </div>
+      </aside>
+    </section>
+    <section class="workspace-grid" data-view="composition" aria-labelledby="composition-title" hidden>
+      <div class="panel">
+        <h2 id="composition-title">Clear a revised cut</h2>
+        <p class="panel-intro">Use the brand’s own placement plan and agreement records. Cleared checks the picture, replacement soundtrack and finished MP4 against them.</p>
+        <form id="composition-form">
+          <fieldset>
+            <legend>Placement plan</legend>
+            <div class="fields">
+              <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
+              <label class="field">Channel <select name="channel"><option value="paid-social">Paid social</option><option value="organic-social">Organic social</option></select></label>
+              <label class="field">Territory <select name="territory"><option value="EU">European Union</option><option value="US">United States</option><option value="UK">United Kingdom</option><option value="NG">Nigeria</option></select></label>
+              <label class="field">First run date <input name="start" type="date" required></label>
+              <label class="field">End date, exclusive <input name="endExclusive" type="date" required></label>
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>Files and agreement records</legend>
+            <label class="field">Delivered MP4 <input name="file" type="file" accept="video/mp4,.mp4" required></label>
+            <div class="fields">
+              <label class="field">Original picture MP4 <input name="video" type="file" accept="video/mp4,.mp4"></label>
+              <label class="field">Original soundtrack <input name="audio" type="file" accept="audio/mp4,.m4a,.mp4"></label>
+              <label class="field">Expected picture creator account <input name="videoCreator" required autocomplete="off" spellcheck="false"></label>
+              <label class="field">Picture agreement reference <input name="videoAgreement" required maxlength="180" autocomplete="off"></label>
+              <label class="field">Expected soundtrack creator account <input name="audioCreator" required autocomplete="off" spellcheck="false"></label>
+              <label class="field">Soundtrack agreement reference <input name="audioAgreement" required maxlength="180" autocomplete="off"></label>
+            </div>
+            <label class="field">Composition receipt JSON <input name="packet" type="file" accept="application/json,.json"></label>
+            <details class="evidence-options">
+              <summary>Attach completed source purchases</summary>
+              <label class="field">Picture purchase hash <input name="videoPurchaseTx" pattern="[0-9a-fA-F]{64}" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Soundtrack purchase hash <input name="audioPurchaseTx" pattern="[0-9a-fA-F]{64}" autocomplete="off" spellcheck="false"></label>
+            </details>
+            <details class="evidence-options">
+              <summary>Use an assembly record and individual permissions</summary>
+              <label class="field">Assembly record JSON <input name="recipe" type="file" accept="application/json,.json"></label>
+              <label class="field">Signed picture permission JSON <input name="videoApproval" type="file" accept="application/json,.json"></label>
+              <label class="field">Signed soundtrack permission JSON <input name="audioApproval" type="file" accept="application/json,.json"></label>
+            </details>
+          </fieldset>
+          <div class="actions"><button class="button button-primary" type="submit">Verify revised cut</button></div>
+        </form>
+        <p class="notice" id="composition-status" role="status"></p>
+      </div>
+      <aside class="panel" aria-labelledby="composition-result-title">
+        <h2 id="composition-result-title">Release decision</h2>
+        <p class="panel-intro" id="composition-summary">Release requires both original sources and a signed permission for each.</p>
+        <div class="actions"><button class="button button-primary" id="review-source-purchase" type="button" hidden>Review the missing purchase</button></div>
+        <div id="composition-result" hidden>
+          <dl class="records" id="composition-details"></dl>
+          <video class="release-video" id="composition-player" controls playsinline preload="metadata" aria-label="Verified revised MP4"></video>
+          <div class="actions"><button class="button button-dark" id="composition-download" type="button">Download verified receipt</button></div>
+        </div>
+        <div class="well">
+          <h3>Campaign history</h3>
+          <p>Save the intended placement and file fingerprints. Keep the source files and signed permissions with your project.</p>
+          <label class="field">Campaign name <input id="revision-project-name" maxlength="96" autocomplete="off"></label>
+          <div class="actions">
+            <button class="button button-outline" id="save-revision" type="button">Save revision</button>
+            <button class="button" id="open-campaign" type="button">Open saved campaign</button>
+          </div>
+          <details class="evidence-options">
+            <summary>Move a project between devices</summary>
+            <label class="field">Campaign JSON <input id="campaign-import" type="file" accept="application/json,.json"></label>
+            <div class="actions">
+              <button class="button" id="import-campaign" type="button">Import campaign</button>
+              <button class="button" id="export-campaign" type="button" hidden>Download campaign history</button>
+            </div>
+          </details>
+          <p class="notice" id="revision-status" role="status"></p>
+          <dl class="records" id="revision-details" hidden></dl>
+        </div>
+        <details class="well">
+          <summary>Sign a source permission</summary>
+          <p>Fill in the placement plan on this page first. Sign only for a source you control under the referenced agreement.</p>
+          <form id="component-rights-form">
+            <label class="field">Role in the revised cut <select name="role"><option value="video">Preserved picture</option><option value="audio">Replacement soundtrack</option></select></label>
+            <label class="field">Original source <input name="file" type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" required></label>
+            <label class="field">Agreement reference <input name="agreementRef" required maxlength="180" autocomplete="off"></label>
+            <label class="field">Required offer terms fingerprint <input name="purchaseTermsDigest" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false" aria-describedby="source-purchase-help"></label>
+            <p class="muted" id="source-purchase-help">For permission that requires payment, use the terms fingerprint from your finalized offer. Choose a first run date after the purchase.</p>
+            <div class="actions"><button class="button button-outline" type="submit">Sign in creator wallet</button></div>
+          </form>
+          <p class="notice" id="component-rights-status" role="status"></p>
+        </details>
       </aside>
     </section>
   </main>

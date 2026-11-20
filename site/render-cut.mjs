@@ -162,8 +162,8 @@ export async function verifyCutRecipe({ recipe, video, audio, file }) {
   requireThat(regenerated.durationSeconds === recipe.durationSeconds && await digest(regenerated.file) === recipe.outputSha256,
     'RECIPE_MISMATCH', 'The same sources do not reproduce the file described by this recipe.');
 
-  // This attests assembly from supplied bytes only. The final cut still
-  // needs its own creator approval or grant after its bytes are known.
+  // This attests assembly from supplied bytes only. Check permission for the
+  // finished cut or for each original source and the requested edit separately.
   const { format, videoSha256, audioSha256, outputSha256, durationSeconds } = recipe;
   return { format, videoSha256, audioSha256, outputSha256, durationSeconds };
 }
