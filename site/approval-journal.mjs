@@ -1,4 +1,5 @@
 import { AccountAddress } from '@concordium/web-sdk';
+import { isRepeatableTerminalApproval } from './transaction-recovery.mjs';
 
 const prefix = 'cleared.approval/1:';
 const groups = new Set(['campaign', 'creator']);
@@ -35,10 +36,28 @@ export function createApprovalJournal(storage) {
 
   function reserve({ key, group, intent, description }) {
     if (!key.startsWith(prefix) || !groups.has(group)) throw new Error('Invalid approval journal scope.');
-    if (read(key)) throw new Error('An approval for this action is already recorded. Check its outcome before signing again.');
-    const record = { key, group, intent, description, id: crypto.randomUUID(), createdAt: Date.now() };
+    const previous = read(key);
+    if (previous && !(previous.terminalRetryAllowed === true && previous.group === group && !previous.txHash &&
+        isRepeatableTerminalApproval(previous.intent) && isRepeatableTerminalApproval(intent) &&
+        ['deployment', 'sender', 'entrypoint', 'parameter', 'targetId'].every((field) => previous.intent[field] === intent[field]))) {
+      throw new Error('An approval for this action is already recorded. Check its outcome before signing again.');
+    }
+    // Wallet dismissal can race a broadcast. Keep the earliest history anchor
+    // when the operator explicitly retries the same terminal action.
+    const record = {
+      key, group, intent: previous?.intent ?? intent, description, id: crypto.randomUUID(),
+      createdAt: previous?.createdAt ?? Date.now(), ...(previous ? { repeated: true } : {}),
+    };
     storage.setItem(key, JSON.stringify(record));
     return record;
+  }
+
+  function allowTerminalRetry(record, rejectedTxHash) {
+    const current = read(record.key);
+    if (current?.id !== record.id || current.txHash !== rejectedTxHash || !isRepeatableTerminalApproval(current.intent)) return false;
+    const { txHash, ...pending } = current;
+    storage.setItem(current.key, JSON.stringify({ ...pending, terminalRetryAllowed: true }));
+    return true;
   }
 
   function attach(record, txHash) {
@@ -65,5 +84,5 @@ export function createApprovalJournal(storage) {
       .sort((a, b) => a.createdAt - b.createdAt);
   }
 
-  return { read, reserve, attach, clear, list };
+  return { read, reserve, allowTerminalRetry, attach, clear, list };
 }

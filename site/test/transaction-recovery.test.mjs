@@ -129,3 +129,16 @@ test('keeps a lost hash pending when the rejection cannot prove escrow or severa
   const redeemIntent = await saveApproval(mixed, time(15), { entrypoint: 'redeem', attached: 0n });
   assert.match((await searchApprovalHistory({ ...mixed, deployment, intent: redeemIntent })).reason, /Several identical approvals finalized/);
 });
+
+test('recovers the successful cancellation when a matching retry also finalized with rejection', async () => {
+  const entrypoint = 'cancel';
+  const parameter = '0500000000000000';
+  const fake = setup({ slots: new Map([[3, [
+    update(20, { entrypoint, parameter, attached: 0n }),
+    rejection(21, { entrypoint, parameter }),
+  ]]]) });
+  const intent = await recordApproval({
+    client: fake.client, deployment, snapshot: fake.snapshot, sender, entrypoint, parameter, attached: 0n, targetId: 5n,
+  });
+  assert.deepEqual(await searchApprovalHistory({ ...fake, deployment, intent }), { status: 'found', txHash: hexHash(20) });
+});

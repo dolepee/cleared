@@ -6,11 +6,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   AccountAddress, AccountTransactionType, BlockHash, ContractAddress, Parameter, ReceiveName,
-  TransactionExpiry, TransactionHash, buildBasicAccountSigner, convertEnergyToMicroCcd,
+  TransactionExpiry, buildBasicAccountSigner, convertEnergyToMicroCcd,
   getAccountTransactionHash, getEnergyCost, signTransaction,
 } from '@concordium/web-sdk';
 import { createBuyerActions, encodePurchaseCall, parseCcd } from '../site/buyer.mjs';
-import { createReadClient, readMandate, readSnapshot, TESTNET_GENESIS } from '../site/chain.mjs';
+import { createReadClient, readMandate, readSnapshot, recoverMandateGrant, TESTNET_GENESIS } from '../site/chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT } from '../site/deployments.mjs';
 
 const MAX_U64 = (1n << 64n) - 1n;
@@ -39,18 +39,30 @@ function publicError(error) {
 }
 
 export function createJournal(directory = defaultStateDir) {
-  const path = (id) => resolve(directory, `${DEFAULT_DEPLOYMENT.moduleRef}-${canonicalId(id)}.json`);
-  async function read(id) {
+  const path = (id, after) => resolve(directory, `${DEFAULT_DEPLOYMENT.moduleRef}-${canonicalId(id)}${after ? `-after-${after}` : ''}.json`);
+  async function readAttempt(id, after) {
     let raw;
-    try { raw = await readFile(path(id), 'utf8'); }
+    try { raw = await readFile(path(id, after), 'utf8'); }
     catch (error) { if (error.code === 'ENOENT') return null; throw new RunnerError('JOURNAL_UNAVAILABLE'); }
     let record;
     try { record = JSON.parse(raw); }
     catch { throw new RunnerError('INVALID_JOURNAL'); }
     requireThat(record?.network === 'testnet' && record.moduleRef === DEFAULT_DEPLOYMENT.moduleRef &&
       record.mandateId === id && HASH.test(record.txHash) && canonicalId(record.offerId) === record.offerId &&
-      typeof record.expiresAt === 'string' && Number.isFinite(Date.parse(record.expiresAt)), 'INVALID_JOURNAL');
+      record.previousTxHash === after && record.txHash !== after && typeof record.expiresAt === 'string' &&
+      Number.isFinite(Date.parse(record.expiresAt)), 'INVALID_JOURNAL');
     return record;
+  }
+
+  async function read(id) {
+    let latest = null;
+    const hashes = new Set();
+    for (let record = await readAttempt(id); record; record = await readAttempt(id, latest.txHash)) {
+      requireThat(!hashes.has(record.txHash), 'INVALID_JOURNAL');
+      hashes.add(record.txHash);
+      latest = record;
+    }
+    return latest;
   }
 
   async function begin(record) {
@@ -62,7 +74,7 @@ export function createJournal(directory = defaultStateDir) {
         await handle.writeFile(`${JSON.stringify(record)}\n`);
         await handle.sync();
       } finally { await handle.close(); }
-      try { await link(temporary, path(record.mandateId)); }
+      try { await link(temporary, path(record.mandateId, record.previousTxHash)); }
       catch (error) {
         if (error.code === 'EEXIST') return false;
         throw error;
@@ -105,9 +117,11 @@ function chainOperations(client) {
   return {
     ...buyer,
     async read(id) {
-      const anchor = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
-      return readMandate(id, { client, block: anchor.block, deployment: DEFAULT_DEPLOYMENT.id });
+      const snapshot = await readSnapshot({ client, deployment: DEFAULT_DEPLOYMENT.id });
+      const record = await readMandate(id, { client, block: snapshot.block, deployment: DEFAULT_DEPLOYMENT.id });
+      return { record, snapshot };
     },
+    recoverGrant: (record, snapshot) => recoverMandateGrant(record, { client, snapshot }),
     async selectedChain() {
       return BlockHash.toHexString((await client.getConsensusStatus()).genesisBlock);
     },
@@ -176,20 +190,34 @@ async function reconcile(record, ops, wait, attempts) {
   return { ...outcome, status: 'uncertain', reason: 'FINALITY_NOT_CONFIRMED' };
 }
 
-export async function runMandate({ mandate: id, execute = false, signerPath, maxFee }, {
+export async function runMandate({ mandate: id, execute = false, retry = false, signerPath, maxFee, offerIds }, {
   client = createReadClient(), ops = chainOperations(client), journal = createJournal(), prepare = transaction,
   now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = PURCHASE_DEPLOYMENT?.purchaseIndex === true,
 } = {}) {
   const mandateId = canonicalId(id);
   requireThat(DEFAULT_DEPLOYMENT.buyerAuthority, 'BUYER_AUTHORITY_DEPLOYMENT_REQUIRED');
+  requireThat(!retry || execute, 'RETRY_REQUIRES_EXECUTION');
   const prior = await journal.read(mandateId);
-  if (prior) return reconcile(prior, ops, wait, 1);
-  requireThat(await ops.selectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK');
+  if (!prior) requireThat(!retry, 'NO_PRIOR_ATTEMPT');
+  const outcome = prior && await reconcile(prior, ops, wait, 1);
+  const pastExpiry = outcome?.reason === 'FINALITY_NOT_CONFIRMED' && now() > Date.parse(prior.expiresAt);
+  if (outcome && outcome.status !== 'rejected' && !pastExpiry) return outcome;
 
-  const record = await ops.read(mandateId);
+  requireThat(await ops.selectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK');
+  const { record, snapshot } = await ops.read(mandateId);
   requireThat(record, 'MANDATE_NOT_FOUND');
-  if (record.redeemedOffer !== null) return { status: 'already_redeemed', mandateId, offerId: record.redeemedOffer };
+  if (record.redeemedOffer !== null) {
+    const grant = await ops.recoverGrant(record, snapshot);
+    return { status: 'already_redeemed', mandateId, offerId: grant.offerId, txHash: grant.tx, blockHash: grant.blockHash,
+      releasePath: `/workspace/?view=release&tx=${grant.tx}` };
+  }
   if (record.refunded) return { status: 'returned', mandateId };
+  if (outcome) {
+    if (pastExpiry && snapshot.blockTimeMs <= Date.parse(prior.expiresAt)) return outcome;
+    const retryAvailable = Number(record.redeemBy) > Math.max(now(), snapshot.blockTimeMs);
+    if (!retry || !retryAvailable) return { ...outcome, status: pastExpiry ? 'expired' : 'rejected',
+      reason: pastExpiry ? 'SIGNED_ATTEMPT_EXPIRED' : outcome.reason, retryAvailable };
+  }
 
   const wallet = {
     getSelectedChain: () => ops.selectedChain(),
@@ -202,10 +230,11 @@ export async function runMandate({ mandate: id, execute = false, signerPath, max
       const maxFeeMicroCcd = parseCcd(maxFee);
       requireThat(maxFeeMicroCcd > 0n, 'NETWORK_FEE_BUDGET_REQUIRED');
       const signed = await prepare({ client, account: address, mandate: record, payload, params, signerPath, maxFeeMicroCcd, now });
-      requireThat(HASH.test(signed.hash), 'INVALID_SIGNED_TRANSACTION');
+      requireThat(HASH.test(signed.hash) && signed.hash !== prior?.txHash, 'INVALID_SIGNED_TRANSACTION');
       const submission = {
         network: 'testnet', moduleRef: DEFAULT_DEPLOYMENT.moduleRef, mandateId, offerId,
         txHash: signed.hash, expiresAt: signed.expiresAt,
+        ...(prior && { previousTxHash: prior.txHash }),
         maximumFeeAtQuoteMicroCcd: signed.maximumFeeAtQuoteMicroCcd,
       };
       // Claim before broadcasting so a second process or timeout can only
@@ -217,7 +246,7 @@ export async function runMandate({ mandate: id, execute = false, signerPath, max
     },
   };
   try {
-    await ops.redeem({ wallet, account: record.agent, mandateId });
+    await ops.redeem({ wallet, account: record.agent, mandateId, offerIds });
   } catch (error) {
     if (error instanceof Planned) return {
       status: 'ready', mandateId, offerId: error.offerId, delegate: record.agent, capMicroCcd: record.maxPrice,
@@ -230,21 +259,22 @@ export async function runMandate({ mandate: id, execute = false, signerPath, max
   return reconcile(submission, ops, wait, finalityChecks);
 }
 
-const help = 'Usage: node scripts/exercise-mandate.mjs --mandate <ID> [--execute --signer <private JSON path> --max-fee-ccd <test CCD>]';
+const help = 'Usage: node scripts/exercise-mandate.mjs --mandate <ID> [--offer-id <ID> ...] [--execute --signer <private JSON path> --max-fee-ccd <test CCD> [--retry]]';
 
 async function main() {
   const { values } = parseArgs({ options: {
     mandate: { type: 'string' }, execute: { type: 'boolean' }, signer: { type: 'string' },
+    'offer-id': { type: 'string', multiple: true }, retry: { type: 'boolean' },
     'max-fee-ccd': { type: 'string' }, help: { type: 'boolean' },
   } });
   if (values.help) { console.log(help); return; }
   requireThat(!values.signer || values.execute, 'SIGNER_ONLY_FOR_EXECUTION');
   if (values.execute) requireThat(values.signer, 'SIGNER_REQUIRED');
   const outcome = await runMandate({ mandate: values.mandate, execute: values.execute, signerPath: values.signer,
-    maxFee: values['max-fee-ccd'] });
+    maxFee: values['max-fee-ccd'], retry: values.retry, offerIds: values['offer-id'] });
   console.log(JSON.stringify(outcome));
   if (outcome.status === 'uncertain') process.exitCode = 2;
-  if (outcome.status === 'rejected') process.exitCode = 1;
+  if (outcome.status === 'rejected' || outcome.status === 'expired') process.exitCode = 1;
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

@@ -225,6 +225,7 @@ export async function readSnapshot({ block, client = createReadClient(), deploym
     hash: BlockHash.toHexString(snapshot.blockHash),
     parentHash: BlockHash.toHexString(snapshot.blockParent),
     blockTimeMs: snapshot.blockSlotTime.getTime(),
+    blockHeight: snapshot.blockHeight,
     deployment: pin.id,
   };
 }
@@ -292,6 +293,46 @@ export async function readMandate(id, options = {}) {
   };
   record.finish();
   return mandate;
+}
+
+export async function recoverMandateGrant(mandate, { client, snapshot }) {
+  const pin = deploymentById(snapshot.deployment);
+  ensure(mandate.deployment === pin.id && mandate.redeemedOffer !== null && !mandate.refunded,
+    'INVALID_PROOF', 'The finalized mandate has no settled grant.');
+  const mandateId = BigInt(mandate.id);
+  const offerId = BigInt(mandate.redeemedOffer);
+  const bytes = await readSlot('cleared.getGrant', offerId, { client, block: snapshot.block }, pin);
+  ensure(bytes, 'INVALID_PROOF', 'The settled mandate has no matching grant.');
+  const grant = decodeGrant(bytes, pin);
+  const agent = AccountAddress.fromBase58(mandate.agent);
+  ensure(grant.mandateId === mandateId && grant.offerId === offerId && AccountAddress.equals(grant.agent, agent),
+    'INVALID_PROOF', 'The finalized grant belongs to a different mandate.');
+
+  // granted_at is the contract's block slot time. Look up that finalized
+  // block instead of scanning transactions across the delegate's history.
+  const time = new Date(Number(grant.grantedAt));
+  const block = await query(() => client.findFirstFinalizedBlockNoLaterThan(time, 0n, snapshot.blockHeight));
+  ensure(block?.finalized && +block.blockSlotTime === +time, 'RECOVERY_UNAVAILABLE',
+    'The node could not locate the finalized settlement block.');
+  const parameter = toHex(concatenate([u64(mandateId), u64(offerId)]));
+  const tx = await query(async () => {
+    for await (const summary of client.getBlockTransactionEvents(block.blockHash)) {
+      if (summary?.type !== 'accountTransaction' || summary.transactionType !== 'update' ||
+        !AccountAddress.equals(summary.sender, agent)) continue;
+      const redeem = summary.events?.find((event) => event?.tag === 'Updated' &&
+        ContractAddress.equals(event.address, pin.contract) && ReceiveName.toString(event.receiveName) === 'cleared.redeem' &&
+        event.instigator?.type === 'AddressAccount' && AccountAddress.equals(event.instigator.address, agent) &&
+        Parameter.toHexString(event.message) === parameter);
+      if (redeem) return TransactionHash.toHexString(summary.hash);
+    }
+    return null;
+  });
+  ensure(tx, 'RECOVERY_UNAVAILABLE', 'The settlement transaction is missing from the finalized block.');
+  const verified = await getFinalizedGrant(tx, { client });
+  ensure(verified.deployment === pin.id && verified.mandateId === mandate.id && verified.offerId === mandate.redeemedOffer &&
+    verified.blockHash === BlockHash.toHexString(block.blockHash), 'INVALID_PROOF',
+    'The recovered transaction does not prove this mandate settlement.');
+  return verified;
 }
 
 // The proof is fetched from the testnet node. Its chain, contract and module are

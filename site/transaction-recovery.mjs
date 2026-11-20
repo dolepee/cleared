@@ -22,6 +22,12 @@ function requireThat(condition, code, message) {
   if (!condition) throw new RecoveryError(code, message);
 }
 
+export function isRepeatableTerminalApproval(intent) {
+  return ['cancel', 'refund', 'revokeOffer'].includes(intent.kind) &&
+    intent.entrypoint === intent.kind && intent.amountMicroCcd === '0' &&
+    UNSIGNED.test(intent.targetId ?? '') && HEX.test(intent.parameter) && intent.parameter.length === 16;
+}
+
 export async function recordApproval({ client, deployment, snapshot, sender, entrypoint, parameter, attached, targetId, expiresAtMs }) {
   const account = AccountAddress.fromBase58(sender);
   const info = await client.getAccountInfo(account, snapshot.block);
@@ -137,6 +143,7 @@ export async function searchApprovalHistory({ client, deployment, intent, latest
   let after = anchor.blockHeight;
   let nonce = recordedNonce;
   const matches = [];
+  const successes = [];
   while (nonce < headNonce) {
     const block = await findNextSenderBlock({ client, account, after, head, nonce });
     const nextNonce = await accountNonce(client, account, block);
@@ -147,7 +154,11 @@ export async function searchApprovalHistory({ client, deployment, intent, latest
       if (typeof summary?.transactionType !== 'string' || !summary.sender ||
         !AccountAddress.isAlias(summary.sender, account)) continue;
       seen += 1n;
-      if (matchesApproval(summary, intent, deployment) || matchesRejectedHistory(summary, intent, deployment)) {
+      if (matchesApproval(summary, intent, deployment)) {
+        const hash = TransactionHash.toHexString(summary.hash);
+        matches.push(hash);
+        successes.push(hash);
+      } else if (matchesRejectedHistory(summary, intent, deployment)) {
         matches.push(TransactionHash.toHexString(summary.hash));
       }
     }
@@ -157,6 +168,9 @@ export async function searchApprovalHistory({ client, deployment, intent, latest
   }
 
   if (matches.length === 1) return { status: 'found', txHash: matches[0] };
+  if (isRepeatableTerminalApproval(intent) && successes.length === 1) {
+    return { status: 'found', txHash: successes[0] };
+  }
   if (matches.length > 1) {
     return { status: 'pending', reason: 'Several identical approvals finalized. Supply the transaction reference from your wallet.' };
   }

@@ -45,7 +45,9 @@ node scripts/exercise-mandate.mjs --mandate "$CLEARED_MANDATE_ID" --execute \
   --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "$CLEARED_AGENT_FEE_BUDGET_CCD"
 ```
 
-The operator compares maximum transaction energy against the explicit fee budget at finalized exchange rates. The licence escrow is separate. It records the signed hash before sending and returns the brand verification path after finality. A repeat run checks the existing hash without resubmitting.
+The operator compares maximum transaction energy against the explicit fee budget at finalized exchange rates. The licence escrow is separate. For a large catalogue, pass `--offer-id <ID>` for each candidate to compare. The runner checks every candidate against the on-chain mandate.
+
+The runner records the signed hash before sending and returns the brand verification path after finality. A repeat run checks the recorded hash without broadcasting. If the attempt was finalized as rejected or a later finalized block proves it expired with unused escrow, the runner reports whether a retry is available. Add `--retry` to the explicit execution command to authorize one further attempt, subject to the same fee budget. A settled mandate can recover its transaction and brand link from Concordium without the local journal.
 
 ## Repository layout
 
