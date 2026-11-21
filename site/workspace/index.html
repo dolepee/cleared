@@ -67,7 +67,9 @@
               <label class="field">Delegate account <input name="delegate" required autocomplete="off" spellcheck="false" placeholder="Agent’s Concordium testnet address"><small>This account can exercise the mandate once. The agency funds the cap and receives unused escrow.</small></label>
               <label class="field" id="buyer-token-field" hidden>Buyer’s registry agent ID <input name="buyerTokenId" inputmode="numeric" pattern="[0-9]+"><small>The agency must own this active agent, with the delegate set as its registered wallet.</small></label>
             </fieldset>
-            <div class="actions"><button type="submit" class="button button-dark">Authorize in wallet</button></div>
+            <div class="actions"><button type="submit" class="button button-outline">Check funding cost</button></div>
+            <dl id="funding-cost" class="records" hidden></dl>
+            <div class="actions"><button id="approve-funding" type="button" class="button button-dark" hidden>Authorize in wallet</button></div>
           </form>
         </div>
       </div>

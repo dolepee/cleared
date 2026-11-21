@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { AccountAddress, BlockHash, CcdAmount, ContractAddress, ModuleReference, Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash } from '@concordium/web-sdk';
+import {
+  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractAddress, Energy, ModuleReference, Parameter,
+  ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getEnergyCost,
+} from '@concordium/web-sdk';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { LEGACY_V2_DEPLOYMENT, PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
 import { buildTerms, connectWallet, createBuyerActions, encodePurchaseCall, parseCcd, rankOffers, validateBrief } from '../buyer.mjs';
@@ -140,6 +143,12 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
   const grantBlocks = [];
   let indexedTerms = terms;
   let wrongSettlement = false;
+  let available = cap + 1_000_000n;
+  let fundingEnergy = 7609n;
+  let simulationFails = false;
+  let nonceFinal = true;
+  let fundingSimulations = 0;
+  let walletEnergy;
   const success = (bytes) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(bytes) });
   const settlement = () => ({
     type: 'accountTransaction', transactionType: 'update', hash: TransactionHash.fromHexString(redemptionTx), cost: 1n,
@@ -162,7 +171,23 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
     async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
     async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(deployment.moduleRef) }; },
     async getBlockInfo() { return { blockHash: hash, blockParent: settlementBlock, blockSlotTime: new Date(now), blockHeight: 8n, finalized: true }; },
-    async getAccountInfo(account) { return { accountAddress: account }; },
+    async getAccountInfo(account, atBlock) {
+      assert.ok(BlockHash.equals(atBlock, hash));
+      return {
+        accountAddress: account, accountNonce: SequenceNumber.create(1), accountThreshold: 1,
+        accountAmount: CcdAmount.fromCcd(100), accountAvailableBalance: CcdAmount.fromMicroCcd(available),
+        accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey: 'aa'.repeat(32) } } } } } } },
+      };
+    },
+    async getBlockChainParameters(atBlock) {
+      assert.ok(BlockHash.equals(atBlock, hash));
+      return { euroPerEnergy: { numerator: 1n, denominator: 1n }, microGTUPerEuro: { numerator: 1n, denominator: 1n },
+        blockEnergyLimit: Energy.create(1_000_000n) };
+    },
+    async getNextAccountNonce(account) {
+      assert.equal(AccountAddress.toBase58(account), principal);
+      return { nonce: SequenceNumber.create(1), allFinal: nonceFinal };
+    },
     async findFirstFinalizedBlockNoLaterThan(time, start, end) {
       assert.deepEqual([+time, start, end], [settlementTime, 0n, 8n]);
       return { blockHash: settlementBlock, blockSlotTime: time, finalized: true };
@@ -175,9 +200,18 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
       assert.equal(TransactionHash.toHexString(hash), redemptionTx);
       return { status: 'finalized', outcome: { blockHash: settlementBlock, summary: settlement() } };
     },
-    async invokeContract({ contract, method, parameter }, block) {
+    async invokeContract({ contract, method, parameter, invoker, amount }, block) {
       const name = ReceiveName.toString(method);
       assert.ok(BlockHash.equals(block, hash) || BlockHash.equals(block, settlementBlock));
+      if (name === 'cleared.createMandate') {
+        assert.ok(ContractAddress.equals(contract, deployment.contract) && BlockHash.equals(block, hash));
+        assert.equal(AccountAddress.toBase58(invoker), principal);
+        assert.equal(amount.microCcdAmount, cap);
+        assert.deepEqual(Buffer.from(Parameter.toBuffer(parameter)),
+          Buffer.concat([terms, bytesOf(delegate), u64(deadline), u64(buyerId), u64(nonce)]));
+        fundingSimulations += 1;
+        return simulationFails ? { tag: 'failure' } : { tag: 'success', usedEnergy: Energy.create(fundingEnergy) };
+      }
       if (name === 'cleared.getRegistry') return success(Buffer.concat([u64(TESTNET_REGISTRY.index), u64(TESTNET_REGISTRY.subindex)]));
       if (name === 'cleared.getMandateByPurchase') {
         indexQueries += 1;
@@ -217,6 +251,7 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
       requested.push([account, entrypoint, payload.amount.microCcdAmount]);
       if (entrypoint === 'cleared.createMandate') {
         assert.deepEqual(params.buyer, { token_id: buyerId, wallet_nonce: nonce });
+        walletEnergy = payload.maxContractExecutionEnergy.value;
         mandate = mandateBytes();
       } else {
         assert.deepEqual(params, [0n, BigInt(knownOffer)]);
@@ -285,7 +320,57 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
   await assert.rejects(buyer.plan(brief), { code: 'DISCOVERY_LIMIT' });
   const plan = await buyer.plan(brief, { offerIds: [knownOffer] });
   assert.equal(plan.selected.id, knownOffer);
-  await buyer.fundMandate({ wallet, account: principal, delegate, buyerTokenId: buyerId, brief, plan, redeemBy: deadline });
+  const funding = { wallet, account: principal, delegate, buyerTokenId: buyerId, brief, plan, redeemBy: deadline };
+  await t.test('quotes exact payable funding, rechecks the fee and passes the bounded allowance to the wallet', async () => {
+    const quote = await buyer.quoteMandateFunding(funding);
+    const message = Parameter.fromBuffer(Buffer.concat([terms, bytesOf(delegate), u64(deadline), u64(buyerId), u64(nonce)]));
+    const feeEnergy = (limit) => getEnergyCost(AccountTransactionType.Update, {
+      address: deployment.contract, receiveName: ReceiveName.fromString('cleared.createMandate'),
+      amount: CcdAmount.fromMicroCcd(cap), message, maxContractExecutionEnergy: Energy.create(limit),
+    }, 1n).value;
+    assert.equal(quote.maxExecutionEnergy, '9131');
+    assert.equal(quote.expectedFeeMicroCcd, feeEnergy(fundingEnergy).toString());
+    assert.equal(quote.feeMicroCcd, feeEnergy(9131n).toString());
+    assert.equal(quote.requiredMicroCcd, (cap + feeEnergy(9131n)).toString());
+    assert.equal(quote.availableMicroCcd, available.toString());
+    assert.equal(quote.canAfford, true);
+    assert.equal(quote.blockHash, BlockHash.toHexString(hash));
+    assert.equal(quote.redeemBy, String(deadline));
+    assert.equal(fundingSimulations, 1);
+
+    const reviewed = { ...funding, maxFundingFeeMicroCcd: quote.feeMicroCcd };
+    const beforeApproval = () => assert.fail('an invalid preflight must not reserve a wallet request');
+    fundingEnergy += 100n;
+    await assert.rejects(buyer.fundMandate({ ...reviewed, beforeApproval }), { code: 'FUNDING_FEE_CHANGED' });
+    fundingEnergy -= 100n;
+    available = BigInt(quote.requiredMicroCcd) - 1n;
+    assert.equal((await buyer.quoteMandateFunding(funding)).canAfford, false);
+    await assert.rejects(buyer.fundMandate({ ...reviewed, beforeApproval }), { code: 'AGENCY_INSUFFICIENT_BALANCE' });
+    available += 1n;
+    simulationFails = true;
+    await assert.rejects(buyer.fundMandate({ ...reviewed, beforeApproval }), { code: 'FUNDING_SIMULATION_REJECTED' });
+    simulationFails = false;
+    nonceFinal = false;
+    await assert.rejects(buyer.fundMandate({ ...reviewed, beforeApproval }), { code: 'AGENCY_NONCE_NOT_FINAL' });
+    nonceFinal = true;
+    assert.deepEqual(requested, []);
+
+    let switchedNetwork = false;
+    await assert.rejects(buyer.fundMandate({
+      ...reviewed, wallet: { ...wallet, getSelectedChain: async () => switchedNetwork ? 'mainnet' : TESTNET_GENESIS },
+      beforeApproval() { switchedNetwork = true; },
+    }), (error) => error.code === 'WALLET_NOT_REQUESTED' && error.cause?.code === 'WRONG_NETWORK');
+    assert.deepEqual(requested, []);
+
+    const result = await buyer.fundMandate(reviewed);
+    assert.equal(result.txHash, txHash);
+    assert.equal(walletEnergy, BigInt(quote.maxExecutionEnergy));
+    assert.deepEqual(requested, [[principal, 'cleared.createMandate', cap]]);
+    requested.length = 0;
+    mandate = undefined;
+  });
+  await buyer.fundMandate(funding);
+  assert.equal(walletEnergy, 20_000n);
   const redeem = { wallet, account: delegate, mandateId: '0' };
   await assert.rejects(buyer.redeem(redeem), { code: 'DISCOVERY_LIMIT' });
   await assert.rejects(buyer.redeem({ ...redeem, offerIds: ['255'] }), { code: 'NO_MATCH' });
@@ -448,7 +533,7 @@ test('persists exact approval before signing and recovers a funded mandate after
       beforeSend() {
         if (!current) throw changed;
       },
-    }), (error) => error === changed);
+    }), (error) => error.code === 'WALLET_NOT_REQUESTED' && error.cause === changed);
     assert.equal(JSON.parse(journal).kind, 'mandate');
     assert.equal(walletPrompts, 0);
     assert.equal(mandateBytes, undefined);
