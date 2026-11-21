@@ -971,11 +971,20 @@ function attachCompositionPurchases(packet, input) {
 }
 
 async function compositionInputs(input) {
-  if (input.mediaMode === 'archive') {
-    const data = await openCompositionPackage(input.archive);
-    return { ...data, packet: attachCompositionPurchases(data.packet, input) };
+  if (input.mediaMode === 'files') {
+    return { packet: await compositionPacket(input), file: input.file, video: input.video, audio: input.audio };
   }
-  return { packet: await compositionPacket(input), file: input.file, video: input.video, audio: input.audio };
+  const archive = await openCompositionPackage(input.archive);
+  const hasSources = Boolean(archive.video && archive.audio);
+  if (!hasSources && input.mediaMode === 'archive') {
+    throw new Error('This ZIP contains the cut and receipt. Choose Cut and receipt ZIP and attach both source tracks.');
+  }
+  if (hasSources && input.mediaMode === 'handoff') {
+    throw new Error('This ZIP already contains both source tracks. Choose Release ZIP with sources.');
+  }
+  const { file, packet } = archive;
+  const { video, audio } = hasSources ? archive : input;
+  return { file, packet: attachCompositionPurchases(packet, input), video, audio };
 }
 
 function priceSourceOptions(request, maxSpend, offerIds) {
@@ -994,9 +1003,12 @@ function showCompositionDecision(result) {
 }
 
 function syncCompositionInput() {
-  const archive = compositionForm.elements.mediaMode.value === 'archive';
-  byId('composition-archive-input').hidden = !archive;
-  byId('composition-file-inputs').hidden = archive;
+  const mode = compositionForm.elements.mediaMode.value;
+  byId('composition-archive-input').hidden = mode === 'files';
+  byId('composition-cut-input').hidden = mode !== 'files';
+  byId('composition-handoff-help').hidden = mode !== 'handoff';
+  byId('composition-source-inputs').hidden = mode === 'archive';
+  byId('composition-file-inputs').hidden = mode !== 'files';
 }
 
 syncCompositionInput();
@@ -1039,7 +1051,7 @@ handleForm('composition-form', 'composition-status', async (form) => {
 
 for (const [id, createPackage, filename, message] of [
   ['composition-download', packageCompositionRelease, 'cleared-verified-release.zip', 'Downloaded the cut, its receipt and both source tracks.'],
-  ['composition-handoff', packageCompositionHandoff, 'cleared-cut-and-receipt.zip', 'Downloaded the finished cut and its receipt. The original tracks stay with you.'],
+  ['composition-handoff', packageCompositionHandoff, 'cleared-cut-and-receipt.zip', 'Downloaded the finished cut and its receipt.'],
 ]) {
   const control = byId(id);
   control.addEventListener('click', action(control, 'composition-status', async () => {
@@ -1255,7 +1267,7 @@ saveRevision.addEventListener('click', action(saveRevision, 'revision-status', a
   const id = enteredProjectId();
   const previous = activeCampaign;
   const expected = componentExpectations(input);
-  const fromArchive = input.mediaMode === 'archive' ? await compositionInputs(input) : null;
+  const fromArchive = input.mediaMode === 'files' ? null : await compositionInputs(input);
   const packet = fromArchive?.packet ?? await parseEvidenceAttachment(input.packet);
   if (!fromArchive && packet && (input.recipe || input.videoApproval || input.audioApproval)) {
     throw new Error('Choose one set of permission records before saving.');

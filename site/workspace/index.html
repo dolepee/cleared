@@ -279,16 +279,19 @@
           </fieldset>
           <fieldset>
             <legend>Delivered cut and evidence</legend>
-            <label class="field">Attach evidence as <select name="mediaMode"><option value="files">Separate files</option><option value="archive">Release package ZIP</option></select></label>
+            <label class="field">Attach evidence as <select name="mediaMode"><option value="files">Separate files</option><option value="archive">Release ZIP with sources</option><option value="handoff">Cut and receipt ZIP</option></select></label>
             <div id="composition-archive-input" hidden>
-              <label class="field">Release package ZIP <input name="archive" type="file" accept="application/zip,.zip" aria-describedby="composition-archive-help"><small id="composition-archive-help">Use a ZIP with both source tracks. If you received only the cut and receipt, extract those files and choose Separate files.</small></label>
+              <label class="field">Cleared ZIP <input name="archive" type="file" accept="application/zip,.zip"></label>
+            </div>
+            <div id="composition-cut-input">
+              <label class="field">Delivered MP4 <input name="file" type="file" accept="video/mp4,.mp4"></label>
+            </div>
+            <p class="muted" id="composition-handoff-help" hidden>Add the exact picture and soundtrack files used to make this cut.</p>
+            <div class="fields" id="composition-source-inputs">
+              <label class="field">Original picture MP4 <input name="video" type="file" accept="video/mp4,.mp4"></label>
+              <label class="field">Original soundtrack <input name="audio" type="file" accept="audio/mp4,.m4a,.mp4"></label>
             </div>
             <div id="composition-file-inputs">
-              <label class="field">Delivered MP4 <input name="file" type="file" accept="video/mp4,.mp4"></label>
-              <div class="fields">
-                <label class="field">Original picture MP4 <input name="video" type="file" accept="video/mp4,.mp4"></label>
-                <label class="field">Original soundtrack <input name="audio" type="file" accept="audio/mp4,.m4a,.mp4"></label>
-              </div>
               <label class="field">Composition receipt JSON <input name="packet" type="file" accept="application/json,.json"></label>
               <details class="evidence-options">
                 <summary>Use an assembly record and individual permissions</summary>
@@ -329,10 +332,11 @@
         <div id="composition-result" hidden>
           <dl class="records" id="composition-details"></dl>
           <video class="release-video" id="composition-player" controls playsinline preload="metadata" aria-label="Verified revised MP4"></video>
-          <div class="actions"><button class="button button-dark" id="composition-handoff" type="button" aria-describedby="composition-handoff-contents">Download cut and receipt</button></div>
-          <p class="muted" id="composition-handoff-contents">Contains the finished MP4 and its receipt. To verify the edit, the brand must extract them and attach both exact source tracks in Separate files.</p>
-          <div class="actions"><button class="button button-outline" id="composition-download" type="button" aria-describedby="composition-package-contents">Download with both source tracks</button></div>
-          <p class="muted" id="composition-package-contents">Contains the finished MP4, its receipt, and the two exact source files used in this cut. Share only with someone allowed to receive both sources.</p>
+          <p class="muted" id="composition-delivery">The receipt records each source’s usage permission. Check separately that the brand may receive any source files you send. For paid permissions, the receipt links to public licence amounts.</p>
+          <div class="actions"><button class="button button-dark" id="composition-handoff" type="button" aria-describedby="composition-handoff-contents composition-delivery">Download cut and receipt</button></div>
+          <p class="muted" id="composition-handoff-contents">Contains the finished MP4 and its receipt. The brand adds both exact source tracks separately to verify the cut.</p>
+          <div class="actions"><button class="button button-outline" id="composition-download" type="button" aria-describedby="composition-package-contents composition-delivery">Download with both source tracks</button></div>
+          <p class="muted" id="composition-package-contents">Contains the finished MP4, its receipt and both exact source files.</p>
         </div>
         <div class="well">
           <h3>Campaign history</h3>

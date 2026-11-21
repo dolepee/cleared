@@ -12,17 +12,25 @@ const maxReceipt = 256 * 1024;
 const compositionNames = {
   file: 'campaign.mp4', video: 'picture.mp4', audio: 'soundtrack-original.mp4', packet: 'cleared-composition-receipt.json',
 };
-const compositionEntries = new Map(Object.entries(compositionNames).map(([role, name]) => [name, role]));
 const mediaRoles = ['file', 'video', 'audio'];
-const entryCount = compositionEntries.size;
 const localHeaderBytes = 30;
 const directoryHeaderBytes = 46;
 const endRecordBytes = 22;
-const nameBytes = Object.values(compositionNames).reduce((total, name) => total + name.length, 0);
-const directoryBytes = entryCount * directoryHeaderBytes + nameBytes;
-const archiveOverhead = entryCount * localHeaderBytes + nameBytes + directoryBytes + endRecordBytes;
-export const MAX_COMPOSITION_PACKAGE_BYTES = maxSources + maxCut + maxReceipt + archiveOverhead;
 const decoder = new TextDecoder();
+
+function compositionLayout(roles, maxMediaBytes) {
+  const entries = new Map([...roles, 'packet'].map((role) => [compositionNames[role], role]));
+  const nameBytes = [...entries.keys()].reduce((total, name) => total + name.length, 0);
+  const directoryBytes = entries.size * directoryHeaderBytes + nameBytes;
+  const archiveOverhead = entries.size * localHeaderBytes + nameBytes + directoryBytes + endRecordBytes;
+  return { entries, roles, directoryBytes, minimum: archiveOverhead + entries.size,
+    maximum: archiveOverhead + maxMediaBytes + maxReceipt };
+}
+
+const fullLayout = compositionLayout(mediaRoles, maxSources + maxCut);
+const handoffLayout = compositionLayout(['file'], maxCut);
+const layouts = new Map([fullLayout, handoffLayout].map((layout) => [layout.entries.size, layout]));
+export const MAX_COMPOSITION_PACKAGE_BYTES = fullLayout.maximum;
 
 function packageBytes(media, record, recordName) {
   const files = { 'campaign.mp4': media, [recordName]: strToU8(JSON.stringify(record, null, 2)) };
@@ -128,18 +136,21 @@ function archiveName(view, start, length) {
 }
 
 export async function openCompositionPackage(blob) {
-  ensure(blob instanceof Blob && blob.size >= archiveOverhead + entryCount && blob.size <= MAX_COMPOSITION_PACKAGE_BYTES,
+  ensure(blob instanceof Blob && blob.size >= handoffLayout.minimum && blob.size <= MAX_COMPOSITION_PACKAGE_BYTES,
     'INVALID_PACKAGE', 'Choose a Cleared package under the supported media and receipt limits.');
   const footerOffset = blob.size - endRecordBytes;
   const end = await archiveView(blob, footerOffset, endRecordBytes);
   const directoryOffset = end.getUint32(16, true);
-  ensure(end.getUint32(0, true) === 0x06054b50 && end.getUint32(4, true) === 0 &&
-    end.getUint16(8, true) === entryCount && end.getUint16(10, true) === entryCount &&
-    end.getUint32(12, true) === directoryBytes && directoryOffset + directoryBytes === footerOffset &&
+  const entryCount = end.getUint16(10, true);
+  const layout = layouts.get(entryCount);
+  ensure(layout && end.getUint32(0, true) === 0x06054b50 && end.getUint32(4, true) === 0 &&
+    end.getUint16(8, true) === entryCount && blob.size >= layout.minimum && blob.size <= layout.maximum &&
+    end.getUint32(12, true) === layout.directoryBytes && directoryOffset + layout.directoryBytes === footerOffset &&
     end.getUint16(20, true) === 0, 'INVALID_PACKAGE', 'The ZIP has an invalid composition directory.');
 
   // Cleared emits a fixed ZIP32 layout with stored entries and no extras. Read
   // only the bounded headers before taking views of any entry. No inflater runs.
+  const { directoryBytes } = layout;
   const directory = await archiveView(blob, directoryOffset, directoryBytes);
   let cursor = 0;
   const entries = new Map();
@@ -155,7 +166,7 @@ export async function openCompositionPackage(blob) {
       directory.getUint32(cursor + 38, true) === 0,
     'INVALID_PACKAGE', 'The ZIP contains an unsupported, compressed or empty entry.');
     const name = archiveName(directory, nameStart, nameLength);
-    const role = compositionEntries.get(name);
+    const role = layout.entries.get(name);
     ensure(role && nameLength === name.length && !entries.has(role), 'INVALID_PACKAGE',
       'The ZIP contains an unexpected or duplicate file.');
     entries.set(role, { role, name, size, crc: directory.getUint32(cursor + 16, true), offset: directory.getUint32(cursor + 42, true) });
@@ -163,7 +174,8 @@ export async function openCompositionPackage(blob) {
   }
   ensure(cursor === directoryBytes && entries.get('packet').size <= maxReceipt,
     'INVALID_PACKAGE', 'The ZIP receipt exceeds its size limit or the directory contains extra data.');
-  checkMediaSizes(Object.fromEntries(mediaRoles.map((role) => [role, entries.get(role).size])));
+  if (layout === fullLayout) checkMediaSizes(Object.fromEntries(mediaRoles.map((role) => [role, entries.get(role).size])));
+  else ensure(entries.get('file').size <= maxCut, 'INVALID_PACKAGE', 'Use a delivered cut up to 68 MiB.');
 
   const extracted = {};
   let localCursor = 0;
@@ -182,9 +194,9 @@ export async function openCompositionPackage(blob) {
     extracted[entry.role] = blob.slice(start, end);
     localCursor = end;
   }
-  ensure(localCursor === directoryOffset, 'INVALID_PACKAGE', 'The ZIP contains data outside the four composition files.');
+  ensure(localCursor === directoryOffset, 'INVALID_PACKAGE', 'The ZIP contains data outside the composition files.');
   const packet = compositionReceipt(await parseEvidenceAttachment(extracted.packet));
-  const media = Object.fromEntries(mediaRoles.map((role) => [role,
+  const media = Object.fromEntries(layout.roles.map((role) => [role,
     new File([extracted[role]], compositionNames[role], { type: 'video/mp4' })]));
   return { ...media, packet };
 }
