@@ -7,30 +7,34 @@ const roleKey = (role) => 'cleared.registry.owner/1/' + role;
 
 function readAttempt(owner) {
   if (!accountAddress.test(owner)) return null;
+  let raw;
+  try { raw = localStorage.getItem(attemptKey(owner)); }
+  catch { badInput('Enable local browser storage to check pending registry approvals.'); }
+  if (raw == null) return null;
   try {
-    const saved = JSON.parse(localStorage.getItem(attemptKey(owner)));
-    if (saved?.owner !== owner || !['register', 'bind'].includes(saved.kind) ||
-        (saved.txHash != null && !transactionHash.test(saved.txHash))) return null;
-    return saved;
-  } catch { return null; }
+    const saved = JSON.parse(raw);
+    if (saved?.owner === owner && ['register', 'bind'].includes(saved.kind) &&
+        (saved.txHash == null || transactionHash.test(saved.txHash))) return saved;
+  } catch { /* A malformed reservation still needs to be resolved. */ }
+  badInput('The saved registry approval cannot be read. Check its transaction in wallet activity.');
 }
 
-function writeAttempt(role, attempt) {
+function writeAttempt(attempt) {
   try { localStorage.setItem(attemptKey(attempt.owner), JSON.stringify(attempt)); }
   catch { return false; }
-  try { sessionStorage.setItem(roleKey(role), attempt.owner); }
-  catch { /* The public attempt can still be looked up by the connected account. */ }
   return true;
 }
 
 function readRoleAttempt(role) {
-  try { return readAttempt(sessionStorage.getItem(roleKey(role))); }
+  let owner;
+  try { owner = sessionStorage.getItem(roleKey(role)); }
   catch { return null; }
+  return readAttempt(owner);
 }
 
 function clearAttempt(owner) {
   try { localStorage.removeItem(attemptKey(owner)); }
-  catch { /* The finalized transaction remains available from the wallet. */ }
+  catch { badInput('Enable local browser storage to clear the resolved registry approval.'); }
 }
 
 function withOwnerLock(owner, work) {
@@ -72,7 +76,7 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
   let busy = false;
   let agent;
   let quote;
-  let attempt = readRoleAttempt(role);
+  let pendingOwner;
 
   function notice(message, error = false) {
     const status = section('status');
@@ -129,10 +133,16 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     reference.append(link);
   }
 
-  function remember(next, restoreFields = true, requireStorage = false) {
-    const stored = writeAttempt(role, next);
-    if (requireStorage && !stored) badInput('Enable local browser storage so a lost wallet response can be recovered.');
-    attempt = next;
+  function pendingFor(owner = pendingOwner) {
+    const saved = readAttempt(owner);
+    if (!saved && owner === pendingOwner) pendingOwner = undefined;
+    return saved;
+  }
+
+  function showAttempt(next, restoreFields = true) {
+    pendingOwner = next.owner;
+    try { sessionStorage.setItem(roleKey(role), next.owner); }
+    catch { /* The public attempt can still be looked up by the connected account. */ }
     if (agency) {
       field('kind').value = next.kind;
       if (restoreFields && next.kind === 'bind') {
@@ -168,7 +178,7 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
   }
 
   async function recover(owner, target, stillCurrent) {
-    const saved = readAttempt(owner) ?? attempt;
+    const saved = pendingFor(owner);
     const sameScope = saved?.owner === owner && saved.kind === target.kind && saved.tokenId === target.tokenId &&
       saved.delegate === target.delegate;
     const hashless = sameScope && !saved.txHash;
@@ -187,7 +197,7 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     }
     if (sameAttempt) {
       clearAttempt(owner);
-      attempt = null;
+      pendingOwner = undefined;
     }
     if (outcome.status === 'rejected') {
       notice(saved && !sameAttempt ? 'This transaction was rejected. Check wallet activity for the original registry approval.' :
@@ -232,9 +242,9 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     }
     const { account: owner } = await getWallet();
     requireCurrent(stillCurrent);
-    const previous = readAttempt(owner) ?? (attempt?.owner === owner ? attempt : null);
+    const previous = pendingFor(owner);
     if (previous) {
-      remember(previous);
+      showAttempt(previous);
       pendingNotice(previous);
       return;
     }
@@ -300,9 +310,9 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     const current = () => stillCurrent() && quote === selected;
     await withOwnerLock(owner, async () => {
       requireCurrent(current);
-      const previous = readAttempt(owner) ?? (attempt?.owner === owner ? attempt : null);
+      const previous = pendingFor(owner);
       if (previous) {
-        remember(previous);
+        showAttempt(previous);
         pendingNotice(previous);
         quote = null;
         return;
@@ -312,7 +322,9 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
       try {
         signed = await actions.submit({ wallet, quote: selected, stillCurrent: current, beforeSend: (intent) => {
           if (!intent) badInput('The approval could not be recorded for recovery. Check the fee again.');
-          remember({ ...target, intent }, stillCurrent(), true);
+          const saved = { ...target, intent };
+          if (!writeAttempt(saved)) badInput('Enable local browser storage so a lost wallet response can be recovered.');
+          showAttempt(saved, stillCurrent());
           reserved = true;
         } });
       }
@@ -323,14 +335,15 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
         }
         if (reserved) {
           clearAttempt(owner);
-          attempt = null;
+          pendingOwner = undefined;
         }
         throw error;
       } finally {
         quote = null;
       }
       const saved = { ...target, txHash: signed.txHash };
-      remember(saved, stillCurrent());
+      writeAttempt(saved);
+      showAttempt(saved, stillCurrent());
       await recover(owner, saved, stillCurrent);
     });
   });
@@ -338,9 +351,9 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
   listen('recover', 'Checking the registry transaction…', async (stillCurrent) => {
     const txHash = field('tx').value.trim().toLowerCase();
     if (!transactionHash.test(txHash)) badInput('Enter the 64-character transaction hash from the wallet.');
-    const { account: owner } = await getWallet(attempt?.owner);
+    const { account: owner } = await getWallet(pendingFor()?.owner);
     await withOwnerLock(owner, async () => {
-      const saved = readAttempt(owner) ?? (attempt?.owner === owner ? attempt : null);
+      const saved = pendingFor(owner);
       if (saved?.txHash && saved.txHash !== txHash) badInput('Check the saved registry transaction for this wallet before replacing its reference.');
       const kind = saved?.kind ?? field('kind')?.value ?? 'register';
       const { tokenId, delegate } = saved ?? inputs();
@@ -349,10 +362,13 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     });
   });
 
-  if (attempt) {
-    remember(attempt);
-    pendingNotice(attempt);
-  }
+  try {
+    const saved = readRoleAttempt(role);
+    if (saved) {
+      showAttempt(saved);
+      pendingNotice(saved);
+    }
+  } catch (error) { notice(error.message, true); }
   controls();
 }
 
