@@ -4,7 +4,7 @@ import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './
 import { lookupOfferReference } from './offer-reference.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
-import { openCompositionPackage, packageAssembly, packageCompositionRelease, packageRelease } from './release-package.mjs';
+import { openCompositionPackage, packageAssembly, packageCompositionHandoff, packageCompositionRelease, packageRelease } from './release-package.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
 import { quoteSourcePurchases, recoverSourcePurchases } from './source-purchase-plan.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
@@ -1037,23 +1037,28 @@ handleForm('composition-form', 'composition-status', async (form) => {
   byId('composition-result').hidden = false;
 });
 
-const compositionDownload = byId('composition-download');
-compositionDownload.addEventListener('click', action(compositionDownload, 'composition-status', async () => {
-  const request = verifiedComposition;
-  if (!request) throw new Error('Verify the current cut before downloading its receipt.');
-  let archive;
-  try { archive = await packageCompositionRelease(request); }
-  catch (error) {
-    if (verifiedComposition === request) {
-      clearComposition();
-      byId('composition-summary').textContent = 'Verify the current cut again before creating a package.';
+for (const [id, createPackage, filename, message] of [
+  ['composition-download', packageCompositionRelease, 'cleared-verified-release.zip', 'Downloaded the cut, its receipt and both source tracks.'],
+  ['composition-handoff', packageCompositionHandoff, 'cleared-cut-and-receipt.zip', 'Downloaded the finished cut and its receipt. The original tracks stay with you.'],
+]) {
+  const control = byId(id);
+  control.addEventListener('click', action(control, 'composition-status', async () => {
+    const request = verifiedComposition;
+    if (!request) throw new Error('Verify the current cut before downloading its receipt.');
+    let archive;
+    try { archive = await createPackage(request); }
+    catch (error) {
+      if (verifiedComposition === request) {
+        clearComposition();
+        byId('composition-summary').textContent = 'Verify the current cut again before creating a package.';
+      }
+      throw error;
     }
-    throw error;
-  }
-  if (verifiedComposition !== request) return;
-  download(archive, 'cleared-verified-release.zip');
-  setNotice('composition-status', 'Verified release packaged with the original sources.');
-}));
+    if (verifiedComposition !== request) return;
+    download(archive, filename);
+    setNotice('composition-status', message);
+  }));
+}
 
 handleForm('component-rights-form', 'component-rights-status', async (form) => {
   const { file, role, agreementRef, purchaseTermsDigest } = values(form);

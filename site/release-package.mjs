@@ -1,7 +1,7 @@
 import { zipSync, strToU8 } from 'fflate';
 import { sha256Hex } from './buyer.mjs';
 import { COMPOSITION_RELEASE_FORMAT, createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
-import { COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT } from './existing-rights.mjs';
+import { COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT, readComponentPermission } from './existing-rights.mjs';
 import { RELEASE_NETWORK, RELEASE_PACKET_FORMAT, parseEvidenceAttachment, releaseProvenance, verifyEvidence } from './release-evidence.mjs';
 import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay } from './rights-scope.mjs';
 
@@ -86,27 +86,37 @@ function compositionReceipt(value) {
   return createCompositionPacket(value);
 }
 
-export async function packageCompositionRelease(request, options = {}) {
+async function packageComposition(request, options, archiveRoles) {
   const { placement, expected } = structuredClone({ placement: request.placement, expected: request.expected });
   const packet = compositionReceipt(request.packet);
   ensure(mediaRoles.every((role) => request[role] instanceof Blob), 'INVALID_PACKAGE',
     'Choose the delivered MP4 and both original sources.');
   checkMediaSizes(Object.fromEntries(mediaRoles.map((role) => [role, request[role].size])));
-  const media = await Promise.all(mediaRoles.map(async (role) => [role, new Uint8Array(await request[role].arrayBuffer()).slice()]));
-  checkMediaSizes(Object.fromEntries(media.map(([role, bytes]) => [role, bytes.length])));
-  const checkedMedia = Object.fromEntries(media.map(([role, bytes]) => [role, new Blob([bytes])]));
+  const media = Object.fromEntries(await Promise.all(mediaRoles.map(async (role) =>
+    [role, new Uint8Array(await request[role].arrayBuffer()).slice()])));
+  checkMediaSizes(Object.fromEntries(mediaRoles.map((role) => [role, media[role].length])));
+  const checkedMedia = Object.fromEntries(mediaRoles.map((role) => [role, new Blob([media[role]])]));
   const result = await verifyCompositionRelease({ ...checkedMedia, packet, placement, expected }, options);
   ensure(result.status === 'verified', result.code, result.message);
-  const receipt = createCompositionPacket({ recipe: result.recipe, approvals: packet.approvals, purchases: packet.purchases });
+  const approvals = Object.fromEntries(Object.entries(packet.approvals).map(([role, approval]) => [role, readComponentPermission(approval)]));
+  const receipt = createCompositionPacket({ recipe: result.recipe, approvals, purchases: packet.purchases });
   const json = strToU8(JSON.stringify(receipt, null, 2));
   ensure(json.length <= maxReceipt, 'INVALID_PACKAGE', 'The composition receipt exceeds 256 KiB.');
-  const files = Object.fromEntries(media.map(([role, bytes]) => [compositionNames[role], bytes]));
+  const files = Object.fromEntries(archiveRoles.map((role) => [compositionNames[role], media[role]]));
   files[compositionNames.packet] = json;
   const zip = new Blob([zipSync(files, { level: 0 })], { type: 'application/zip' });
   checkReleaseWindow(utcDay(result.placement.endExclusive), {
     ...options, chainTimeMs: Math.max(result.components.video.blockTimeMs, result.components.audio.blockTimeMs),
   });
   return zip;
+}
+
+export function packageCompositionRelease(request, options = {}) {
+  return packageComposition(request, options, mediaRoles);
+}
+
+export function packageCompositionHandoff(request, options = {}) {
+  return packageComposition(request, options, ['file']);
 }
 
 async function archiveView(blob, offset, length) {

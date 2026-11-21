@@ -6,7 +6,7 @@ import {
   AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
   buildBasicAccountSigner, signMessage,
 } from '@concordium/web-sdk';
-import { strToU8, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { buildTerms, validateBrief } from '../buyer.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from '../campaign-revisions.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
@@ -17,7 +17,9 @@ import {
   prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights,
 } from '../existing-rights.mjs';
 import { renderCut } from '../render-cut.mjs';
-import { MAX_COMPOSITION_PACKAGE_BYTES, openCompositionPackage, packageCompositionRelease } from '../release-package.mjs';
+import {
+  MAX_COMPOSITION_PACKAGE_BYTES, openCompositionPackage, packageCompositionHandoff, packageCompositionRelease,
+} from '../release-package.mjs';
 
 const now = Date.parse('2026-11-20T00:00:00Z');
 const blockHash = BlockHash.fromHexString('be'.repeat(32));
@@ -141,6 +143,40 @@ test('ships a paid composition and both originals as a single portable brand pac
   const result = await verifyCompositionRelease({ ...restored, placement, expected }, { client: purchaseClient(), now });
   assert.equal(result.status, 'verified');
   assert.equal(result.components.audio.purchase.tx, purchaseTx);
+});
+
+test('exports only the cut and its identical receipt when both originals travel separately', async () => {
+  const annotated = structuredClone(paid);
+  annotated.approvals.video.internalAssetNotes = 'private attachment metadata';
+  annotated.approvals.audio.terms.deliveryNotes = 'private delivery notes';
+  const request = { ...input, packet: annotated };
+  const options = { client: purchaseClient(), now };
+  const [full, handoff] = await Promise.all([
+    packageCompositionRelease(request, options), packageCompositionHandoff(request, options),
+  ]);
+  const fullEntries = unzipSync(new Uint8Array(await full.arrayBuffer()));
+  const handoffEntries = unzipSync(new Uint8Array(await handoff.arrayBuffer()));
+  assert.equal(handoff.type, 'application/zip');
+  assert.deepEqual(Object.keys(handoffEntries).sort(), ['campaign.mp4', 'cleared-composition-receipt.json']);
+  for (const [name, bytes] of Object.entries(handoffEntries)) assert.deepEqual(bytes, fullEntries[name]);
+  await assert.rejects(openCompositionPackage(handoff), { code: 'INVALID_PACKAGE' });
+
+  const delivered = new Blob([handoffEntries['campaign.mp4']]);
+  const receipt = JSON.parse(strFromU8(handoffEntries['cleared-composition-receipt.json']));
+  assert.equal(receipt.approvals.video.internalAssetNotes, undefined);
+  assert.equal(receipt.approvals.audio.terms.deliveryNotes, undefined);
+  const brand = { file: delivered, packet: receipt, placement, expected };
+  assert.equal((await verifyCompositionRelease(brand, options)).code, 'MISSING_MEDIA');
+  assert.equal((await verifyCompositionRelease({ ...brand, video }, options)).code, 'MISSING_MEDIA');
+  assert.equal((await verifyCompositionRelease({ ...brand, video, audio }, options)).status, 'verified');
+});
+
+test('requires the original sources and matching brand scope before exporting the separate handoff', async () => {
+  const request = { ...input, packet: paid };
+  const options = { client: purchaseClient(), now };
+  await assert.rejects(packageCompositionHandoff({ ...request, audio: undefined }, options), { code: 'INVALID_PACKAGE' });
+  await assert.rejects(packageCompositionHandoff({ ...request, placement: { ...placement, territory: 'US' } }, options),
+    { code: 'SCOPE_MISMATCH' });
 });
 
 test('rechecks copied files and current scope before exporting a composition package', async () => {
