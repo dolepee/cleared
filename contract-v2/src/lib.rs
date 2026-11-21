@@ -786,14 +786,14 @@ fn read_agent(
     let with_version: Result<AgentViewWire, _> = first.get();
     if let Ok(view) = with_version {
         if view.token_tag == 8 && view.token_id == token_id {
-            return Ok(AgentFacts { owner: view.owner, status: view.status });
+            return Ok(AgentFacts { owner: view.owner, status: view.status, wallet: view.agent_wallet });
         }
     }
     let mut second = invoke_call(host, registry, "agentOf", token_param(token_id))?;
     let plain: Result<AgentViewPlain, _> = second.get();
     match plain {
         Ok(view) if view.token_tag == 8 && view.token_id == token_id => {
-            Ok(AgentFacts { owner: view.owner, status: view.status })
+            Ok(AgentFacts { owner: view.owner, status: view.status, wallet: view.agent_wallet })
         }
         _ => Err(PurchaseError::AgentDecodeFailed),
     }
@@ -826,16 +826,8 @@ fn check_buyer_authority(
         return Err(BuyerAuthorityError::WrongOwner);
     }
 
-    // The live getter returns an exact Concordium Option<AccountAddress>.
-    // Ownership and nonce do not imply a wallet is set.
-    let mut response = invoke_call(host, registry, "getAgentWallet", token_param(pin.token_id))
-        .map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
-    let wallet: Option<AccountAddress> = response.get().map_err(|_| BuyerAuthorityError::RegistryReadFailed)?;
-    let trailing: Result<u8, _> = response.get();
-    if trailing.is_ok() {
-        return Err(BuyerAuthorityError::RegistryReadFailed);
-    }
-    let wallet = wallet.ok_or(BuyerAuthorityError::WalletNotSet)?;
+    // CIS-8004 agentOf returns the current optional wallet with the owner and status.
+    let wallet = agent.wallet.ok_or(BuyerAuthorityError::WalletNotSet)?;
     if wallet != delegate {
         return Err(BuyerAuthorityError::WrongWallet);
     }
@@ -940,10 +932,11 @@ pub struct AgentViewPlain {
     pub revocation_reason: Option<String>,
 }
 
-/// The two facts this contract relies on.
+/// The authority fields read from the registry's agent record.
 pub struct AgentFacts {
     pub owner: AccountAddress,
     pub status: u8,
+    pub wallet: Option<AccountAddress>,
 }
 
 /// Legacy error enum kept so the registry helpers keep one error vocabulary.

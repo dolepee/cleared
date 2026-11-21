@@ -753,6 +753,27 @@ fn cancel(f: &mut Fixture, caller: AccountAddress, mandate: u64) -> Result<Contr
 
 #[cfg(feature = "buyer-authority")]
 #[test]
+fn funding_and_redemption_check_the_buyer_wallet_without_a_separate_wallet_read() {
+    fn registry_calls(result: &ContractInvokeSuccess, registry: ContractAddress) -> Vec<String> {
+        result.effective_trace_elements().filter_map(|element| match element {
+            ContractTraceElement::Updated { data } if data.address == registry => Some(data.receive_name.to_string()),
+            _ => None,
+        }).collect()
+    }
+
+    let mut f = setup();
+    set_agent(&mut f, TOKEN, CREATOR, 0, 1);
+    let terms = terms("paid-social", "EU");
+    create_offer(&mut f, terms.clone(), PRICE).expect("publish offer");
+    let funding = create_mandate(&mut f, terms, AGENT, REDEEM_BY, CAP).expect("fund mandate");
+    let redemption = redeem(&mut f, AGENT, 0, 0).expect("redeem offer");
+    let authority = ["mock_registry.agentOf", "mock_registry.getAgentWalletNonce"];
+    assert_eq!(registry_calls(&funding, f.registry), authority);
+    assert_eq!(registry_calls(&redemption, f.registry), [authority, authority].concat());
+}
+
+#[cfg(feature = "buyer-authority")]
+#[test]
 fn settlement_and_escrow_exit_energy_do_not_grow_with_history() {
     fn unique_terms(asset: u64) -> Terms {
         let mut t = terms("paid-social", "EU");
