@@ -167,6 +167,15 @@ The agent checks all mandates before beginning settlement and rechecks the cut b
 
 ## Registered delegate
 
+### Set up creator and agency agents
+
+1. In **Creator offers**, open **Set up a creator agent** using the creator’s funded Concordium testnet wallet. Check an existing agent ID, or review the registration fee and approve it in the wallet. Check the transaction after finality to fill the offer’s agent ID.
+2. In **Campaign**, open **Set up an agency agent** with the agency’s own funded testnet wallet. Check an existing active agent or register a new one. Enter the separate delegate’s primary testnet account and download its binding request.
+3. In the local agency operator, choose the **Registry binding request** file. Review its agency, delegate and agent ID, then select **Sign and download binding proof**. The operator checks the current registry and signs with its local testnet key. This step makes no transaction.
+4. The agency imports the proof, reviews the binding fee, and approves it in the wallet. After the update finalizes, use the verified agent and delegate to fund the exact mandate. For an existing binding, check the agent and choose **Use agency agent and delegate**.
+
+The owner approves registration and binding. The delegate needs a funded account and a private signer file for the local operator. Only the public binding request and proof move between them. If the wallet response is lost, retrieve the public transaction hash from wallet activity and check it in the setup panel.
+
 The corrected buyer-authority build allows one funded or settled mandate per agency and exact file scope. The same licence can be funded again after returning unused escrow. A browser records its approval before opening the wallet. Use **Recorded approvals** to restore the transaction or mandate after a disconnect. An uncertain cancellation stays with that mandate while other mandates are available.
 
 Select **Check funding cost** to see the escrow, estimated maximum agency funding fee and spendable balance before signing. Cleared rechecks those figures before asking the wallet to approve. Compare the fee in the wallet using its current rates. The delegate pays a separate redemption fee.

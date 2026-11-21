@@ -5,12 +5,13 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseCcd } from '../site/buyer.mjs';
+import { BINDING_REQUEST_BYTES } from '../site/registry-binding.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
 import {
   checkRevisionWorkOrder, jobFromRevisionWorkOrder, MAX_WORK_ORDER_BYTES, readRevisionWorkOrder, revisionAgencyAccount,
 } from '../site/revision-work-order.mjs';
 import { ensure, VerificationError } from '../site/rights-scope.mjs';
-import { checkDelegateSigner } from './exercise-mandate.mjs';
+import { checkDelegateSigner, readDelegateSignerAddress, signRegistryBindingRequest } from './exercise-mandate.mjs';
 import { planRevision } from './revision-agent-plan.mjs';
 import { preflightRevisionSettlement, revisionApproval, revisionFeeQuotes, settleRevision } from './revision-agent-execute.mjs';
 
@@ -27,6 +28,24 @@ const assets = new Map([
 function send(response, status, value) {
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify(value));
+}
+
+async function readBindingUpload(request) {
+  const contentType = request.headers['content-type'] ?? '';
+  const size = Number(request.headers['content-length']);
+  const message = 'Choose a Cleared registry binding request JSON no larger than 4 KiB.';
+  ensure(Number.isSafeInteger(size) && size > 0 && size <= BINDING_REQUEST_BYTES && /^application\/json(?:\s*;|$)/i.test(contentType),
+    'INVALID_BINDING_UPLOAD', message);
+  const chunks = [];
+  let received = 0;
+  for await (const chunk of request) {
+    received += chunk.length;
+    ensure(received <= size, 'INVALID_BINDING_UPLOAD', message);
+    chunks.push(chunk);
+  }
+  ensure(received === size, 'INVALID_BINDING_UPLOAD', message);
+  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch { throw new VerificationError('INVALID_BINDING_UPLOAD', message); }
 }
 
 async function readWork(request) {
@@ -87,11 +106,12 @@ function blockedResult(error, detail) {
   return { ...detail, status, code, message };
 }
 
-export function createAgencyOperatorServer({ agency, signerPath, maxFeeMicroCcd, token }, {
+export function createAgencyOperatorServer({ agency, delegate, signerPath, maxFeeMicroCcd, token }, {
   plan = planRevision, preflight = preflightRevisionSettlement, validateSigner = checkDelegateSigner,
-  settle = settleRevision, seal = packageCompositionHandoff, now = Date.now,
+  settle = settleRevision, seal = packageCompositionHandoff, signBinding = signRegistryBindingRequest, now = Date.now,
 } = {}) {
   const expectedAgency = revisionAgencyAccount(agency);
+  const expectedDelegate = delegate === undefined ? undefined : revisionAgencyAccount(delegate);
   const secret = Buffer.from(token);
   const feeCeiling = BigInt(maxFeeMicroCcd);
   ensure(feeCeiling > 0n && secret.length >= 32 && typeof signerPath === 'string' && signerPath,
@@ -194,7 +214,8 @@ export function createAgencyOperatorServer({ agency, signerPath, maxFeeMicroCcd,
     if (headers.host !== host) return response.writeHead(403).end();
     const path = request.url;
     const asset = assets.get(path);
-    const post = path === '/agent/review' || path === '/agent/execute';
+    const binding = path === '/agent/binding-proof';
+    const post = path === '/agent/review' || path === '/agent/execute' || binding;
     if (!asset && !post && path !== '/agent/status' && path !== '/agent/handoff') return response.writeHead(404).end();
     const method = post ? 'POST' : 'GET';
     if (request.method !== method) return response.writeHead(405, { Allow: method }).end();
@@ -219,6 +240,13 @@ export function createAgencyOperatorServer({ agency, signerPath, maxFeeMicroCcd,
       if (busy) return send(response, 409, { code: 'OPERATOR_BUSY', message: 'The agency operator is already checking an approval.' });
       busy = true;
       try {
+        if (binding) {
+          ensure(expectedDelegate, 'BINDING_OPERATOR_UNAVAILABLE', 'Start the local operator with the private delegate signer to sign a binding request.');
+          const value = await readBindingUpload(request);
+          const proof = await signBinding(value, { agency: expectedAgency, delegate: expectedDelegate, signerPath }, { now });
+          response.setHeader('Content-Disposition', 'attachment; filename="cleared-binding-proof.json"');
+          return send(response, 200, proof);
+        }
         state = path === '/agent/review' ? await review(request) : await execute(request);
         return send(response, 200, state);
       } finally { busy = false; }
@@ -230,7 +258,7 @@ export function createAgencyOperatorServer({ agency, signerPath, maxFeeMicroCcd,
   });
 }
 
-function main() {
+async function main() {
   const usage = 'Usage: node scripts/agency-operator.mjs --agency <testnet account> --signer <private JSON> --max-fee-ccd <test CCD> [--port 8790]';
   const { values } = parseArgs({ options: { agency: { type: 'string' }, signer: { type: 'string' },
     'max-fee-ccd': { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean' } } });
@@ -239,7 +267,9 @@ function main() {
   if (!values.agency || !values.signer || !values['max-fee-ccd'] || !/^\d{1,5}$/.test(values.port ?? '8790') ||
     port > 65535) throw new Error(usage);
   const token = randomBytes(32).toString('base64url');
-  const server = createAgencyOperatorServer({ agency: values.agency, signerPath: resolve(values.signer),
+  const signerPath = resolve(values.signer);
+  const delegate = await readDelegateSignerAddress(signerPath);
+  const server = createAgencyOperatorServer({ agency: values.agency, delegate, signerPath,
     maxFeeMicroCcd: parseCcd(values['max-fee-ccd']), token });
   server.on('error', (error) => {
     console.error(`Agency operator could not listen: ${error.code ?? 'SERVER_ERROR'}`);
@@ -247,13 +277,13 @@ function main() {
   });
   server.listen(port, '127.0.0.1', () => {
     console.log(`Open the agency operator on this computer at http://127.0.0.1:${server.address().port}/agent/#${token}`);
+    console.log(`Delegate wallet: ${delegate}`);
   });
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  try { main(); }
-  catch (error) {
+  main().catch((error) => {
     console.error(error.message);
     process.exitCode = 1;
-  }
+  });
 }

@@ -5,6 +5,7 @@ import { AccountAddress } from '@concordium/web-sdk';
 import { strToU8, zipSync } from 'fflate';
 import { createAgencyOperatorServer } from '../../scripts/agency-operator.mjs';
 import { createCompositionPacket } from '../composition-release.mjs';
+import { BINDING_PROOF, createBindingRequest } from '../registry-binding.mjs';
 import { createRevisionWorkOrder } from '../revision-work-order.mjs';
 
 const address = (byte) => AccountAddress.toBase58(AccountAddress.fromBuffer(new Uint8Array(32).fill(byte)));
@@ -39,9 +40,10 @@ function workUpload(principal = agency) {
   return data;
 }
 
-async function startOperator(t, { onPlan, onSettle } = {}) {
+async function startOperator(t, { onPlan, onSettle, signBinding } = {}) {
   const calls = { plan: 0, settle: 0, seal: 0 };
-  const server = createAgencyOperatorServer({ agency, signerPath, maxFeeMicroCcd: '200000', token }, {
+  const server = createAgencyOperatorServer({ agency, delegate, signerPath, maxFeeMicroCcd: '200000', token }, {
+    signBinding,
     async plan(job) {
       calls.plan += 1;
       assert.equal(job.agency, agency);
@@ -105,6 +107,35 @@ test('the agency operator checks origin, capability and agency before starting r
   await expectCode(await operator.post('review', workUpload(), { Origin: 'https://wrong.example' }), 403, 'OPERATOR_ACCESS');
   await expectCode(await operator.post('review', workUpload(delegate)), 200, 'AGENCY_MISMATCH');
   assert.deepEqual(operator.calls, { plan: 0, settle: 0, seal: 0 });
+});
+
+test('binding proof uploads are local, authenticated, bounded and separate from settlement', async (t) => {
+  const bindingRequest = createBindingRequest({ tokenId: '42', owner: agency, delegate, nonce: '0' }, Date.UTC(2026, 10, 21));
+  const proof = { format: BINDING_PROOF, request: bindingRequest, signature: 'ab'.repeat(64) };
+  let signed = 0;
+  const operator = await startOperator(t, { async signBinding(value, context) {
+    assert.deepEqual(value, bindingRequest);
+    assert.deepEqual(context, { agency, delegate, signerPath });
+    signed += 1;
+    return proof;
+  } });
+  const post = (body, headers = {}) => operator.post('binding-proof', body, { 'Content-Type': 'application/json', ...headers });
+  const body = JSON.stringify(bindingRequest);
+  await expectCode(await post(body, { 'x-cleared-operator-token': '' }), 403, 'OPERATOR_ACCESS');
+  await expectCode(await post(body, { Origin: 'https://wrong.example' }), 403, 'OPERATOR_ACCESS');
+  await expectCode(await post(body, { 'Content-Type': 'text/plain' }), 422, 'INVALID_BINDING_UPLOAD');
+  await expectCode(await post('{'), 422, 'INVALID_BINDING_UPLOAD');
+  await expectCode(await post(' '.repeat(4097)), 422, 'INVALID_BINDING_UPLOAD');
+  assert.equal(signed, 0);
+
+  const result = await post(body);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('content-disposition'), 'attachment; filename="cleared-binding-proof.json"');
+  assert.deepEqual(await result.json(), proof);
+  assert.equal(signed, 1);
+  assert.deepEqual(await (await operator.get('status')).json(), { status: 'empty' });
+  assert.deepEqual(operator.calls, { plan: 0, settle: 0, seal: 0 });
+  assert.match(await (await operator.get('')).text(), /Sign and download binding proof/);
 });
 
 test('only the exact reviewed approval and fee can execute once and expose the verified ZIP', async (t) => {

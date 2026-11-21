@@ -10,6 +10,8 @@ try {
 }
 
 const named = (id) => document.getElementById(id);
+const bindingRequest = named('binding-request');
+const bindingStatus = named('binding-status');
 const reviewForm = named('review-form');
 const executeForm = named('execute-form');
 const feeCap = named('fee-cap');
@@ -32,6 +34,7 @@ let state = { status: 'empty' };
 let busy = false;
 let filesChanged = false;
 let reviewedId;
+let bindingFile;
 
 function units(value) {
   if (value == null || !/^\d+$/.test(String(value))) return '';
@@ -80,6 +83,8 @@ function roleLabel(role) {
 
 function updateControls() {
   const requestInProgress = busy || state.status === 'running' || state.status === 'reviewing';
+  bindingRequest.disabled = !token || requestInProgress;
+  named('binding-sign').disabled = !token || requestInProgress || !bindingFile;
   named('refresh').disabled = !token || busy;
   named('review').disabled = !token || requestInProgress;
   fileInputs.forEach((input) => { input.disabled = !token || requestInProgress; });
@@ -164,6 +169,17 @@ async function request(path, options = {}) {
   throw Object.assign(new Error(reason.message ?? 'The local operator could not complete this request.'), { code: reason.code });
 }
 
+function downloadFile(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 async function run(message, work) {
   if (!token || busy) return;
   busy = true;
@@ -187,6 +203,54 @@ function refresh() {
     render(await response.json());
   });
 }
+
+bindingRequest.addEventListener('change', async () => {
+  const file = bindingRequest.files[0];
+  bindingFile = undefined;
+  renderRows('binding-details', []);
+  bindingRequest.removeAttribute('aria-invalid');
+  bindingStatus.textContent = 'Choose a binding request to review.';
+  updateControls();
+  if (!file) return;
+  try {
+    if (!file.size || file.size > 4096) throw new Error();
+    const { format, owner, delegate, tokenId, nonce, deadline } = JSON.parse(await file.text());
+    if (bindingRequest.files[0] !== file) return;
+    if (format !== 'cleared.registry-binding-request/1' || !Number.isFinite(+new Date(deadline)) ||
+      ![owner, delegate, tokenId, nonce].every((value) => typeof value === 'string' && value.length <= 64)) throw new Error();
+    renderRows('binding-details', [
+      ['Agency account', owner], ['Delegate wallet', delegate], ['Agent ID', tokenId], ['Wallet nonce', nonce],
+      ['Expires (UTC)', new Date(deadline).toISOString()],
+    ]);
+    bindingFile = file;
+    bindingStatus.textContent = 'Confirm the agency, delegate and agent ID. Signing checks the registry and only creates the proof file.';
+  } catch {
+    if (bindingRequest.files[0] !== file) return;
+    bindingRequest.setAttribute('aria-invalid', 'true');
+    bindingStatus.textContent = 'Choose the request JSON exported from the owner’s wallet workspace (up to 4 KiB).';
+  }
+  updateControls();
+});
+
+named('binding-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!token || busy || !bindingFile) return;
+  busy = true;
+  bindingStatus.textContent = 'Checking the registry and delegate credential…';
+  updateControls();
+  try {
+    const response = await request('binding-proof', {
+      method: 'POST', body: bindingFile, headers: { 'Content-Type': 'application/json' },
+    });
+    downloadFile(await response.blob(), 'cleared-binding-proof.json');
+    bindingStatus.textContent = 'Binding proof downloaded. The owner can import it into their wallet workspace before the request expires.';
+  } catch (error) {
+    bindingStatus.textContent = error.message;
+  } finally {
+    busy = false;
+    updateControls();
+  }
+});
 
 reviewForm.addEventListener('change', () => {
   filesChanged = true;
@@ -257,14 +321,7 @@ download.addEventListener('click', () => {
   if (download.hidden) return;
   void run('Preparing the verified handoff…', async () => {
     const response = await request('handoff');
-    const url = URL.createObjectURL(await response.blob());
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'cleared-cut-and-receipt.zip';
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadFile(await response.blob(), 'cleared-cut-and-receipt.zip');
     render(state);
   });
 });
