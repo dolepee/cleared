@@ -342,21 +342,68 @@ test('a valid finalized exact-source purchase activates the signed edit permissi
   assert.equal(outcome.components.video.purchase, undefined);
 });
 
-test('an unpaid placement needs a future UTC start under both the verification clock and finalized chain time', async () => {
+test('exposes only authenticated pending and paid source context for a mixed composition', async () => {
+  const pictureOffer = await buildTerms(await validateBrief({ ...placement, ...expected.video, assetHash: recipe.videoSha256 }), 22n, 5n);
+  const pictureTerms = await prepareComponentRights({
+    file: video, role: 'video', scope: { ...placement, ...expected.video }, purchaseTermsDigest: pictureOffer.termsDigest,
+  });
+  const pictureApproval = await signComponentRights({ wallet: creators.video.wallet, terms: pictureTerms }, { client });
+  const mixed = createCompositionPacket({
+    recipe, approvals: { ...conditionalApprovals, video: pictureApproval }, purchases: { audio: purchaseTx },
+  });
+  const checked = await check({ packet: mixed }, { client: purchaseClient() });
+  assert.equal(checked.code, 'MISSING_PURCHASE');
+  assert.deepEqual(checked.pendingPurchases, [{ role: 'video', termsDigest: pictureOffer.termsDigest }]);
+  assert.deepEqual(checked.paidPurchases, [{
+    role: 'audio', tx: purchaseTx, termsDigest: offerTerms.termsDigest, paidMicroCcd: '1000000',
+  }]);
+  assert.deepEqual(checked.recipe, recipe);
+  assert.deepEqual(checked.placement, placement);
+
+  const during = await check({ packet: mixed }, { client: purchaseClient(), now: Number(pictureOffer.runStart) });
+  assert.equal(during.code, 'PURCHASE_RECOVERY_REQUIRED');
+  assert.equal(during.pendingPurchases, undefined);
+  assert.deepEqual(during.recoverablePurchases, [{ role: 'video', termsDigest: pictureOffer.termsDigest }]);
+  assert.deepEqual(during.paidPurchases, checked.paidPurchases);
+
+  const { purchases, ...noPurchases } = mixed;
+  const bothPending = await check({ packet: noPurchases });
+  assert.deepEqual(bothPending.pendingPurchases, [
+    { role: 'video', termsDigest: pictureOffer.termsDigest }, { role: 'audio', termsDigest: offerTerms.termsDigest },
+  ]);
+  assert.deepEqual(bothPending.paidPurchases, []);
+
+  const tampered = structuredClone(mixed);
+  tampered.approvals.video.terms.purchaseTermsDigest = '12'.repeat(32);
+  const denied = await check({ packet: tampered }, { client: purchaseClient(), now: Number(pictureOffer.runStart) });
+  assert.equal(denied.code, 'INVALID_SIGNATURE');
+  assert.equal(denied.pendingPurchases, undefined);
+  assert.equal(denied.recoverablePurchases, undefined);
+  assert.equal(denied.paidPurchases, undefined);
+});
+
+test('a started placement permits only read-only recovery until the exclusive end', async () => {
   const start = Number(offerTerms.runStart);
-  assert.equal((await check({ packet: unpaid }, { now: start - 1 })).code, 'MISSING_PURCHASE');
+  const beforeStart = await check({ packet: unpaid }, { now: start - 1 });
+  assert.equal(beforeStart.code, 'MISSING_PURCHASE');
+  assert.equal(beforeStart.recoverablePurchases, undefined);
   const onChainStart = {
     ...client, getBlockInfo: async () => ({ finalized: true, blockHash, blockSlotTime: new Date(start) }),
   };
   for (const options of [{ now: start }, { now: start + 1 }, { client: onChainStart }]) {
     const verdict = await check({ packet: unpaid }, options);
-    assert.equal(verdict.status, 'denied');
-    assert.equal(verdict.code, 'PURCHASE_AFTER_START');
+    assert.equal(verdict.status, 'incomplete');
+    assert.equal(verdict.code, 'PURCHASE_RECOVERY_REQUIRED');
     assert.equal(verdict.pendingPurchases, undefined);
+    assert.deepEqual(verdict.recoverablePurchases, [{ role: 'audio', termsDigest: offerTerms.termsDigest }]);
   }
   const settled = await check({ packet: paid }, { client: purchaseClient({ grantedAt: start }), now: start + 1 });
   assert.equal(settled.status, 'verified');
   assert.equal(settled.components.audio.purchase.grantedAtMs, String(start));
+  const expired = await check({ packet: unpaid }, { now: Number(offerTerms.runEnd) });
+  assert.equal(expired.status, 'denied');
+  assert.equal(expired.code, 'EXPIRED');
+  assert.equal(expired.recoverablePurchases, undefined);
 });
 
 test('a wrong transaction, exact terms mismatch, wrong placement or pre-purchase start cannot activate permission', async () => {

@@ -193,7 +193,20 @@
           <h3>Recorded approvals</h3>
           <ul class="approval-list" id="creator-recovery-list"></ul>
         </div>
-        <div class="well" id="creator-offer" hidden><h3>Finalized offer</h3><dl class="records" id="creator-details"></dl></div>
+        <div class="well">
+          <h3>Find a finalized offer</h3>
+          <form id="offer-reference-form">
+            <label class="field">Testnet contract <select name="deployment" required></select></label>
+            <label class="field">Offer ID <input name="offerId" inputmode="numeric" pattern="0|[1-9][0-9]{0,19}" required></label>
+            <div class="actions"><button class="button button-outline" type="submit">Find terms fingerprint</button></div>
+          </form>
+          <p class="notice" id="offer-reference-status" role="status"></p>
+        </div>
+        <div class="well" id="creator-offer" hidden>
+          <h3>Finalized offer</h3>
+          <dl class="records" id="creator-details"></dl>
+          <button class="button button-outline" id="copy-offer-fingerprint" type="button" hidden>Copy terms fingerprint</button>
+        </div>
       </aside>
     </section>
 
@@ -295,7 +308,22 @@
       <aside class="panel" aria-labelledby="composition-result-title">
         <h2 id="composition-result-title">Release decision</h2>
         <p class="panel-intro" id="composition-summary">Release requires both original sources and a signed permission for each.</p>
-        <div class="actions"><button class="button button-primary" id="review-source-purchase" type="button" hidden>Review the missing purchase</button></div>
+        <form id="source-plan-form" hidden>
+          <label class="field">Maximum licence spend for this cut · test CCD <input name="maxSpend" inputmode="decimal" required aria-describedby="source-plan-help"></label>
+          <p class="muted" id="source-plan-help">Includes settled source permissions and the remaining purchases for this placement. Network fees are separate.</p>
+          <label class="field">Creator offer IDs <input name="offerIds" autocomplete="off" placeholder="Optional, comma-separated"><small>Enter the offers the creators shared to look them up directly.</small></label>
+          <div class="actions"><button class="button button-primary" type="submit">Price missing permissions</button></div>
+        </form>
+        <p class="notice" id="source-plan-status" role="status"></p>
+        <ul class="offer-list" id="source-plan-list" hidden></ul>
+        <form id="source-recovery-form" hidden>
+          <details class="evidence-options">
+            <summary>Recover an agency purchase</summary>
+            <label class="field">Agency account <input name="account" required autocomplete="off" spellcheck="false"></label>
+            <div class="actions"><button class="button button-outline" type="submit">Check purchase status</button></div>
+          </details>
+        </form>
+        <p class="notice" id="source-recovery-status" role="status"></p>
         <div id="composition-result" hidden>
           <dl class="records" id="composition-details"></dl>
           <video class="release-video" id="composition-player" controls playsinline preload="metadata" aria-label="Verified revised MP4"></video>

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { AccountAddress, BlockHash, ModuleReference, ReceiveName, ReturnValue, SequenceNumber } from '@concordium/web-sdk';
-import { approvalKey, createApprovalJournal, purchaseScope } from '../approval-journal.mjs';
+import { approvalKey, canonicalPurchaseApprovalKeys, createApprovalJournal, purchaseScope } from '../approval-journal.mjs';
 import { createBuyerActions } from '../buyer.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
@@ -50,6 +50,67 @@ test('equivalent account aliases and changed caps preserve one purchase key', as
   const a = await approvalKey(create, purchaseScope({ ...brief, capMicroCcd: 5n }));
   const b = await approvalKey(other, purchaseScope({ ...brief, capMicroCcd: 10n }));
   assert.equal(a, b);
+});
+
+test('overlapping related purchases stay blocked across reload before and after broadcast', async () => {
+  const storage = memoryStorage();
+  const a = await approvalKey(create, purchaseScope(brief));
+  const b = await approvalKey(create, purchaseScope({ ...brief, assetHash: 'picture' }));
+  const c = await approvalKey(create, purchaseScope({ ...brief, assetHash: 'soundtrack' }));
+  const expected = [a, b].sort();
+  assert.deepEqual(canonicalPurchaseApprovalKeys([b, a, b]), expected);
+  assert.deepEqual(canonicalPurchaseApprovalKeys(new Set([a, b])), expected);
+  const first = createApprovalJournal(storage).reserve({
+    key: a, group: 'campaign', intent: create, relatedPurchaseKeys: [b, a, b],
+  });
+  const afterReload = createApprovalJournal(storage);
+  assert.deepEqual(afterReload.read(a).relatedPurchaseKeys, expected);
+  assert.equal(afterReload.read(a).txHash, undefined);
+
+  const other = { key: c, group: 'campaign', intent: create, relatedPurchaseKeys: [b, c] };
+  const conflict = { code: 'RELATED_PURCHASE_PENDING', approvalKey: a };
+  assert.throws(() => afterReload.reserve(other), conflict);
+  assert.throws(() => afterReload.reserve({ key: b, group: 'campaign', intent: create }), conflict);
+  assert.equal(afterReload.read(c), null);
+
+  const broadcast = afterReload.attach(first, '05'.repeat(32));
+  assert.deepEqual(broadcast.relatedPurchaseKeys, expected);
+  afterReload.clear({ ...first, id: 'stale' });
+  assert.throws(() => afterReload.reserve(other), conflict);
+  afterReload.clear(broadcast);
+  assert.equal(afterReload.reserve(other).key, c);
+});
+
+test('only unresolved related purchase scopes for the same deployment and agency block funding', async () => {
+  const storage = memoryStorage();
+  const journal = createApprovalJournal(storage);
+  const a = await approvalKey(create, purchaseScope(brief));
+  const b = await approvalKey(create, purchaseScope({ ...brief, assetHash: 'picture' }));
+  const unrelated = await approvalKey(create, purchaseScope({ ...brief, assetHash: 'unrelated' }));
+  storage.setItem(unrelated, 'damaged record');
+  const otherAccount = { ...create, sender: AccountAddress.toBase58(AccountAddress.fromBuffer(new Uint8Array(32).fill(20))) };
+  const otherDeployment = { ...create, deployment: 'other-purchase' };
+  for (const intent of [otherAccount, otherDeployment]) {
+    const key = await approvalKey(intent, purchaseScope(brief));
+    journal.reserve({ key, group: 'campaign', intent, relatedPurchaseKeys: [a, b] });
+  }
+  const cancel = { ...create, kind: 'cancel' };
+  const cancelKey = await approvalKey(cancel, '5');
+  assert.throws(() => journal.reserve({ key: cancelKey, group: 'campaign', intent: cancel, relatedPurchaseKeys: [a] }), /Only a purchase mandate/);
+  journal.reserve({ key: cancelKey, group: 'campaign', intent: cancel });
+
+  assert.equal(journal.reserve({ key: a, group: 'campaign', intent: create, relatedPurchaseKeys: [b] }).key, a);
+  assert.equal(journal.read(cancelKey).intent.kind, 'cancel');
+});
+
+test('a damaged selected sibling cannot be treated as an empty approval', async () => {
+  const storage = memoryStorage();
+  const journal = createApprovalJournal(storage);
+  const a = await approvalKey(create, purchaseScope(brief));
+  const b = await approvalKey(create, purchaseScope({ ...brief, assetHash: 'picture' }));
+  storage.setItem(b, JSON.stringify({ key: b, group: 'campaign', intent: create, id: 'id', relatedPurchaseKeys: [a] }));
+  assert.throws(() => journal.reserve({ key: a, group: 'campaign', intent: create, relatedPurchaseKeys: [b] }), /entry is damaged/);
+  assert.equal(journal.read(a), null);
 });
 
 test('a late completion never overwrites or clears a different attempt', async () => {

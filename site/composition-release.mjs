@@ -3,8 +3,9 @@ import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay, 
 
 export const COMPOSITION_RELEASE_FORMAT = 'cleared.composition-release/1';
 const roles = ['video', 'audio'];
+const missingPurchaseCodes = new Set(['MISSING_PURCHASE', 'PURCHASE_RECOVERY_REQUIRED']);
 const incompleteCodes = new Set([
-  'MISSING_MEDIA', 'MISSING_PERMISSION', 'MISSING_EXPECTATION', 'MISSING_PURCHASE',
+  'MISSING_MEDIA', 'MISSING_PERMISSION', 'MISSING_EXPECTATION', ...missingPurchaseCodes,
   'CHAIN_UNAVAILABLE', 'NOT_FINALIZED', 'WRONG_NETWORK',
 ]);
 
@@ -37,6 +38,13 @@ function brandScope(placement, authority, role) {
     { requireAgreement: true });
 }
 
+function paidPurchases(results) {
+  return results.flatMap((result, index) => {
+    const purchase = result.status === 'fulfilled' ? result.value.purchase : undefined;
+    return purchase ? [{ role: roles[index], tx: purchase.tx, termsDigest: purchase.termsDigest, paidMicroCcd: purchase.paidMicroCcd }] : [];
+  });
+}
+
 export async function verifyCompositionRelease({ packet, file, video, audio, placement, expected }, options = {}) {
   try {
     checkShape(packet);
@@ -58,25 +66,37 @@ export async function verifyCompositionRelease({ packet, file, video, audio, pla
       approval: packet.approvals[role], file: sources[role], role, scope: scopes[role], purchaseTx: packet.purchases?.[role],
     })), options);
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
-    if (failures.length && failures.every((error) => error instanceof VerificationError && error.code === 'MISSING_PURCHASE')) {
-      const pendingPurchases = failures.map((error) => error.pendingPurchase);
-      return {
-        status: 'incomplete', code: 'MISSING_PURCHASE', pendingPurchases,
-        message: 'The sources reproduce the delivered cut. Finalize the exact creator-approved purchases before release.',
-      };
-    }
+    const missingPurchase = (error) => error instanceof VerificationError && missingPurchaseCodes.has(error.code);
     // A missing purchase is actionable only if every other permission passed.
     // Report invalid evidence ahead of incomplete data when both are present.
-    if (failures.length) throw failures.find((error) => !incompleteCodes.has(error?.code)) ??
-      failures.find((error) => error?.code !== 'MISSING_PURCHASE') ?? failures[0];
+    if (!failures.every(missingPurchase)) throw failures.find((error) => !incompleteCodes.has(error?.code)) ??
+      failures.find((error) => !missingPurchase(error));
+    const chainTimeMs = Math.max(...results.map((result) => result.status === 'fulfilled'
+      ? Math.max(result.value.blockTimeMs, result.value.purchase?.latestFinalizedTimeMs ?? 0) : result.reason.blockTimeMs));
+    const { now = Date.now() } = options;
+    checkReleaseWindow(utcDay(endExclusive), { ...options, now, chainTimeMs });
+    if (failures.length) {
+      // Verification can cross midnight. At that point all missing references
+      // are recovery-only, even when a component finished before the cutoff.
+      const recovery = utcDay(start) <= BigInt(Math.max(now, chainTimeMs)) ||
+        failures.some((error) => error.code === 'PURCHASE_RECOVERY_REQUIRED');
+      const requirements = failures.map((error) => error.pendingPurchase ?? error.recoverablePurchase);
+      return {
+        status: 'incomplete', recipe, placement: releasePlacement, paidPurchases: paidPurchases(results),
+        ...(recovery ? {
+          code: 'PURCHASE_RECOVERY_REQUIRED', recoverablePurchases: requirements,
+          message: 'This placement has started. Recover matching purchases that finalized by the start before releasing this cut.',
+        } : {
+          code: 'MISSING_PURCHASE', pendingPurchases: requirements,
+          message: 'The sources reproduce the delivered cut. Finalize the exact creator-approved purchases before release.',
+        }),
+      };
+    }
     const components = Object.fromEntries(roles.map((role, index) => [role, results[index].value]));
-    checkReleaseWindow(utcDay(endExclusive), {
-      ...options, chainTimeMs: Math.max(components.video.blockTimeMs, components.audio.blockTimeMs),
-    });
     return {
       status: 'verified', code: 'COMPOSITION_VERIFIED',
       message: 'Both sources reproduce the delivered cut and have signed permission for this placement.',
-      recipe, placement: releasePlacement, components,
+      recipe, placement: releasePlacement, components, paidPurchases: paidPurchases(results),
     };
   } catch (error) {
     if (!(error instanceof VerificationError) && error?.name !== 'CutError') throw error;

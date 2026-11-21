@@ -23,6 +23,19 @@ export async function approvalKey(intent, subject) {
   return prefix + Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+export function canonicalPurchaseApprovalKeys(keys) {
+  const list = keys instanceof Set ? [...keys] : keys;
+  if (!Array.isArray(list) || !list.every((key) => typeof key === 'string' && key.startsWith(prefix) &&
+    txHashPattern.test(key.slice(prefix.length)))) throw new Error('Invalid related purchase approval scopes.');
+  return [...new Set(list)].sort();
+}
+
+function sameMandateOwner(record, intent) {
+  if (record.group !== 'campaign' || record.intent.kind !== 'mandate' || record.intent.deployment !== intent.deployment) return false;
+  try { return canonicalAccount(record.intent.sender) === canonicalAccount(intent.sender); }
+  catch { return false; }
+}
+
 export function createApprovalJournal(storage) {
   function read(key) {
     const raw = storage.getItem(key);
@@ -31,10 +44,14 @@ export function createApprovalJournal(storage) {
     if (!record?.intent || !groups.has(record.group) || record.key !== key || typeof record.id !== 'string') {
       throw new Error('An approval journal entry is damaged. Check the wallet history before approving that action again.');
     }
+    if (record.relatedPurchaseKeys !== undefined &&
+      (record.group !== 'campaign' || record.intent.kind !== 'mandate' || !canonicalPurchaseApprovalKeys(record.relatedPurchaseKeys).includes(key))) {
+      throw new Error('A related purchase approval entry is damaged. Check the wallet history before approving another source.');
+    }
     return record;
   }
 
-  function reserve({ key, group, intent, description }) {
+  function reserve({ key, group, intent, description, relatedPurchaseKeys }) {
     if (!key.startsWith(prefix) || !groups.has(group)) throw new Error('Invalid approval journal scope.');
     const previous = read(key);
     if (previous && !(previous.terminalRetryAllowed === true && previous.group === group && !previous.txHash &&
@@ -42,11 +59,29 @@ export function createApprovalJournal(storage) {
         ['deployment', 'sender', 'entrypoint', 'parameter', 'targetId'].every((field) => previous.intent[field] === intent[field]))) {
       throw new Error('An approval for this action is already recorded. Check its outcome before signing again.');
     }
+    const isPurchase = group === 'campaign' && intent.kind === 'mandate';
+    if (relatedPurchaseKeys !== undefined && !isPurchase) throw new Error('Only a purchase mandate can reserve related purchase scopes.');
+    const supplied = relatedPurchaseKeys === undefined ? [] : canonicalPurchaseApprovalKeys(relatedPurchaseKeys);
+    const related = isPurchase ? canonicalPurchaseApprovalKeys([key, ...supplied]) : [];
+    if (isPurchase) {
+      const wanted = new Set(related);
+      // An unreadable selected scope is still unresolved. Unrelated damaged
+      // records do not block purchases. Check both directions of overlap,
+      // because another tab may have reserved a different main scope.
+      const direct = related.filter((candidate) => candidate !== key).map(read).filter(Boolean);
+      const conflict = [...direct, ...list('campaign')].find((record) => record.key !== key && sameMandateOwner(record, intent) &&
+        (wanted.has(record.key) || record.relatedPurchaseKeys?.some((candidate) => wanted.has(candidate))));
+      if (conflict) {
+        throw Object.assign(new Error('A related source purchase has an unresolved approval. Recover its outcome before funding another source.'),
+          { code: 'RELATED_PURCHASE_PENDING', approvalKey: conflict.key });
+      }
+    }
     // Wallet dismissal can race a broadcast. Keep the earliest history anchor
     // when the operator explicitly retries the same terminal action.
     const record = {
       key, group, intent: previous?.intent ?? intent, description, id: crypto.randomUUID(),
       createdAt: previous?.createdAt ?? Date.now(), ...(previous ? { repeated: true } : {}),
+      ...(related.length > 1 ? { relatedPurchaseKeys: related } : {}),
     };
     storage.setItem(key, JSON.stringify(record));
     return record;
