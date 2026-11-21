@@ -36,7 +36,11 @@ Creators can sign a source permission in the workspace. A creator who requires p
 
 Set a combined licence budget to price every missing permission before opening the wallet. The quote counts verified purchases toward that budget and lists network fees separately. Cleared funds one exact offer at a time, checks for an existing mandate before funding another, and closes each mandate by the placement start. If the delegate completes a purchase while the producer is away, reopen the same cut and use the agency’s public address to recover its grant. Verify the revised cut before downloading a release package.
 
-The release ZIP includes the delivered MP4, both originals, and the composition receipt. The brand can open the ZIP in the workspace and check it against its own placement and agreement records. Save revisions by campaign name in this browser or export a project JSON for later use. The history stores placement changes, fingerprints and proof references.
+**Download with both source tracks** includes the delivered MP4, both original tracks and the composition receipt. The brand can open this ZIP in the workspace and check it against its own placement and agreement records.
+
+Use **Download cut and receipt** when the source tracks should stay in their existing storage or travel separately. The brand extracts the MP4 and receipt, selects **Separate files**, and adds both original tracks from its approved source. Cleared reports verification incomplete when either source is missing.
+
+Save revisions by campaign name in this browser or export a project JSON for later use. The history stores placement changes, fingerprints and proof references.
 
 ### Verify a release ZIP in CI
 

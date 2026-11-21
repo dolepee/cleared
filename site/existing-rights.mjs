@@ -206,24 +206,28 @@ export async function signComponentRights({ wallet, terms: input }, { client = c
   return { format, terms, signature };
 }
 
+export function readComponentPermission(approval) {
+  requireThat(plainObject(approval) && [COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT].includes(approval.format) && plainObject(approval.terms),
+    'INVALID_PROOF', 'Choose a signed Cleared permission for this original media component.');
+  const { format } = approval;
+  return { format, terms: canonicalComponentTerms(approval.terms, format), signature: canonicalSignature(approval.signature) };
+}
+
 async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: input, purchaseTx }, options, readSnapshot) {
   const { client, mode = 'release' } = options;
   requireThat(mode === 'release', 'HISTORICAL_UNAVAILABLE', 'Component permissions are checked against current keys and the intended placement.');
   const edit = componentEdit(role);
   const intended = scope(input);
-  requireThat(plainObject(approval) && [COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT].includes(approval.format) && plainObject(approval.terms),
-    'INVALID_PROOF', 'Choose a signed Cleared permission for this original media component.');
-  const terms = canonicalComponentTerms(approval.terms, approval.format);
-  const signature = canonicalSignature(approval.signature);
+  const { format, terms, signature } = readComponentPermission(approval);
   requireThat(intended.creator === terms.creator, 'SIGNER_MISMATCH', 'The permission comes from a different creator than the brand expected.');
-  const provenance = await verifySignatureAt(terms.creator, componentMessage(approval.format, terms), signature, client, await readSnapshot());
+  const provenance = await verifySignatureAt(terms.creator, componentMessage(format, terms), signature, client, await readSnapshot());
   requireThat(terms.role === role && terms.edit === edit && scopeFields.every((key) => intended[key] === terms[key]) &&
     intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,
   'SCOPE_MISMATCH', 'The original component’s permission does not cover this edit, agreement or placement.');
   requireThat(await fileHash(file, 'source') === terms.assetHash, 'FILE_MISMATCH', 'The original component differs from the source in the signed permission.');
   const { now = Date.now() } = options;
   checkReleaseWindow(utcDay(intended.endExclusive), { ...options, now, chainTimeMs: provenance.blockTimeMs });
-  if (approval.format === COMPONENT_RIGHTS_FORMAT) {
+  if (format === COMPONENT_RIGHTS_FORMAT) {
     requireThat(purchaseTx === undefined, 'UNEXPECTED_PURCHASE', 'This permission does not require a purchase reference.');
     return { ...terms, ...provenance, mode };
   }
