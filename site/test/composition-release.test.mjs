@@ -6,6 +6,7 @@ import {
   AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
   buildBasicAccountSigner, signMessage,
 } from '@concordium/web-sdk';
+import { strToU8, zipSync } from 'fflate';
 import { buildTerms, validateBrief } from '../buyer.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from '../campaign-revisions.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
@@ -16,6 +17,7 @@ import {
   prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights,
 } from '../existing-rights.mjs';
 import { renderCut } from '../render-cut.mjs';
+import { MAX_COMPOSITION_PACKAGE_BYTES, openCompositionPackage, packageCompositionRelease } from '../release-package.mjs';
 
 const now = Date.parse('2026-11-20T00:00:00Z');
 const blockHash = BlockHash.fromHexString('be'.repeat(32));
@@ -123,6 +125,102 @@ function purchaseClient({ terms = offerTerms, grantedAt = now - 10_000, status =
     invokeContract: async ({ method }) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(Buffer.concat(records[ReceiveName.toString(method)])) }),
   };
 }
+
+test('ships a paid composition and both originals as a single portable brand package', async () => {
+  const sealed = await packageCompositionRelease({ ...input, packet: paid }, { client: purchaseClient(), now });
+  assert.equal(sealed.type, 'application/zip');
+  const restored = await openCompositionPackage(sealed);
+  assert.deepEqual(Object.keys(restored), ['file', 'video', 'audio', 'packet']);
+  for (const [role, name] of Object.entries({ file: 'campaign.mp4', video: 'picture.mp4', audio: 'soundtrack-original.mp4' })) {
+    assert(restored[role] instanceof File);
+    assert.equal(restored[role].name, name);
+    assert.deepEqual(await restored[role].arrayBuffer(), await input[role].arrayBuffer());
+  }
+  assert.equal(restored.packet.purchases.audio, purchaseTx);
+  assert.equal((await verifyCompositionRelease(restored, { client: purchaseClient(), now })).code, 'MISSING_EXPECTATION');
+  const result = await verifyCompositionRelease({ ...restored, placement, expected }, { client: purchaseClient(), now });
+  assert.equal(result.status, 'verified');
+  assert.equal(result.components.audio.purchase.tx, purchaseTx);
+});
+
+test('rechecks copied files and current scope before exporting a composition package', async () => {
+  class ChangedCut extends Blob {
+    async arrayBuffer() { return super.slice(1).arrayBuffer(); }
+  }
+  const swapped = new ChangedCut([file]);
+  const cases = [
+    [{ file: swapped }, 'OUTPUT_MISMATCH'],
+    [{ audio: new Blob([audio, 'modified']) }, 'SOURCE_MISMATCH'],
+    [{ packet: unpaid }, 'MISSING_PURCHASE'],
+    [{ placement: { ...placement, territory: 'US' } }, 'SCOPE_MISMATCH'],
+  ];
+  for (const [changes, code] of cases) {
+    await assert.rejects(packageCompositionRelease({ ...input, packet: paid, ...changes }, { client: purchaseClient(), now }), { code });
+  }
+});
+
+async function packageEntries() {
+  return {
+    'campaign.mp4': new Uint8Array(await file.arrayBuffer()),
+    'picture.mp4': new Uint8Array(await video.arrayBuffer()),
+    'soundtrack-original.mp4': new Uint8Array(await audio.arrayBuffer()),
+    'cleared-composition-receipt.json': strToU8(JSON.stringify(paid)),
+  };
+}
+
+function storeArchive(entries, level = 0) {
+  return new Blob([zipSync(entries, { level })]);
+}
+
+test('rejects noncanonical ZIP structure before opening its contents', async () => {
+  const entries = await packageEntries();
+  const { 'picture.mp4': picture, ...missing } = entries;
+  const badLocalMethod = new Uint8Array(await storeArchive(entries).arrayBuffer());
+  new DataView(badLocalMethod.buffer).setUint16(8, 8, true);
+  const oversize = new Blob();
+  Object.defineProperty(oversize, 'size', { value: MAX_COMPOSITION_PACKAGE_BYTES + 1 });
+  const archive = storeArchive(entries);
+  for (const malformed of [storeArchive(entries, 6), storeArchive(missing),
+    storeArchive({ ...missing, 'another.mp4': picture }), new Blob([badLocalMethod]),
+    archive.slice(0, -1), oversize,
+  ]) await assert.rejects(openCompositionPackage(malformed), { code: 'INVALID_PACKAGE' });
+});
+
+test('rejects a repeated name even when the ZIP has four entries and the expected directory size', async () => {
+  const entries = await packageEntries();
+  const duplicateFixture = storeArchive({
+    'campaign.mp4': entries['campaign.mp4'],
+    'pictured.mp4': entries['picture.mp4'],
+    'soundtrack-originl.mp4': entries['soundtrack-original.mp4'],
+    'cleared-composition-receipt.json': entries['cleared-composition-receipt.json'],
+  });
+  const bytes = new Uint8Array(await duplicateFixture.arrayBuffer());
+  const directory = new DataView(bytes.buffer).getUint32(bytes.length - 22 + 16, true);
+  const secondName = directory + 46 + 'campaign.mp4'.length + 46;
+  bytes.set(strToU8('campaign.mp4'), secondName);
+  await assert.rejects(openCompositionPackage(new Blob([bytes])), /duplicate file/);
+});
+
+test('opening a structurally valid package cannot clear modified or downgraded evidence', async () => {
+  const entries = await packageEntries();
+  const substituted = await openCompositionPackage(storeArchive({ ...entries, 'soundtrack-original.mp4': strToU8('different original') }));
+  const changed = await verifyCompositionRelease({ ...substituted, placement, expected }, { client: purchaseClient(), now });
+  assert.equal(changed.status, 'denied');
+  assert.equal(changed.code, 'SOURCE_MISMATCH');
+
+  const downgrade = structuredClone(paid);
+  delete downgrade.approvals.audio.terms.purchaseTermsDigest;
+  downgrade.approvals.audio.format = COMPONENT_RIGHTS_FORMAT;
+  delete downgrade.purchases;
+  const downgraded = { ...entries, 'cleared-composition-receipt.json': strToU8(JSON.stringify(downgrade)) };
+  const reopened = await openCompositionPackage(storeArchive(downgraded));
+  const blocked = await verifyCompositionRelease({ ...reopened, placement, expected }, { client: purchaseClient(), now });
+  assert.equal(blocked.status, 'denied');
+  assert.equal(blocked.code, 'INVALID_SIGNATURE');
+
+  const unrelated = { ...entries, 'cleared-composition-receipt.json': strToU8(JSON.stringify({ format: 'cleared.release/1' })) };
+  await assert.rejects(openCompositionPackage(storeArchive(unrelated)), { code: 'INVALID_PACKAGE' });
+});
 
 test('verifies a reproduced cut with two separately issued component permissions and the brand’s own plan', async () => {
   const recoveredPacket = JSON.parse(JSON.stringify(packet));

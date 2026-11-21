@@ -32,9 +32,9 @@ node scripts/check-release.mjs --file campaign.mp4 --brief campaign.json --evide
 
 Use **Prepare cut** to produce an MP4 and assembly record from a picture track and original soundtrack. In **Campaign revisions**, enter the brand’s own placement plan, both creator accounts and the agreement references from that plan. Attach the delivered MP4 and the two originals. Cleared reproduces the cut and checks each creator’s signed permission for the requested placement and edit.
 
-Creators can sign a source permission in the workspace. A creator who requires payment first publishes an offer for that source and includes its terms fingerprint in the signed permission. If the cut and every other permission check pass, the workspace can take one missing purchase into the existing mandate flow. It checks the exact signed option and closes that mandate by the placement start. Attach the finalized transaction hash and verify again to download a release receipt.
+Creators can sign a source permission in the workspace. A creator who requires payment first publishes an offer for that source and includes its terms fingerprint in the signed permission. If the cut and every other permission check pass, the workspace can take one missing purchase into the existing mandate flow. It checks the exact signed option and closes that mandate by the placement start. Attach the finalized transaction hash and verify again to download a release package.
 
-Save revisions by campaign name in this browser or export a project JSON for later use. The history records placement changes, fingerprints and proof references. Keep the media and signed permissions with the project and reattach them before verification.
+The release ZIP includes the delivered MP4, both originals, and the composition receipt. The brand can open the ZIP in the workspace and check it against its own placement and agreement records. Save revisions by campaign name in this browser or export a project JSON for later use. The history stores placement changes, fingerprints and proof references.
 
 ## Registered delegate
 
