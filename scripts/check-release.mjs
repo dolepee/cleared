@@ -1,40 +1,12 @@
 import { openAsBlob } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { verifyCompositionRelease } from '../site/composition-release.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from '../site/release-evidence.mjs';
-import { openCompositionPackage } from '../site/release-package.mjs';
-import { plainObject } from '../site/rights-scope.mjs';
-
-const MAX_BRIEF_BYTES = 16 * 1024;
-
-async function readPackageBrief(path) {
-  const blob = await openAsBlob(path);
-  if (blob.size === 0 || blob.size > MAX_BRIEF_BYTES) {
-    throw new Error('Provide a nonempty brand brief JSON file of at most 16 KiB.');
-  }
-  const text = await blob.text();
-  let brief;
-  try { brief = JSON.parse(text); }
-  catch { throw new Error('Provide a valid brand brief JSON file.'); }
-  if (!plainObject(brief)) throw new Error('Provide your own intended campaign as a JSON object.');
-  return brief;
-}
+import { checkCompositionPackage, readReleaseConfig } from './check-composition-package.mjs';
 
 async function checkPackage({ package: path, brief, video: videoPath, audio: audioPath }) {
-  const { placement, expected } = await readPackageBrief(brief);
-  if (!plainObject(placement) || !plainObject(expected) || !plainObject(expected.video) || !plainObject(expected.audio)) {
-    throw new Error('Provide the brand’s placement and its expected picture and soundtrack agreements in --brief.');
-  }
-  const { packet, file, video: packagedVideo, audio: packagedAudio } = await openCompositionPackage(await openAsBlob(path));
-  if ((packagedVideo || packagedAudio) && (videoPath !== undefined || audioPath !== undefined)) {
-    throw new Error('This ZIP already includes both source tracks. Omit --video and --audio.');
-  }
-  const [video, audio] = await Promise.all([
-    packagedVideo ?? (videoPath ? openAsBlob(videoPath) : undefined),
-    packagedAudio ?? (audioPath ? openAsBlob(audioPath) : undefined),
-  ]);
-  const result = await verifyCompositionRelease({ packet, file, video, audio, placement, expected });
+  const config = await readReleaseConfig(brief);
+  const { result } = await checkCompositionPackage({ package: path, config, video: videoPath, audio: audioPath });
   if (result.status !== 'verified') throw new Error(`${result.code} ${result.message}`);
   console.log(JSON.stringify({
     status: 'verified',

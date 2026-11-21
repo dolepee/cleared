@@ -79,6 +79,26 @@ Use the brand’s own campaign plan and agreement records for `brand-placement.j
 
 The verifier reproduces the delivered cut from the original sources and checks the signed permissions and any required purchases against finalized Concordium Testnet data. A successful check prints one JSON line with `status` set to `verified`, the delivered `outputSha256`, the verified `placement`, and the verified `purchases` by source role. Purchases are empty when the cut needs no paid permission. An incomplete, denied, or malformed release exits nonzero and reports the reason on standard error. Keep the brief under 16 KiB. Package mode checks the current release window.
 
+### Publish to a brand-owned test destination
+
+Create a private directory as the brand operator on macOS or Linux. Put the brand's own brief in `destination.json` using the same format as `brand-placement.json` above. The operator controls this file independently of the agency's package. Receive only source tracks that the brand is permitted to access.
+
+```sh
+install -d -m 700 /path/to/brand-slot
+install -m 600 brand-placement.json /path/to/brand-slot/destination.json
+node scripts/publish-release.mjs --destination /path/to/brand-slot \
+  --package cleared-cut-and-receipt.zip --video picture.mp4 --audio soundtrack.m4a
+node scripts/publish-release.mjs --destination /path/to/brand-slot --inspect
+```
+
+A verified release commits the cut and its decision together. Inspection checks the fingerprint of the stored MP4. A destination holds one release, and retrying the same approved cut returns the original record. Use a new slot for a new authorized release. A scope refusal or incomplete verification leaves any existing slot intact.
+
+```sh
+node scripts/serve-brand-release.mjs --destination /path/to/brand-slot
+```
+
+The local test server exposes `/status` and, during the approved UTC window, serves the exact MP4 at `/campaign.mp4`. A future placement is scheduled until its start date, and an expired placement is unavailable. The HTTP server accepts no writes and exposes no source tracks or payment records. The brand publishes to this local test destination using its filesystem permissions.
+
 ### Run a revision job
 
 Give the revision agent the changed placement, one picture, and up to three soundtracks the producer has approved as alternatives, in preference order. Supply signed permissions and the brand’s own expected issuer and agreement records for each. Keep the source and permission files inside the job directory. `maxSpend` is the combined licence ceiling in test CCD. Network fees are separate.
