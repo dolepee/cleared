@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agency operator · Cleared</title>
+  <link rel="stylesheet" href="/agent/style.css">
+  <script src="/agent/app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar frame">
+    <span class="wordmark"><span class="mark" aria-hidden="true">✓</span> Cleared</span>
+    <span class="network">Local operator · Concordium testnet</span>
+  </header>
+  <main class="frame">
+    <h1>Agency operator</h1>
+    <p class="intro">Review a campaign work order, execute it under the agency’s funded mandates, and download the verified handoff for the brand.</p>
+    <noscript><p class="notice">Enable JavaScript to use the local agency operator.</p></noscript>
+    <div class="layout">
+      <div class="details">
+        <section class="panel" aria-labelledby="inputs-title">
+          <h2 id="inputs-title">Review a work order</h2>
+          <form id="review-form" method="post" enctype="multipart/form-data" aria-describedby="review-note">
+            <label class="field" for="order">Agency work order</label>
+            <input id="order" name="order" type="file" accept=".json,application/json" required>
+            <label class="field" for="video">Exact picture source</label>
+            <input id="video" name="video" type="file" accept=".mp4,video/mp4" required>
+            <label class="field" for="audio">Exact soundtrack source</label>
+            <input id="audio" name="audio" type="file" accept=".m4a,.mp4,audio/mp4" required>
+            <p class="notice hint" id="review-note">Review checks the work order against both source files and Concordium testnet. It makes no payments.</p>
+            <button class="primary" id="review" type="submit" disabled>Review work order</button>
+          </form>
+        </section>
+        <section class="panel" aria-labelledby="recovery-title">
+          <h2 id="recovery-title">Resume a work order</h2>
+          <p class="hint">Select the same work order and source files, then review again. Cleared checks for pending and finalized purchases before offering any new settlement.</p>
+          <p class="notice hint">The agency can fund a mandate or cancel unused escrow with its wallet in the <a href="https://cleared.dolepee.com/workspace/" target="_blank" rel="noopener noreferrer">Cleared wallet workspace</a>.</p>
+        </section>
+      </div>
+      <section class="panel scope" aria-labelledby="plan-title">
+        <div class="heading-row">
+          <h2 id="plan-title">Settlement plan</h2>
+          <button class="secondary" id="refresh" type="button" disabled>Refresh status</button>
+        </div>
+        <p id="state-status" class="notice" role="status">Connecting to the local operator…</p>
+        <p id="state-detail" class="hint" role="status"></p>
+        <p id="request-error" class="notice error" role="alert" hidden></p>
+        <dl id="context" hidden></dl>
+        <p class="notice" id="digest-row" hidden><strong>Revised cut SHA-256</strong><code id="digest"></code></p>
+        <dl id="costs" hidden></dl>
+        <dl id="mandates" hidden></dl>
+        <dl id="purchases" hidden></dl>
+        <p class="notice" id="pending-row" hidden><strong>Transaction awaiting confirmation</strong><code id="pending"></code></p>
+        <form id="execute-form" method="post" aria-describedby="fee-note" hidden>
+          <label class="field" for="fee-cap">Approve a network fee limit (test CCD)</label>
+          <input id="fee-cap" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" maxlength="27" aria-describedby="fee-note fee-error" required>
+          <p class="hint" id="fee-note">Enter a positive CCD amount with up to six decimal places. This limit is separate from the funds approved for creator rights.</p>
+          <p id="fee-error" class="hint error" aria-live="polite"></p>
+          <button class="primary" id="execute" type="submit" disabled>Execute approved plan</button>
+        </form>
+        <button class="primary" id="download" type="button" hidden disabled>Download cut and receipt ZIP</button>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { parseArgs } from 'node:util';
 import { parseEvidenceAttachment } from '../site/release-evidence.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
-import { checkRevisionWorkOrder, MAX_WORK_ORDER_BYTES, readRevisionWorkOrder, REVISION_WORK_ORDER } from '../site/revision-work-order.mjs';
+import { checkRevisionWorkOrder, jobFromRevisionWorkOrder, MAX_WORK_ORDER_BYTES, readRevisionWorkOrder, REVISION_WORK_ORDER } from '../site/revision-work-order.mjs';
 import { ensure, plainObject } from '../site/rights-scope.mjs';
 import { planRevision } from './revision-agent-plan.mjs';
 import { revisionApproval, settleRevision } from './revision-agent-execute.mjs';
@@ -52,10 +52,7 @@ async function orderSources(order, video, audio) {
   ensure(info.every((file) => file.isFile()), 'INVALID_SOURCE_PATH',
     'Choose regular files for the original picture and soundtrack.');
   const [picture, soundtrack] = await Promise.all(paths.map((path) => openAsBlob(path)));
-  const track = (role, file) => ({ file, id: role, approval: order.packet.approvals[role],
-    expected: order.expected[role], purchaseTx: order.packet.purchases?.[role] });
-  return { order, placement: order.placement, maxSpend: order.maxSpend, agency: order.agency, offerIds: order.offerIds,
-    picture: track('video', picture), soundtracks: [track('audio', soundtrack)] };
+  return jobFromRevisionWorkOrder(order, picture, soundtrack);
 }
 
 async function readJob(path, video, audio) {

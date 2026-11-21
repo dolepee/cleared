@@ -58,6 +58,20 @@ test('requires both mandates to exist before even planning settlement', async ()
   }
 });
 
+test('a refilled mandate for the same scope cannot replace the mandate reviewed by the browser', async () => {
+  const reviewed = mandates.map(({ id, agent, redeemBy }) => ({ id, agent, redeemBy }));
+  const replacement = { ...mandates[0], id: '4' };
+  await assert.rejects(settleRevision({ choice, approval: await revisionApproval(choice, agency), agency,
+    signerPath: '/private/testnet-key.json', maxFee: '8', expectedMandates: reviewed }, {
+    buyer: { findPurchaseMandate: async ({ expectedTermsDigest }) => expectedTermsDigest.startsWith('11') ? replacement : mandates[1] },
+    run: async ({ execute, mandate, offerIds }) => {
+      assert.equal(execute, undefined, 'the replacement must not be signed');
+      return { status: 'ready', mandateId: mandate, offerId: offerIds[0], delegate: 'delegate',
+        capMicroCcd: mandate === '4' ? replacement.maxPrice : capFor(mandate), maximumFeeAtQuoteMicroCcd: feeFor(mandate) };
+    },
+  }), { code: 'MANDATE_CHANGED' });
+});
+
 test('preflights every offer before executing, then verifies the cut with both returned purchases', async () => {
   const actions = [];
   const result = await execute({

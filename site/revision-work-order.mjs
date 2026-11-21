@@ -75,6 +75,15 @@ export function createRevisionWorkOrder({ quote, agency, maxSpend }) {
   return value;
 }
 
+export function jobFromRevisionWorkOrder(order, video, audio) {
+  ensure(video instanceof Blob && audio instanceof Blob, 'INVALID_JOB',
+    'Provide the original picture and soundtrack.');
+  const track = (role, file) => ({ file, id: role, approval: order.packet.approvals[role],
+    expected: order.expected[role], purchaseTx: order.packet.purchases?.[role] });
+  return { order, placement: order.placement, maxSpend: order.maxSpend, agency: order.agency, offerIds: order.offerIds,
+    picture: track('video', video), soundtracks: [track('audio', audio)] };
+}
+
 export function checkRevisionWorkOrder(order, choice) {
   const { request, quote } = choice;
   const unchanged = recipeHashes.every((field) => request.packet.recipe[field] === order.packet.recipe[field]) &&
