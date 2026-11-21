@@ -1,10 +1,12 @@
 import { canonicalOfferIds, createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
-import { readMandate, readOffer, readSnapshot } from './chain.mjs';
+import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { lookupOfferReference } from './offer-reference.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
 import { openCompositionPackage, packageAssembly, packageCompositionRelease, packageRelease } from './release-package.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
+import { quoteSourcePurchases, recoverSourcePurchases } from './source-purchase-plan.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
@@ -50,7 +52,7 @@ function buyerFor(deployment) {
   return deployment === DEFAULT_DEPLOYMENT ? buyer : createBuyerActions(undefined, deployment);
 }
 
-for (const form of ['mandate-form', 'withdraw-offer-form']) {
+for (const form of ['mandate-form', 'withdraw-offer-form', 'offer-reference-form']) {
   const select = byId(form).elements.deployment;
   for (const pin of TRUSTED_DEPLOYMENTS) select.add(new Option(contractLabel(pin), pin.id));
   select.value = DEFAULT_DEPLOYMENT.id;
@@ -96,11 +98,13 @@ function validateLicenceFile(file) {
   if (file.size > MAX_RELEASE_FILE_BYTES) throw new Error('Choose a file up to 128 MiB.');
 }
 
-function formatCcd(amount) {
+function decimalCcd(amount) {
   const amountMicro = BigInt(amount);
   const remainder = (amountMicro % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
-  return `${amountMicro / 1_000_000n}${remainder ? `.${remainder}` : ''} test CCD`;
+  return `${amountMicro / 1_000_000n}${remainder ? `.${remainder}` : ''}`;
 }
+
+function formatCcd(amount) { return `${decimalCcd(amount)} test CCD`; }
 
 function download(blob, filename) {
   const link = document.createElement('a');
@@ -171,7 +175,7 @@ async function getWallet(expected) {
   return { wallet: provider, account: expected || (accounts.includes(selected) ? selected : accounts[0]) };
 }
 
-async function withWalletAction(group, { description, subject, stillCurrent }, execute) {
+async function withWalletAction(group, { description, subject, stillCurrent, relatedPurchaseKeys }, execute) {
   let record;
   let stoppedBeforeSend = false;
   const checkCurrent = () => {
@@ -184,7 +188,7 @@ async function withWalletAction(group, { description, subject, stillCurrent }, e
     const key = await approvalKey(intent, subject ?? intent.targetId ?? intent.parameter);
     const reserve = () => {
       checkCurrent();
-      try { record = journal().reserve({ key, group, intent, description }); }
+      try { record = journal().reserve({ key, group, intent, description, relatedPurchaseKeys }); }
       catch (error) {
         if (error.name === 'SecurityError' || error.name === 'QuotaExceededError') {
           throw new Error('Allow site storage to recover this approval after a wallet disconnect.');
@@ -272,7 +276,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   validateLicenceFile(input.file);
   if (source && (await hashCampaignFile(input.file) !== source.assetHash || input.creator !== source.creator ||
       Object.entries(source.request.placement).some(([field, value]) => input[field] !== value) ||
-      input.existingTx || input.authorization)) {
+      input.cap !== source.fixedCap || input.existingTx || input.authorization)) {
     throw new Error('The source or placement changed. Return to the campaign revision and verify it again.');
   }
   let covered;
@@ -298,7 +302,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
   if (source) brief.termsDigest = source.termsDigest;
-  const offerIds = parseOfferIds(input.offerIds);
+  const offerIds = source ? [source.offerId] : parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;
   listOffers(plan);
@@ -333,22 +337,52 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   if (!purchasesAvailable) throw new Error('Funding requires the updated testnet deployment.');
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
-  const { brief, plan, offerIds } = current;
   const fundingFields = values(form);
   const stillCurrent = () => states.campaign === current &&
     Object.entries(fundingFields).every(([field, value]) => form.elements[field].value.trim().normalize('NFC') === value);
+  const useWallet = await getWallet();
+  if (!stillCurrent()) throw new Error('The brief or funding details changed while the wallet was opening. Check them again.');
+  const approve = () => approveCampaignMandate({ current, fundingFields, stillCurrent, useWallet });
+  if (!navigator.locks) {
+    if (current.source) throw new Error('Use a browser with Web Locks to prevent overlapping source approvals.');
+    return approve();
+  }
+  const lockKey = await approvalKey({ deployment: DEFAULT_DEPLOYMENT.id, kind: 'mandate', sender: useWallet.account }, 'agency funding');
+  return navigator.locks.request(lockKey, { ifAvailable: true }, (lock) => {
+    if (!lock) throw new Error('This agency has another approval in progress. Check its outcome before funding again.');
+    return approve();
+  });
+});
+
+async function approveCampaignMandate({ current, fundingFields, stillCurrent, useWallet }) {
+  const { brief, plan, offerIds } = current;
+  let sourceQuote;
+  let relatedPurchaseKeys;
   if (current.source) {
-    const check = await verifyCompositionRelease(current.source.request);
-    if (activeSourceReview !== current.source || !isPendingSource(check, current.source)) {
-      throw new Error('The source option could not be verified again. Return to the revision before funding.');
+    const { source } = current;
+    sourceQuote = await priceSourceOptions(source.request, source.maxSpend);
+    if (activeSourceReview !== source || sourceQuote.status !== 'ready' || sourceQuoteKey(sourceQuote) !== source.quoteKey) {
+      throw new Error('At least one required option changed. Return to the revision and price the full plan again before funding.');
     }
   }
   if (!stillCurrent()) throw new Error('The brief or funding details changed. Check the current offer before approving.');
-  const useWallet = await getWallet();
-  if (!stillCurrent()) throw new Error('The brief or funding details changed while the wallet was opening. Check them again.');
+  if (sourceQuote) {
+    sourceRecoveryForm.elements.account.value = useWallet.account;
+    const existing = await Promise.all(sourceQuote.selections.map(({ offerId, termsDigest }) =>
+      buyer.findPurchaseMandate({ account: useWallet.account, offerId, expectedTermsDigest: termsDigest })));
+    if (!stillCurrent()) throw new Error('The brief or funding details changed before the approval. Check them again.');
+    const mandate = existing.find(Boolean);
+    if (mandate) {
+      await showMandate(mandate.id, DEFAULT_DEPLOYMENT);
+      setNotice('campaign-status', `Mandate ${mandate.id} already covers one source. Recover its grant or return its escrow before funding another.`);
+      return;
+    }
+    const approval = { deployment: DEFAULT_DEPLOYMENT.id, kind: 'mandate', sender: useWallet.account };
+    relatedPurchaseKeys = await Promise.all(sourceQuote.selections.map(({ brief: selected }) => approvalKey(approval, purchaseScope(selected))));
+  }
   const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(current.source ? brief.runStart : brief.runEnd));
   const outcome = await withWalletAction('campaign', {
-    description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent,
+    description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent, relatedPurchaseKeys,
   }, (beforeApproval, beforeSend) => buyer.fundMandate({
     ...useWallet, ...fundingFields, brief, plan, redeemBy: expiry, beforeApproval, beforeSend,
   }));
@@ -359,7 +393,7 @@ handleForm('fund-form', 'campaign-status', async (form) => {
     }
     setNotice('campaign-status', `Mandate ${outcome.id} confirmed under Rights decision.`);
   } else setNotice('campaign-status', 'Review the approval status under Rights decision.');
-});
+}
 
 function parseOfferIds(value = '') {
   return value.trim() ? canonicalOfferIds(value.split(',').map((id) => id.trim())) : undefined;
@@ -491,6 +525,45 @@ handleForm('withdraw-offer-form', 'creator-status', async (form) => {
     } }));
 });
 
+let currentOfferReference;
+let offerReferenceRevision = 0;
+const copyOfferFingerprint = byId('copy-offer-fingerprint');
+function showOfferReference(reference) {
+  currentOfferReference = reference;
+  details('creator-details', [
+    ['Offer ID', reference.offerId], ['Status', reference.state],
+    ['Placement', `${reference.terms.channel} · ${reference.terms.territory}`],
+    ['Licence price', formatCcd(reference.price)], ['Source fingerprint', reference.terms.assetHash],
+    ['Terms fingerprint', reference.termsDigest],
+  ]);
+  byId('creator-offer').hidden = false;
+  copyOfferFingerprint.hidden = false;
+}
+
+byId('offer-reference-form').addEventListener('input', () => {
+  offerReferenceRevision += 1;
+  currentOfferReference = undefined;
+  byId('creator-offer').hidden = true;
+  setNotice('offer-reference-status');
+});
+
+handleForm('offer-reference-form', 'offer-reference-status', async (form) => {
+  const revision = offerReferenceRevision;
+  const reference = await lookupOfferReference(values(form));
+  if (revision !== offerReferenceRevision) return;
+  showOfferReference(reference);
+  setNotice('offer-reference-status', 'Offer read from the selected contract at a finalized block.');
+});
+
+copyOfferFingerprint.addEventListener('click', action(copyOfferFingerprint, 'offer-reference-status', async () => {
+  const digest = currentOfferReference?.termsDigest;
+  if (!digest) throw new Error('Look up a finalized offer first.');
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(digest);
+    setNotice('offer-reference-status', 'Terms fingerprint copied for the source permission.');
+  } else setNotice('offer-reference-status', digest);
+}));
+
 const signExisting = byId('sign-existing');
 signExisting.addEventListener('click', action(signExisting, 'creator-status', async () => {
   const input = values(byId('creator-form'));
@@ -584,9 +657,9 @@ async function resume(group, record) {
   }
   if (kind === 'offer' && deployment === DEFAULT_DEPLOYMENT) {
     byId('creator-offer').hidden = false;
-    const offer = await readOffer(outcome.id, { deployment: deployment.id }).catch(() => null);
-    details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized'],
-      ...(offer ? [['Terms fingerprint', offer.terms.termsDigest]] : [])]);
+    const reference = await lookupOfferReference({ deployment: deployment.id, offerId: outcome.id }).catch(() => null);
+    if (reference) showOfferReference(reference);
+    else details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
   } else if (kind === 'mandate') {
     if (deployment === DEFAULT_DEPLOYMENT) byId('fund-controls').hidden = true;
     await showMandate(outcome.id, deployment);
@@ -597,10 +670,10 @@ async function resume(group, record) {
   const source = kind === 'redeem' ? activeSourceReview : undefined;
   if (source && hashIsValid(txHash) && states.mandate?.deployment === deployment.id &&
       states.mandate.id === record.intent?.targetId && states.mandate.terms.termsDigest === source.termsDigest) {
-    const input = compositionForm.elements[`${source.role}PurchaseTx`];
-    if (!input.value || input.value === txHash) {
-      input.value = txHash;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+    const fields = source.roles.map((role) => compositionForm.elements[`${role}PurchaseTx`]);
+    if (fields.every(({ value }) => !value || value === txHash)) {
+      for (const field of fields) field.value = txHash;
+      compositionForm.dispatchEvent(new Event('input', { bubbles: true }));
     }
     showTransactionResult(notice, 'Source purchase finalized. Return to the campaign revision and verify the receipt.', txHash);
     return outcome;
@@ -777,8 +850,11 @@ const compositionForm = byId('composition-form');
 let compositionRevision = 0;
 let verifiedComposition;
 let compositionUrl;
-let pendingSourceReview;
+let sourceRequestToPrice;
 let activeSourceReview;
+const sourcePlanForm = byId('source-plan-form');
+const sourcePlanList = byId('source-plan-list');
+const sourceRecoveryForm = byId('source-recovery-form');
 
 function placementFrom({ licensee, channel, territory, start, endExclusive }) {
   return { licensee, channel, territory, start, endExclusive };
@@ -793,8 +869,13 @@ function componentExpectations(input) {
 
 function clearComposition() {
   verifiedComposition = undefined;
-  pendingSourceReview = undefined;
-  byId('review-source-purchase').hidden = true;
+  sourceRequestToPrice = undefined;
+  sourcePlanForm.hidden = true;
+  sourceRecoveryForm.hidden = true;
+  sourcePlanList.replaceChildren();
+  sourcePlanList.hidden = true;
+  setNotice('source-plan-status');
+  setNotice('source-recovery-status');
   byId('composition-result').hidden = true;
   if (compositionUrl) {
     const player = byId('composition-player');
@@ -844,9 +925,13 @@ async function compositionInputs(input) {
   return { packet: await compositionPacket(input), file: input.file, video: input.video, audio: input.audio };
 }
 
-function isPendingSource(result, source) {
-  const pending = result.pendingPurchases;
-  return pending?.length === 1 && pending[0].role === source.role && pending[0].termsDigest === source.termsDigest;
+function priceSourceOptions(request, maxSpend) {
+  return quoteSourcePurchases({ request, maxSpend }, { planOffers: buyer.plan });
+}
+
+function sourceQuoteKey({ selections, paidPurchases, maxSpendMicroCcd }) {
+  return JSON.stringify([maxSpendMicroCcd, paidPurchases,
+    selections.map(({ roles, offerId, termsDigest, capMicroCcd }) => [roles, offerId, termsDigest, capMicroCcd])]);
 }
 
 function showCompositionDecision(result) {
@@ -865,11 +950,7 @@ syncCompositionInput();
 compositionForm.addEventListener('input', () => {
   syncCompositionInput();
   compositionRevision += 1;
-  if (activeSourceReview) {
-    states.campaignRevision += 1;
-    clearCampaign();
-    activeSourceReview = undefined;
-  }
+  if (activeSourceReview) resetSourceReview();
   clearComposition();
   byId('composition-summary').textContent = 'The placement or files changed. Verify again before release.';
   setNotice('composition-status');
@@ -885,11 +966,10 @@ handleForm('composition-form', 'composition-status', async (form) => {
   const result = await verifyCompositionRelease(request);
   if (revision !== compositionRevision) return;
   showCompositionDecision(result);
-  if (purchasesAvailable && result.pendingPurchases?.length === 1) {
-    const pending = result.pendingPurchases[0];
-    pendingSourceReview = { ...pending, request, file: request[pending.role], creator: request.expected[pending.role].creator,
-      assetHash: pending.role === 'video' ? media.packet.recipe.videoSha256 : media.packet.recipe.audioSha256 };
-    byId('review-source-purchase').hidden = false;
+  if (purchasesAvailable && result.pendingPurchases?.length) {
+    sourceRequestToPrice = request;
+    sourcePlanForm.hidden = false;
+    sourceRecoveryForm.hidden = false;
   }
   if (result.status !== 'verified') return;
   verifiedComposition = request;
@@ -936,35 +1016,98 @@ handleForm('component-rights-form', 'component-rights-status', async (form) => {
   setNotice('component-rights-status', 'Permission signed. Send the signed JSON and original file to the producer.');
 });
 
-const reviewSource = byId('review-source-purchase');
-reviewSource.addEventListener('click', action(reviewSource, 'composition-status', async () => {
-  const pending = pendingSourceReview;
-  if (!pending) throw new Error('Verify the current revised cut before reviewing a purchase.');
-  validateLicenceFile(pending.file);
+function openSourceReview(source) {
+  validateLicenceFile(source.file);
   const form = byId('campaign-form');
   form.reset();
   const files = new DataTransfer();
-  files.items.add(pending.file);
+  files.items.add(source.file);
   form.elements.file.files = files.files;
-  for (const [field, value] of Object.entries({ ...pending.request.placement, creator: pending.creator })) {
+  for (const [field, value] of Object.entries({ ...source.request.placement, creator: source.creator, cap: source.fixedCap })) {
     form.elements[field].value = value;
   }
-  activeSourceReview = pending;
+  form.elements.cap.readOnly = true;
+  form.elements.offerIds.value = source.offerId;
+  form.elements.offerIds.readOnly = true;
+  activeSourceReview = source;
   form.dispatchEvent(new Event('input', { bubbles: true }));
   byId('return-to-revision').hidden = false;
   selectView('campaign');
-  setNotice('campaign-status', 'Enter a cap and check offers for the exact signed source option. The revision remains blocked until the grant finalizes.');
-  form.elements.cap.focus();
-}));
+  setNotice('campaign-status', 'Check the exact source offer. Cleared prices the full plan again before requesting wallet approval.');
+  form.querySelector('button[type="submit"]').focus();
+}
 
-byId('return-to-revision').addEventListener('click', () => {
+sourcePlanForm.addEventListener('input', () => {
+  sourcePlanList.replaceChildren();
+  sourcePlanList.hidden = true;
+  setNotice('source-plan-status');
+});
+
+sourceRecoveryForm.addEventListener('input', () => setNotice('source-recovery-status'));
+handleForm('source-recovery-form', 'source-recovery-status', async (form) => {
+  const request = sourceRequestToPrice;
+  const { account } = values(form);
+  if (!request) throw new Error('Verify the revised cut before checking the agency purchase.');
+  const { recovered, mandates } = await recoverSourcePurchases({ request, account }, { findMandate: buyer.findPurchaseMandate });
+  if (request !== sourceRequestToPrice || values(form).account !== account) return;
+  const entries = Object.entries(recovered);
+  if (!entries.length) {
+    setNotice('source-recovery-status', mandates.length
+      ? `Mandate ${mandates.map(({ id }) => id).join(', ')} covers this scope. Its completed grant is unavailable for the current permission.`
+      : 'No matching agency mandate has finalized.');
+    return;
+  }
+  for (const [role, hash] of entries) compositionForm.elements[`${role}PurchaseTx`].value = hash;
+  compositionForm.dispatchEvent(new Event('input', { bubbles: true }));
+  setNotice('source-recovery-status', 'Recovered a finalized source purchase. Verify the revised cut with the attached grant.');
+  compositionForm.querySelector('button[type="submit"]').focus();
+});
+
+handleForm('source-plan-form', 'source-plan-status', async (form) => {
+  const request = sourceRequestToPrice;
+  const { maxSpend } = values(form);
+  if (!request) throw new Error('Verify the current revised cut before pricing the missing permissions.');
+  const quote = await priceSourceOptions(request, maxSpend);
+  if (request !== sourceRequestToPrice || values(form).maxSpend !== maxSpend) return;
+  sourcePlanList.replaceChildren();
+  sourcePlanList.hidden = quote.status !== 'ready';
+  setNotice('source-plan-status', quote.status === 'ready'
+    ? `${formatCcd(quote.remainingMicroCcd)} remaining. ${formatCcd(quote.totalMicroCcd)} total including settled permissions.`
+    : quote.message, quote.status === 'blocked');
+  if (quote.status !== 'ready') return;
+  const quoteKey = sourceQuoteKey(quote);
+  for (const selection of quote.selections) {
+    const label = selection.roles.map((role) => projectLabels[role].toLowerCase()).join(' and ');
+    const row = document.createElement('li');
+    const price = document.createElement('strong');
+    price.textContent = `${formatCcd(selection.capMicroCcd)} · offer ${selection.offerId}`;
+    const button = document.createElement('button');
+    button.className = 'button button-outline';
+    button.type = 'button';
+    button.textContent = `Review ${label} purchase`;
+    button.addEventListener('click', action(button, 'source-plan-status', async () => {
+      if (request !== sourceRequestToPrice || values(form).maxSpend !== maxSpend) return;
+      openSourceReview({ ...selection, request, maxSpend, quoteKey, fixedCap: decimalCcd(selection.capMicroCcd) });
+    }));
+    row.append(price, button);
+    sourcePlanList.append(row);
+  }
+});
+
+function resetSourceReview() {
   activeSourceReview = undefined;
   const form = byId('campaign-form');
   form.reset();
+  form.elements.cap.readOnly = false;
+  form.elements.offerIds.readOnly = false;
   form.dispatchEvent(new Event('input', { bubbles: true }));
   byId('return-to-revision').hidden = true;
+}
+
+byId('return-to-revision').addEventListener('click', () => {
+  resetSourceReview();
   selectView('composition');
-  setNotice('composition-status', 'Attach the finalized purchase hash if the source option settled, then verify the revision again.');
+  setNotice('composition-status', 'Verify the revised cut to recover or attach the source purchases.');
   compositionForm.querySelector('button[type="submit"]').focus();
 });
 

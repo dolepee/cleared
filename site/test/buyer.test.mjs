@@ -115,7 +115,10 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
   const price = 1_000_000n;
   const deadline = now + 60_000;
   const hash = BlockHash.fromHexString('12'.repeat(32));
+  const settlementBlock = BlockHash.fromHexString('13'.repeat(32));
+  const settlementTime = now - 10_000;
   const txHash = '44'.repeat(32);
+  const redemptionTx = '45'.repeat(32);
   const u64 = (value) => {
     const bytes = Buffer.alloc(8);
     bytes.writeBigUInt64LE(BigInt(value));
@@ -125,17 +128,64 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
   const terms = Buffer.from(proof.termsDocumentHex.slice(30) + proof.grant.termsDigest, 'hex');
   const offer = Buffer.concat([terms, u64(price), u64(now + 120_000), Buffer.from([1, 0])]);
   const historicalOffer = Buffer.concat([offer.subarray(0, -2), Buffer.from([0, 0])]);
+  const mandateBytes = ({ rawTerms = terms, agency = principal, purchased = null, refunded = false, redeemBy = deadline } = {}) => Buffer.concat([
+    bytesOf(agency), bytesOf(delegate), rawTerms, u64(cap), u64(redeemBy),
+    ...(purchased === null ? [Buffer.from([0])] : [Buffer.from([1]), u64(purchased)]),
+    Buffer.from([Number(refunded)]), u64(buyerId), u64(nonce),
+  ]);
   let mandate;
+  let indexed = false;
+  let indexQueries = 0;
+  let offerReads = 0;
+  const grantBlocks = [];
+  let indexedTerms = terms;
+  let wrongSettlement = false;
   const success = (bytes) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(bytes) });
+  const settlement = () => ({
+    type: 'accountTransaction', transactionType: 'update', hash: TransactionHash.fromHexString(redemptionTx), cost: 1n,
+    sender: AccountAddress.fromBase58(delegate), events: [{
+      tag: 'Updated', address: deployment.contract, receiveName: ReceiveName.fromString('cleared.redeem'),
+      message: Parameter.fromBuffer(Buffer.concat([u64(wrongSettlement ? 1 : 0), u64(knownOffer)])),
+      instigator: { type: 'AddressAccount', address: AccountAddress.fromBase58(delegate) },
+    }, {
+      tag: 'Transferred', from: deployment.contract, to: AccountAddress.fromBase58(input.creator), amount: CcdAmount.fromMicroCcd(price),
+    }, {
+      tag: 'Transferred', from: deployment.contract, to: AccountAddress.fromBase58(principal), amount: CcdAmount.fromMicroCcd(cap - price),
+    }],
+  });
+  const grantBytes = Buffer.concat([
+    u64(knownOffer), u64(0), bytesOf(principal), bytesOf(delegate), terms.subarray(0, 48),
+    terms.subarray(80, 112), terms.subarray(48, 80), terms.subarray(-32), terms.subarray(112, -32),
+    u64(price), u64(settlementTime), u64(buyerId), u64(nonce),
+  ]);
   const client = {
     async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
     async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(deployment.moduleRef) }; },
-    async getBlockInfo() { return { blockHash: hash, blockParent: hash, blockSlotTime: new Date(now), finalized: true }; },
+    async getBlockInfo() { return { blockHash: hash, blockParent: settlementBlock, blockSlotTime: new Date(now), blockHeight: 8n, finalized: true }; },
     async getAccountInfo(account) { return { accountAddress: account }; },
-    async invokeContract({ contract, method, parameter }) {
+    async findFirstFinalizedBlockNoLaterThan(time, start, end) {
+      assert.deepEqual([+time, start, end], [settlementTime, 0n, 8n]);
+      return { blockHash: settlementBlock, blockSlotTime: time, finalized: true };
+    },
+    async *getBlockTransactionEvents(block) {
+      assert.ok(BlockHash.equals(block, settlementBlock));
+      yield settlement();
+    },
+    async getBlockItemStatus(hash) {
+      assert.equal(TransactionHash.toHexString(hash), redemptionTx);
+      return { status: 'finalized', outcome: { blockHash: settlementBlock, summary: settlement() } };
+    },
+    async invokeContract({ contract, method, parameter }, block) {
       const name = ReceiveName.toString(method);
+      assert.ok(BlockHash.equals(block, hash) || BlockHash.equals(block, settlementBlock));
       if (name === 'cleared.getRegistry') return success(Buffer.concat([u64(TESTNET_REGISTRY.index), u64(TESTNET_REGISTRY.subindex)]));
-      if (name === 'cleared.getMandateByPurchase') return success(Buffer.from([0]));
+      if (name === 'cleared.getMandateByPurchase') {
+        indexQueries += 1;
+        assert.ok(ContractAddress.equals(contract, deployment.contract));
+        assert.ok(BlockHash.equals(block, hash));
+        assert.deepEqual(Buffer.from(Parameter.toBuffer(parameter)), Buffer.concat([bytesOf(principal), indexedTerms]));
+        return success(indexed ? Buffer.concat([Buffer.from([1]), u64(0)]) : Buffer.from([0]));
+      }
       const query = Buffer.from(Parameter.toBuffer(parameter));
       if (name === 'CIS-8004.agentOf') {
         const id = query.readBigUInt64LE(1);
@@ -146,8 +196,15 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
       }
       if (name === 'CIS-8004.getAgentWalletNonce') return success(Buffer.concat([Buffer.from([1]), u64(nonce)]));
       const id = query.readBigUInt64LE();
-      if (name === 'cleared.getOffer' && id <= BigInt(knownOffer)) return success(id === BigInt(knownOffer) ? offer : historicalOffer);
+      if (name === 'cleared.getOffer') {
+        offerReads += 1;
+        if (id <= BigInt(knownOffer)) return success(id === BigInt(knownOffer) ? offer : historicalOffer);
+      }
       if (name === 'cleared.getMandate' && id === 0n && mandate) return success(mandate);
+      if (name === 'cleared.getGrant' && id === BigInt(knownOffer)) {
+        grantBlocks.push(BlockHash.toHexString(block));
+        return success(grantBytes);
+      }
       return { tag: 'failure', reason: { tag: 'RejectedReceive', contractAddress: contract, receiveName: method, rejectReason: -2 } };
     },
   };
@@ -160,8 +217,7 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
       requested.push([account, entrypoint, payload.amount.microCcdAmount]);
       if (entrypoint === 'cleared.createMandate') {
         assert.deepEqual(params.buyer, { token_id: buyerId, wallet_nonce: nonce });
-        mandate = Buffer.concat([bytesOf(principal), bytesOf(delegate), terms, u64(cap), u64(deadline),
-          Buffer.from([0, 0]), u64(buyerId), u64(nonce)]);
+        mandate = mandateBytes();
       } else {
         assert.deepEqual(params, [0n, BigInt(knownOffer)]);
       }
@@ -171,6 +227,61 @@ test('funds and redeems a known offer in a catalogue of 257 lifetime records', a
 
   const buyer = createBuyerActions(client, deployment);
   const brief = await validateBrief(input);
+  await t.test('finds indexed escrow or settlement and refuses to guess when the reference is wrong', async () => {
+    const lookup = { account: principal, offerId: knownOffer, expectedTermsDigest: proof.grant.termsDigest };
+    await assert.rejects(buyer.findPurchaseMandate({ ...lookup, expectedTermsDigest: 'aa'.repeat(32) }), { code: 'OFFER_CHANGED' });
+    await assert.rejects(buyer.findPurchaseMandate({ ...lookup, offerId: '257' }), { code: 'OFFER_CHANGED' });
+    assert.equal(indexQueries, 0);
+    assert.equal(await buyer.findPurchaseMandate(lookup), null);
+
+    indexed = true;
+    await assert.rejects(buyer.findPurchaseMandate(lookup), { code: 'INVALID_RESPONSE' });
+    mandate = mandateBytes({ agency: delegate });
+    await assert.rejects(buyer.findPurchaseMandate(lookup), { code: 'INVALID_RESPONSE' });
+
+    const older = await buildTerms(brief, sellerId, nonce - 1n);
+    const previousTerms = Buffer.from(terms);
+    previousTerms.writeBigUInt64LE(nonce - 1n, 40);
+    previousTerms.set(Buffer.from(older.termsDigest, 'hex'), previousTerms.length - 32);
+    mandate = mandateBytes({ rawTerms: previousTerms });
+    const open = await buyer.findPurchaseMandate(lookup);
+    assert.equal(open.id, '0');
+    assert.equal(open.terms.termsDigest, older.termsDigest);
+    assert.equal(open.redeemedOffer, null);
+    assert.equal(open.termsMatch, false);
+    mandate = mandateBytes({ redeemBy: now - 1 });
+    assert.equal((await buyer.findPurchaseMandate(lookup)).redeemBy, String(now - 1));
+    mandate = mandateBytes({ rawTerms: previousTerms, purchased: knownOffer });
+    const mismatched = await buyer.findPurchaseMandate(lookup);
+    assert.equal(mismatched.termsMatch, false);
+    assert.equal(mismatched.txHash, undefined);
+    assert.deepEqual(grantBlocks, []);
+
+    const placeholder = await buildTerms(brief, 0n, 0n);
+    indexedTerms = Buffer.from(terms);
+    indexedTerms.fill(0, 32, 48);
+    indexedTerms.set(Buffer.from(placeholder.termsDigest, 'hex'), indexedTerms.length - 32);
+    const withoutOffer = { account: principal, brief, expectedTermsDigest: proof.grant.termsDigest };
+    const oldOfferReads = offerReads;
+    mandate = mandateBytes({ purchased: knownOffer });
+    const settled = await buyer.findPurchaseMandate(withoutOffer);
+    assert.equal(settled.redeemedOffer, knownOffer);
+    assert.equal(settled.termsMatch, true);
+    assert.equal(settled.txHash, redemptionTx);
+    assert.equal(offerReads, oldOfferReads);
+    assert.deepEqual(grantBlocks, [hash, settlementBlock].map(BlockHash.toHexString));
+    wrongSettlement = true;
+    await assert.rejects(buyer.findPurchaseMandate(withoutOffer), { code: 'RECOVERY_UNAVAILABLE' });
+    wrongSettlement = false;
+    mandate = mandateBytes({ refunded: true });
+    assert.equal(await buyer.findPurchaseMandate(withoutOffer), null);
+    indexedTerms = terms;
+    mandate = mandateBytes({ purchased: knownOffer });
+    assert.equal((await buyer.findPurchaseMandate(lookup)).txHash, redemptionTx);
+    indexed = false;
+    mandate = undefined;
+    assert.deepEqual(requested, []);
+  });
   await assert.rejects(buyer.plan(brief), { code: 'DISCOVERY_LIMIT' });
   const plan = await buyer.plan(brief, { offerIds: [knownOffer] });
   assert.equal(plan.selected.id, knownOffer);

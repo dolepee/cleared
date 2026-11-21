@@ -54,7 +54,7 @@ function normalizeSnapshot({ placement, components, outputHash }, previous = nul
     const prior = previous?.components[role];
     const sameSource = prior?.assetHash === source.assetHash && prior.creator === creator &&
       prior.agreementRef === agreementRef;
-    // The reference pins attachment bytes. An approval still needs current
+    // The reference identifies the parsed approval record. An approval still needs current
     // credential and full scope verification before it can clear a release.
     const approvalRef = hasApproval ? source.approvalRef : sameSource ? prior.approvalRef : null;
     ensure(approvalRef === null || validHash(approvalRef),

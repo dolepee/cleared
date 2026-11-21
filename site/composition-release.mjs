@@ -37,6 +37,13 @@ function brandScope(placement, authority, role) {
     { requireAgreement: true });
 }
 
+function paidPurchases(results) {
+  return results.flatMap((result, index) => {
+    const purchase = result.status === 'fulfilled' ? result.value.purchase : undefined;
+    return purchase ? [{ role: roles[index], tx: purchase.tx, termsDigest: purchase.termsDigest, paidMicroCcd: purchase.paidMicroCcd }] : [];
+  });
+}
+
 export async function verifyCompositionRelease({ packet, file, video, audio, placement, expected }, options = {}) {
   try {
     checkShape(packet);
@@ -62,6 +69,7 @@ export async function verifyCompositionRelease({ packet, file, video, audio, pla
       const pendingPurchases = failures.map((error) => error.pendingPurchase);
       return {
         status: 'incomplete', code: 'MISSING_PURCHASE', pendingPurchases,
+        recipe, placement: releasePlacement, paidPurchases: paidPurchases(results),
         message: 'The sources reproduce the delivered cut. Finalize the exact creator-approved purchases before release.',
       };
     }
@@ -76,7 +84,7 @@ export async function verifyCompositionRelease({ packet, file, video, audio, pla
     return {
       status: 'verified', code: 'COMPOSITION_VERIFIED',
       message: 'Both sources reproduce the delivered cut and have signed permission for this placement.',
-      recipe, placement: releasePlacement, components,
+      recipe, placement: releasePlacement, components, paidPurchases: paidPurchases(results),
     };
   } catch (error) {
     if (!(error instanceof VerificationError) && error?.name !== 'CutError') throw error;
