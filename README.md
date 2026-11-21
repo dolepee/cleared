@@ -36,9 +36,11 @@ Creators can sign a source permission in the workspace. A creator who requires p
 
 Set a combined licence budget to price every missing permission before opening the wallet. The quote counts verified purchases toward that budget and lists network fees separately. Cleared funds one exact offer at a time, checks for an existing mandate before funding another, and closes each mandate by the placement start. If the delegate completes a purchase while the producer is away, reopen the same cut and use the agency’s public address to recover its grant. Verify the revised cut before downloading a release package.
 
-**Download with both source tracks** includes the delivered MP4, both original tracks and the composition receipt. The brand can open this ZIP in the workspace and check it against its own placement and agreement records.
+**Download with both source tracks** includes the delivered MP4, both original tracks and the composition receipt. The brand chooses **Release ZIP with sources** and checks it against its own placement and agreement records.
 
-Use **Download cut and receipt** when the source tracks should stay in their existing storage or travel separately. The brand extracts the MP4 and receipt, selects **Separate files**, and adds both original tracks from its approved source. Cleared reports verification incomplete when either source is missing.
+Use **Download cut and receipt** when the source tracks travel separately. The brand chooses **Cut and receipt ZIP** and attaches both exact source tracks through its own approved arrangements. Cleared reports verification incomplete when a track is missing and blocks release when a track differs from the receipt.
+
+The sender needs the cut, both source tracks and signed permissions to create either ZIP. The receipt covers use of the sources for the recorded placement. Confirm separately that the brand may receive the source files. For paid permissions, the receipt links to public testnet transactions that show the licence amounts.
 
 Save revisions by campaign name in this browser or export a project JSON for later use. The history stores placement changes, fingerprints and proof references.
 
@@ -48,6 +50,13 @@ After `npm ci` in the Cleared checkout, run the same checks without the website 
 
 ```sh
 node scripts/check-release.mjs --package cleared-verified-release.zip --brief brand-placement.json
+```
+
+For a cut-and-receipt ZIP, supply both exact source tracks separately.
+
+```sh
+node scripts/check-release.mjs --package cleared-cut-and-receipt.zip --brief brand-placement.json \
+  --video picture.mp4 --audio soundtrack.m4a
 ```
 
 Use the brand’s own campaign plan and agreement records for `brand-placement.json`. Supply the intended licence scope and each creator’s primary Concordium account and agreement reference. Dates are UTC and the end date is exclusive.

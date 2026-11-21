@@ -6,7 +6,7 @@ import {
   AccountAddress, BlockHash, CcdAmount, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
   buildBasicAccountSigner, signMessage,
 } from '@concordium/web-sdk';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strToU8, unzipSync, zipSync } from 'fflate';
 import { buildTerms, validateBrief } from '../buyer.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from '../campaign-revisions.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
@@ -145,7 +145,7 @@ test('ships a paid composition and both originals as a single portable brand pac
   assert.equal(result.components.audio.purchase.tx, purchaseTx);
 });
 
-test('exports only the cut and its identical receipt when both originals travel separately', async () => {
+test('opens the cut and its identical receipt when both originals travel separately', async () => {
   const annotated = structuredClone(paid);
   annotated.approvals.video.internalAssetNotes = 'private attachment metadata';
   annotated.approvals.audio.terms.deliveryNotes = 'private delivery notes';
@@ -159,15 +159,16 @@ test('exports only the cut and its identical receipt when both originals travel 
   assert.equal(handoff.type, 'application/zip');
   assert.deepEqual(Object.keys(handoffEntries).sort(), ['campaign.mp4', 'cleared-composition-receipt.json']);
   for (const [name, bytes] of Object.entries(handoffEntries)) assert.deepEqual(bytes, fullEntries[name]);
-  await assert.rejects(openCompositionPackage(handoff), { code: 'INVALID_PACKAGE' });
-
-  const delivered = new Blob([handoffEntries['campaign.mp4']]);
-  const receipt = JSON.parse(strFromU8(handoffEntries['cleared-composition-receipt.json']));
-  assert.equal(receipt.approvals.video.internalAssetNotes, undefined);
-  assert.equal(receipt.approvals.audio.terms.deliveryNotes, undefined);
-  const brand = { file: delivered, packet: receipt, placement, expected };
+  const opened = await openCompositionPackage(handoff);
+  assert.deepEqual(Object.keys(opened), ['file', 'packet']);
+  assert.equal(opened.file.name, 'campaign.mp4');
+  assert.deepEqual(await opened.file.arrayBuffer(), await file.arrayBuffer());
+  assert.equal(opened.packet.approvals.video.internalAssetNotes, undefined);
+  assert.equal(opened.packet.approvals.audio.terms.deliveryNotes, undefined);
+  const brand = { ...opened, placement, expected };
   assert.equal((await verifyCompositionRelease(brand, options)).code, 'MISSING_MEDIA');
   assert.equal((await verifyCompositionRelease({ ...brand, video }, options)).code, 'MISSING_MEDIA');
+  assert.equal((await verifyCompositionRelease({ ...brand, video, audio: new Blob([audio, 'changed']) }, options)).code, 'SOURCE_MISMATCH');
   assert.equal((await verifyCompositionRelease({ ...brand, video, audio }, options)).status, 'verified');
 });
 
@@ -211,6 +212,7 @@ function storeArchive(entries, level = 0) {
 test('rejects noncanonical ZIP structure before opening its contents', async () => {
   const entries = await packageEntries();
   const { 'picture.mp4': picture, ...missing } = entries;
+  const split = { 'campaign.mp4': entries['campaign.mp4'], 'cleared-composition-receipt.json': entries['cleared-composition-receipt.json'] };
   const badLocalMethod = new Uint8Array(await storeArchive(entries).arrayBuffer());
   new DataView(badLocalMethod.buffer).setUint16(8, 8, true);
   const oversize = new Blob();
@@ -218,7 +220,9 @@ test('rejects noncanonical ZIP structure before opening its contents', async () 
   const archive = storeArchive(entries);
   for (const malformed of [storeArchive(entries, 6), storeArchive(missing),
     storeArchive({ ...missing, 'another.mp4': picture }), new Blob([badLocalMethod]),
-    archive.slice(0, -1), oversize,
+    archive.slice(0, -1), oversize, storeArchive(split, 6),
+    storeArchive({ 'new-track.mp4': picture, 'cleared-composition-receipt.json': split['cleared-composition-receipt.json'] }),
+    storeArchive({ ...split, 'picture.mp4': picture }),
   ]) await assert.rejects(openCompositionPackage(malformed), { code: 'INVALID_PACKAGE' });
 });
 

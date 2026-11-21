@@ -23,11 +23,23 @@ function refused(args, reason) {
   assert.match(result.stderr, reason);
 }
 
+function packageFixture(includeSources) {
+  const approval = { format: 'cleared.component-rights/1' };
+  const packet = { format: 'cleared.composition-release/1', recipe: {}, approvals: { video: approval, audio: approval } };
+  return zipSync({
+    'campaign.mp4': Uint8Array.of(1),
+    ...(includeSources ? { 'picture.mp4': Uint8Array.of(2), 'soundtrack-original.mp4': Uint8Array.of(3) } : {}),
+    'cleared-composition-receipt.json': strToU8(JSON.stringify(packet)),
+  }, { level: 0 });
+}
+
 test('composition package mode requires a separate brief and refuses legacy flags', () => {
   refused(['--package', 'cut.zip'], /Use --package and --brief/);
   refused(['--package', 'cut.zip', '--brief', 'brand.json', '--file', 'cut.mp4'], /Use --package and --brief/);
   refused(['--package', 'cut.zip', '--brief', 'brand.json', '--historical'], /current composition release/);
   refused(['--file', 'cut.mp4', '--brief', 'brand.json'], /exactly one of --evidence or --tx/);
+  refused(['--file', 'cut.mp4', '--brief', 'brand.json', '--tx', '00'.repeat(32), '--video', 'picture.mp4'],
+    /Use --video and --audio with --package/);
 });
 
 test('composition package mode bounds the brief and requires brand-owned expected agreements', async (t) => {
@@ -53,16 +65,29 @@ test('composition package mode opens the canonical ZIP and blocks an expired bra
   await writeFile(archive, 'not a ZIP');
   refused(args, /Cleared package under the supported media and receipt limits/);
 
-  const approval = { format: 'cleared.component-rights/1' };
-  const packet = { format: 'cleared.composition-release/1', recipe: {}, approvals: { video: approval, audio: approval } };
-  await writeFile(archive, zipSync({
-    'campaign.mp4': Uint8Array.of(1),
-    'picture.mp4': Uint8Array.of(2),
-    'soundtrack-original.mp4': Uint8Array.of(3),
-    'cleared-composition-receipt.json': strToU8(JSON.stringify(packet)),
-  }, { level: 0 }));
+  await writeFile(archive, packageFixture(true));
   // The placement gate runs before decoding media or checking credentials.
   refused(args, /EXPIRED The requested campaign window has ended/);
+  refused([...args, '--video', 'absent.mp4'], /already includes both source tracks/);
+});
+
+test('a cut-and-receipt ZIP requires both separately supplied tracks', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'cleared-check-release-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const brief = join(directory, 'brand.json');
+  const archive = join(directory, 'cut.zip');
+  const video = join(directory, 'picture.mp4');
+  const audio = join(directory, 'soundtrack.mp4');
+  await Promise.all([
+    writeFile(brief, JSON.stringify(brand)), writeFile(archive, packageFixture(false)),
+    writeFile(video, Uint8Array.of(2)), writeFile(audio, Uint8Array.of(3)),
+  ]);
+  const args = ['--package', archive, '--brief', brief];
+  refused(args, /MISSING_MEDIA/);
+  refused([...args, '--video', video], /MISSING_MEDIA/);
+  refused([...args, '--audio', audio], /MISSING_MEDIA/);
+  // With both tracks, the same placement checks apply as for a complete ZIP.
+  refused([...args, '--video', video, '--audio', audio], /EXPIRED The requested campaign window has ended/);
 });
 
 test('legacy file verification still accepts larger briefs', async (t) => {

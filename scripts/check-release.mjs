@@ -21,12 +21,19 @@ async function readPackageBrief(path) {
   return brief;
 }
 
-async function checkPackage(path, briefPath) {
-  const { placement, expected } = await readPackageBrief(briefPath);
+async function checkPackage({ package: path, brief, video: videoPath, audio: audioPath }) {
+  const { placement, expected } = await readPackageBrief(brief);
   if (!plainObject(placement) || !plainObject(expected) || !plainObject(expected.video) || !plainObject(expected.audio)) {
     throw new Error('Provide the brand’s placement and its expected picture and soundtrack agreements in --brief.');
   }
-  const { packet, file, video, audio } = await openCompositionPackage(await openAsBlob(path));
+  const { packet, file, video: packagedVideo, audio: packagedAudio } = await openCompositionPackage(await openAsBlob(path));
+  if ((packagedVideo || packagedAudio) && (videoPath !== undefined || audioPath !== undefined)) {
+    throw new Error('This ZIP already includes both source tracks. Omit --video and --audio.');
+  }
+  const [video, audio] = await Promise.all([
+    packagedVideo ?? (videoPath ? openAsBlob(videoPath) : undefined),
+    packagedAudio ?? (audioPath ? openAsBlob(audioPath) : undefined),
+  ]);
   const result = await verifyCompositionRelease({ packet, file, video, audio, placement, expected });
   if (result.status !== 'verified') throw new Error(`${result.code} ${result.message}`);
   console.log(JSON.stringify({
@@ -42,14 +49,18 @@ async function check() {
   const { values } = parseArgs({ options: {
     package: { type: 'string' }, file: { type: 'string' }, brief: { type: 'string' },
     evidence: { type: 'string' }, tx: { type: 'string' }, historical: { type: 'boolean' },
+    video: { type: 'string' }, audio: { type: 'string' },
   } });
   if (values.package !== undefined) {
     if (!values.package || !values.brief || values.file !== undefined || values.evidence !== undefined ||
         values.tx !== undefined || values.historical) {
-      throw new Error('Use --package and --brief by themselves for a current composition release.');
+      throw new Error('Use --package and --brief for a current composition release. Add --video and --audio when the ZIP contains only the cut and receipt.');
     }
-    await checkPackage(values.package, values.brief);
+    await checkPackage(values);
     return;
+  }
+  if (values.video !== undefined || values.audio !== undefined) {
+    throw new Error('Use --video and --audio with --package for a ZIP containing only the cut and receipt.');
   }
   if (!values.file || !values.brief || Boolean(values.evidence) === Boolean(values.tx)) {
     throw new Error('Use --file and --brief with exactly one of --evidence or --tx.');
