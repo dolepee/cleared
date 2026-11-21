@@ -179,6 +179,17 @@ node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandat
 
 On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Set `CLEARED_AGENT_SIGNER_JSON` to a private `0600` JSON file outside the repo with `network` set to `testnet`, the delegate `address` and its test-only `signingKey` in hexadecimal.
 
+For an exported revision work order, start the local agency operator once:
+
+```sh
+node scripts/agency-operator.mjs --agency "<agency testnet account>" \
+  --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "<local redemption fee ceiling>"
+```
+
+Open the private local link printed by the command. Choose the work order and both exact original files, then select **Review work order**. Review checks the placement, each funded mandate, the delegate and fees before offering an approval. Enter a network fee limit and select **Execute approved plan**. The agent rechecks the selected cut and mandates before redeeming. It offers the cut-and-receipt ZIP after verification.
+
+If the connection drops or the operator restarts, choose the same files and review again. This checks pending transactions and recovers finalized grants without signing. The agency wallet in the Cleared workspace handles funding and cancellation of unused escrow.
+
 ```sh
 node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandate "$CLEARED_MANDATE_ID" --execute \
   --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "$CLEARED_AGENT_FEE_BUDGET_CCD"

@@ -144,6 +144,10 @@ async function signerFromFile(path, signerAddress) {
   return { signer: buildBasicAccountSigner(data.signingKey), publicKey };
 }
 
+export async function checkDelegateSigner(path, delegate) {
+  await signerFromFile(path, delegate);
+}
+
 function chainOperations(client, deployment) {
   const buyer = createBuyerActions(client, deployment);
   return {

@@ -27,17 +27,12 @@ export async function revisionApproval(choice, agency) {
   return sha256Hex(new TextEncoder().encode(json));
 }
 
-export async function settleRevision({ choice, approval, agency, signerPath, maxFee }, {
-  buyer = createBuyerActions(), run = runMandate, verify = verifyCompositionRelease,
+export async function preflightRevisionSettlement({ choice, agency }, {
+  buyer = createBuyerActions(), run = runMandate,
 } = {}) {
-  ensure(choice && txPattern.test(approval ?? '') && approval === await revisionApproval(choice, agency),
-    'REVISION_APPROVAL_CHANGED', 'Review and approve this exact revision plan before executing it.');
-  ensure(typeof agency === 'string' && agency && typeof signerPath === 'string' && signerPath && maxFee !== undefined,
-    'INVALID_EXECUTION', 'Supply the agency account, private delegate signer and total testnet redemption fee budget.');
-  const selections = choice.quote.selections;
-  ensure(selections.length > 0 && selections.length <= 2, 'INVALID_EXECUTION', 'Choose a plan with one or two outstanding purchases.');
-  const feeBudget = parseCcd(maxFee);
-  ensure(feeBudget > 0n, 'INVALID_EXECUTION', 'Supply a positive total redemption fee budget.');
+  const selections = choice?.quote.selections;
+  ensure(typeof agency === 'string' && agency && selections?.length > 0 && selections.length <= 2,
+    'INVALID_EXECUTION', 'Choose an agency and a plan with one or two outstanding purchases.');
   const mandates = await Promise.all(selections.map(async ({ brief, termsDigest, capMicroCcd }) => {
     const record = await buyer.findPurchaseMandate({ account: agency, brief, expectedTermsDigest: termsDigest });
     ensure(record?.termsMatch && record.deployment === PURCHASE_DEPLOYMENT.id && record.redeemedOffer === null &&
@@ -51,15 +46,38 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
     mandate: mandates[i].id, deployment: PURCHASE_DEPLOYMENT.id, offerIds: [offerId],
   }));
   const preflight = await Promise.all(actions.map((action) => run({ ...action, quoteFee: true })));
+  return { selections, mandates, actions, preflight };
+}
+
+export function revisionFeeQuotes({ selections, mandates, actions, preflight }) {
   ensure(preflight.every((result, i) => result.status === 'ready' && result.offerId === actions[i].offerIds[0] &&
     result.mandateId === actions[i].mandate && result.delegate === mandates[i].agent &&
     String(result.capMicroCcd) === selections[i].capMicroCcd),
     'MANDATE_CHANGED', 'Every exact mandate and offer must be ready before the delegate starts.');
-  const quotedFees = preflight.map(({ maximumFeeAtQuoteMicroCcd }) => {
+  return preflight.map(({ maximumFeeAtQuoteMicroCcd }) => {
     ensure(/^[1-9]\d{0,19}$/.test(maximumFeeAtQuoteMicroCcd ?? ''), 'FEE_PREFLIGHT_UNAVAILABLE',
       'A redemption has no fresh fee quote. Try again before signing.');
     return BigInt(maximumFeeAtQuoteMicroCcd);
   });
+}
+
+export async function settleRevision({ choice, approval, agency, signerPath, maxFee, expectedMandates }, {
+  buyer = createBuyerActions(), run = runMandate, verify = verifyCompositionRelease,
+} = {}) {
+  ensure(choice && txPattern.test(approval ?? '') && approval === await revisionApproval(choice, agency),
+    'REVISION_APPROVAL_CHANGED', 'Review and approve this exact revision plan before executing it.');
+  ensure(typeof signerPath === 'string' && signerPath && maxFee !== undefined,
+    'INVALID_EXECUTION', 'Supply the agency account, private delegate signer and total testnet redemption fee budget.');
+  const feeBudget = parseCcd(maxFee);
+  ensure(feeBudget > 0n, 'INVALID_EXECUTION', 'Supply a positive total redemption fee budget.');
+  const prepared = await preflightRevisionSettlement({ choice, agency }, { buyer, run });
+  const { selections, actions, mandates } = prepared;
+  if (expectedMandates) {
+    ensure(expectedMandates.length === mandates.length && mandates.every(({ id, agent, redeemBy }, i) =>
+      id === expectedMandates[i].id && agent === expectedMandates[i].agent && String(redeemBy) === expectedMandates[i].redeemBy),
+    'MANDATE_CHANGED', 'A reviewed mandate, delegate or deadline changed. Review the work order again.');
+  }
+  const quotedFees = revisionFeeQuotes(prepared);
   const quotedTotal = quotedFees.reduce((sum, fee) => sum + fee, 0n);
   ensure(quotedTotal <= feeBudget, 'NETWORK_FEE_BUDGET_EXCEEDED',
     'The combined redemption fee quotes exceed the budget. No purchase has been sent.');
