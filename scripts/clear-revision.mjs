@@ -1,6 +1,6 @@
 import { openAsBlob } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { lstat, realpath, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEvidenceAttachment } from '../site/release-evidence.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
@@ -10,27 +10,45 @@ import { revisionApproval, settleRevision } from './revision-agent-execute.mjs';
 
 const MAX_JOB_BYTES = 16 * 1024;
 
-async function readTrack(track, base) {
+async function pathInJob(base, name) {
+  ensure(!isAbsolute(name), 'INVALID_SOURCE_PATH', 'Source and permission paths must be relative to the revision job.');
+  const path = await realpath(resolve(base, name)).catch(() => null);
+  const inside = path && relative(base, path);
+  ensure(inside && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside) &&
+    (await stat(path)).isFile(), 'INVALID_SOURCE_PATH', 'Source and permission files must be inside the revision job directory.');
+  return path;
+}
+
+async function resolveTrack(track, base) {
   ensure(plainObject(track) && typeof track.file === 'string' && track.file &&
     typeof track.permission === 'string' && track.permission && plainObject(track.expected),
   'INVALID_JOB', 'Each source needs a local file, a signed permission file and the brand’s expected agreement.');
+  const [filePath, permissionPath] = await Promise.all([pathInJob(base, track.file), pathInJob(base, track.permission)]);
+  return { ...track, filePath, permissionPath };
+}
+
+async function readTrack({ id, filePath, permissionPath, expected, purchaseTx }) {
   const [file, approval] = await Promise.all([
-    openAsBlob(resolve(base, track.file)),
-    openAsBlob(resolve(base, track.permission)).then(parseEvidenceAttachment),
+    openAsBlob(filePath),
+    openAsBlob(permissionPath).then(parseEvidenceAttachment),
   ]);
-  return { id: track.id, file, approval, expected: track.expected, purchaseTx: track.purchaseTx };
+  return { id, file, approval, expected, purchaseTx };
 }
 
 async function readJob(path) {
-  const input = await openAsBlob(path);
+  const jobPath = await realpath(path);
+  const input = await openAsBlob(jobPath);
   ensure(input.size > 0 && input.size <= MAX_JOB_BYTES, 'INVALID_JOB', 'Use a revision job JSON file up to 16 KiB.');
   const job = JSON.parse(await input.text());
   ensure(plainObject(job) && plainObject(job.placement) && Array.isArray(job.soundtracks) &&
     job.soundtracks.length >= 1 && job.soundtracks.length <= 3,
   'INVALID_JOB', 'Supply one intended placement, one picture and one to three acceptable soundtracks.');
-  const base = dirname(resolve(path));
-  const [picture, ...soundtracks] = await Promise.all([job.picture, ...job.soundtracks].map((track) => readTrack(track, base)));
-  return { placement: job.placement, maxSpend: job.maxSpend, agency: job.agency, picture, soundtracks };
+  const base = dirname(jobPath);
+  const tracks = await Promise.all([job.picture, ...job.soundtracks].map((track) => resolveTrack(track, base)));
+  const paths = tracks.flatMap(({ filePath, permissionPath }) => [filePath, permissionPath]);
+  ensure(new Set(paths).size === paths.length, 'INVALID_SOURCE_PATH', 'Use a separate source file and permission for each track.');
+  const [picture, ...soundtracks] = await Promise.all(tracks.map(readTrack));
+  return { placement: job.placement, maxSpend: job.maxSpend, agency: job.agency, selection: job.selection, picture, soundtracks };
 }
 
 async function main() {
@@ -61,12 +79,20 @@ async function main() {
   }
   if (values.execute) {
     ensure(status === 'needs-approval', 'INVALID_EXECUTION', 'Execution requires an eligible plan with outstanding purchases.');
+    if (values.release) {
+      const existing = await lstat(values.release).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      ensure(!existing, 'RELEASE_PATH_EXISTS', 'Choose an unused output path before settling the purchases.');
+    }
     const result = await settleRevision({ choice, approval: values['approve-plan'], agency: job.agency,
       signerPath: values.signer, maxFee: values['max-fee-ccd'] });
     releaseRequest = result.request;
     report.status = result.status;
     report.settlements = result.purchases;
-    if (result.mandate) report.stoppedAtMandate = { id: result.mandate, status: result.outcome };
+    if (result.outcome) report.outcome = result.outcome;
+    if (result.mandate) report.stoppedAtMandate = { id: result.mandate, ...(result.stoppedTx && { tx: result.stoppedTx }) };
     if (result.status === 'covered') {
       report.choice.remainingMicroCcd = '0';
       report.choice.totalMicroCcd = result.totalMicroCcd;
@@ -75,9 +101,14 @@ async function main() {
     }
   }
   if (releaseRequest && values.release) {
-    const zip = await packageCompositionHandoff(releaseRequest);
-    await writeFile(values.release, new Uint8Array(await zip.arrayBuffer()), { flag: 'wx', mode: 0o600 });
-    report.release = values.release;
+    try {
+      const zip = await packageCompositionHandoff(releaseRequest);
+      await writeFile(values.release, new Uint8Array(await zip.arrayBuffer()), { flag: 'wx', mode: 0o600 });
+      report.release = values.release;
+    } catch (error) {
+      report.status = 'export-blocked';
+      report.outcome = /^[A-Z_]{3,65}$/.test(error?.code ?? '') ? error.code : 'RELEASE_EXPORT_FAILED';
+    }
   }
   console.log(JSON.stringify(report));
   if (report.status !== 'covered') {

@@ -6,6 +6,14 @@ import { runMandate } from './exercise-mandate.mjs';
 
 const txPattern = /^[a-f0-9]{64}$/;
 
+function failureCode(error, fallback) {
+  return /^[A-Z_]{3,65}$/.test(error?.code ?? '') ? error.code : fallback;
+}
+
+function ccdAmount(micro) {
+  return `${micro / 1_000_000n}.${(micro % 1_000_000n).toString().padStart(6, '0')}`;
+}
+
 export async function revisionApproval(choice, agency) {
   const { request, quote } = choice;
   const purchases = quote.selections.map(({ roles, offerId, termsDigest, capMicroCcd }) =>
@@ -21,10 +29,14 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
 } = {}) {
   ensure(choice && txPattern.test(approval ?? '') && approval === await revisionApproval(choice, agency),
     'REVISION_APPROVAL_CHANGED', 'Review and approve this exact revision plan before executing it.');
-  ensure(typeof agency === 'string' && agency && typeof signerPath === 'string' && signerPath && parseCcd(maxFee) > 0n,
-    'INVALID_EXECUTION', 'Supply the agency account, private delegate signer and a positive testnet fee limit per purchase.');
+  ensure(typeof agency === 'string' && agency && typeof signerPath === 'string' && signerPath && maxFee !== undefined,
+    'INVALID_EXECUTION', 'Supply the agency account, private delegate signer and total testnet redemption fee budget.');
   const selections = choice.quote.selections;
   ensure(selections.length > 0 && selections.length <= 2, 'INVALID_EXECUTION', 'Choose a plan with one or two outstanding purchases.');
+  const feeBudget = parseCcd(maxFee);
+  const count = BigInt(selections.length);
+  const share = feeBudget / count;
+  ensure(share > 0n, 'INVALID_EXECUTION', 'The fee budget must allow a positive share for every outstanding purchase.');
   const mandates = await Promise.all(selections.map(async ({ brief, termsDigest, capMicroCcd }) => {
     const record = await buyer.findPurchaseMandate({ account: agency, brief, expectedTermsDigest: termsDigest });
     ensure(record?.termsMatch && record.deployment === PURCHASE_DEPLOYMENT.id && record.redeemedOffer === null &&
@@ -48,28 +60,38 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
   for (const [i, action] of actions.entries()) {
     let result;
     try {
-      result = await run({ ...action, execute: true, signerPath, maxFee });
+      const feeShare = i === 0 ? share + feeBudget % count : share;
+      result = await run({ ...action, execute: true, signerPath, maxFee: ccdAmount(feeShare) });
     } catch (error) {
-      const outcome = /^[A-Z_]{3,65}$/.test(error?.code ?? '') ? error.code : 'AGENT_OPERATION_FAILED';
+      const outcome = failureCode(error, 'AGENT_OPERATION_FAILED');
       return { status: 'execution-blocked', mandate: action.mandate, outcome, purchases };
     }
     if (!['finalized', 'already_redeemed'].includes(result.status)) {
-      return { status: 'awaiting-settlement', mandate: action.mandate, outcome: result.status, purchases };
+      const status = result.status === 'uncertain' ? 'awaiting-settlement' : 'execution-blocked';
+      return { status, mandate: action.mandate, outcome: result.reason ?? result.status, purchases,
+        ...(txPattern.test(result.txHash ?? '') && { stoppedTx: result.txHash }) };
     }
-    ensure(result.offerId === action.offerIds[0] && result.mandateId === action.mandate && txPattern.test(result.txHash ?? ''),
-      'SETTLEMENT_CHANGED', 'The delegate did not return a finalized purchase for the exact selected offer.');
+    if (result.offerId !== action.offerIds[0] || result.mandateId !== action.mandate || !txPattern.test(result.txHash ?? '')) {
+      return { status: 'execution-blocked', mandate: action.mandate, outcome: 'SETTLEMENT_CHANGED', purchases,
+        ...(txPattern.test(result.txHash ?? '') && { stoppedTx: result.txHash }) };
+    }
     for (const role of selections[i].roles) purchases[role] = result.txHash;
   }
   const completed = { ...request, packet: { ...request.packet, purchases } };
-  const verdict = await verify(completed);
-  ensure(verdict.status === 'verified', verdict.code, verdict.message);
-  const priceMatches = selections.every(({ roles, termsDigest, capMicroCcd }) => roles.every((role) =>
-    verdict.paidPurchases.some((receipt) => receipt.role === role && receipt.tx === purchases[role] &&
-      receipt.termsDigest === termsDigest && receipt.paidMicroCcd === capMicroCcd)));
-  ensure(priceMatches, 'SETTLEMENT_CHANGED', 'The verified receipts must match each approved source and price.');
-  const byTx = new Map(verdict.paidPurchases.map(({ tx, paidMicroCcd }) => [tx, BigInt(paidMicroCcd)]));
-  const total = [...byTx.values()].reduce((sum, paid) => sum + paid, 0n);
-  ensure(total.toString() === choice.quote.totalMicroCcd && total <= BigInt(choice.quote.maxSpendMicroCcd),
-    'SETTLEMENT_CHANGED', 'The verified source payments must match the approved total.');
-  return { status: 'covered', request: completed, purchases: verdict.paidPurchases, totalMicroCcd: total.toString() };
+  try {
+    const verdict = await verify(completed);
+    ensure(verdict.status === 'verified', verdict.code ?? 'RELEASE_NOT_VERIFIED',
+      verdict.message ?? 'The composed cut could not be verified after settlement.');
+    const priceMatches = selections.every(({ roles, termsDigest, capMicroCcd }) => roles.every((role) =>
+      verdict.paidPurchases.some((receipt) => receipt.role === role && receipt.tx === purchases[role] &&
+        receipt.termsDigest === termsDigest && receipt.paidMicroCcd === capMicroCcd)));
+    ensure(priceMatches, 'SETTLEMENT_CHANGED', 'The verified receipts must match each approved source and price.');
+    const byTx = new Map(verdict.paidPurchases.map(({ tx, paidMicroCcd }) => [tx, BigInt(paidMicroCcd)]));
+    const total = [...byTx.values()].reduce((sum, paid) => sum + paid, 0n);
+    ensure(total.toString() === choice.quote.totalMicroCcd && total <= BigInt(choice.quote.maxSpendMicroCcd),
+      'SETTLEMENT_CHANGED', 'The verified source payments must match the approved total.');
+    return { status: 'covered', request: completed, purchases: verdict.paidPurchases, totalMicroCcd: total.toString() };
+  } catch (error) {
+    return { status: 'verification-blocked', outcome: failureCode(error, 'RELEASE_NOT_VERIFIED'), purchases };
+  }
 }

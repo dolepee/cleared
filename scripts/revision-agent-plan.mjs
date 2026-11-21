@@ -1,7 +1,7 @@
 import { createBuyerActions, parseCcd } from '../site/buyer.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from '../site/composition-release.mjs';
 import { renderCut } from '../site/render-cut.mjs';
-import { ensure, plainObject } from '../site/rights-scope.mjs';
+import { ensure, plainObject, utcDay } from '../site/rights-scope.mjs';
 import { quoteSourcePurchases, recoverSourcePurchases } from '../site/source-purchase-plan.mjs';
 
 function validateTrack(track) {
@@ -10,11 +10,13 @@ function validateTrack(track) {
   'INVALID_JOB', 'Provide a nonempty source file, signed permission and expected creator agreement for each track.');
 }
 
-export async function planRevision({ picture, soundtracks, placement, maxSpend, agency }, {
-  render = renderCut, verify = verifyCompositionRelease, quote = quoteSourcePurchases, buyer = createBuyerActions(),
+export async function planRevision({ picture, soundtracks, placement, maxSpend, agency, selection = 'preferred' }, {
+  render = renderCut, verify = verifyCompositionRelease, quote = quoteSourcePurchases, buyer = createBuyerActions(), now = Date.now,
 } = {}) {
   ensure(plainObject(placement) && Array.isArray(soundtracks) && soundtracks.length >= 1 && soundtracks.length <= 3,
     'INVALID_JOB', 'Supply one intended placement and one to three acceptable soundtracks.');
+  ensure(selection === 'preferred' || selection === 'lowest-new-spend',
+    'INVALID_JOB', 'Choose preferred or lowest-new-spend as the soundtrack selection policy.');
   parseCcd(maxSpend);
   validateTrack(picture);
   soundtracks.forEach(validateTrack);
@@ -53,11 +55,18 @@ export async function planRevision({ picture, soundtracks, placement, maxSpend, 
         });
         request = { ...request, packet: { ...packet, purchases: { ...purchases, ...recovered } } };
       }
+      const missingAtStart = verdict.status === 'incomplete' && (verdict.code === 'PURCHASE_RECOVERY_REQUIRED' ||
+        (verdict.code === 'MISSING_PURCHASE' && utcDay(verdict.placement.start) <= BigInt(now())));
+      if (missingAtStart) {
+        options.push({ id, status: 'blocked', code: 'PLACEMENT_ALREADY_STARTED', remainingMicroCcd: null, totalMicroCcd: null,
+          message: 'This placement already started. Recover purchases finalized by its start or supply a future placement.' });
+        continue;
+      }
       const priced = await quote({ request, maxSpend }, { planOffers: buyer.plan, verify: async () => verdict });
       options.push({ id, status: priced.status, code: priced.code, message: priced.message,
         remainingMicroCcd: priced.remainingMicroCcd, totalMicroCcd: priced.totalMicroCcd });
       if (priced.status === 'blocked') continue;
-      if (!choice || BigInt(priced.remainingMicroCcd) < BigInt(choice.quote.remainingMicroCcd)) {
+      if (!choice || (selection === 'lowest-new-spend' && BigInt(priced.remainingMicroCcd) < BigInt(choice.quote.remainingMicroCcd))) {
         choice = { id, request: priced.request, quote: priced };
       }
     } catch (error) {

@@ -54,7 +54,7 @@ test('preflights every offer before executing, then verifies the cut with both r
     async run(action) {
       actions.push([action.mandate, action.execute === true]);
       if (action.execute) {
-        assert.equal(action.maxFee, '8');
+        assert.equal(action.maxFee, '4.000000');
         assert.deepEqual(action.offerIds, [action.mandate]);
         return { status: 'finalized', mandateId: action.mandate, offerId: action.mandate, txHash: action.mandate.repeat(64) };
       }
@@ -97,11 +97,33 @@ test('a later fee rejection preserves the completed receipt and withholds releas
     purchases: { video: tx } });
 });
 
+test('a different redeemed offer stops the run and retains earlier receipts for recovery', async () => {
+  const otherTx = 'bb'.repeat(32);
+  const result = await execute({
+    signed: async (action) => action.mandate === '2'
+      ? { status: 'finalized', txHash: tx, mandateId: '2', offerId: '2' }
+      : { status: 'already_redeemed', txHash: otherTx, mandateId: '3', offerId: '9' },
+    verify: () => assert.fail('mismatched purchase must prevent release'),
+  });
+  assert.deepEqual(result, { status: 'execution-blocked', mandate: '3', outcome: 'SETTLEMENT_CHANGED', stoppedTx: otherTx,
+    purchases: { video: tx } });
+});
+
+test('a later verifier failure preserves both receipts without a release request', async () => {
+  const result = await execute({
+    signed: async (action) => ({ status: 'already_redeemed', mandateId: action.mandate,
+      offerId: action.offerIds[0], txHash: action.mandate.repeat(64) }),
+    verify: async () => ({ status: 'incomplete' }),
+  });
+  assert.deepEqual(result, { status: 'verification-blocked', outcome: 'RELEASE_NOT_VERIFIED',
+    purchases: { video: '2'.repeat(64), audio: '3'.repeat(64) } });
+});
+
 test('a changed brief chooses the eligible soundtrack with the least new spend', async () => {
   const track = (id) => ({ id, file: new Blob([id]), approval: {}, expected: {} });
   const costs = { higher: '500000', lower: '200000' };
   const result = await planRevision({ picture: track('picture'), soundtracks: ['wrong-scope', 'higher', 'lower'].map(track),
-    placement: { territory: 'US' }, maxSpend: '1' }, {
+    placement: { territory: 'US' }, maxSpend: '1', selection: 'lowest-new-spend' }, {
     buyer: {},
     render: async ({ audio }) => ({ file: new Blob(['cut']), recipe: { id: await audio.text() } }),
     verify: async ({ packet }) => ({ status: packet.recipe.id === 'wrong-scope' ? 'denied' : 'verified' }),
