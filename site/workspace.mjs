@@ -1,4 +1,4 @@
-import { canonicalOfferIds, createBuyerActions, connectWallet, sha256Hex, validateBrief } from './buyer.mjs';
+import { canonicalOfferIds, createBuyerActions, connectWallet, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
 import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
@@ -20,6 +20,10 @@ const purchasesAvailable = PURCHASE_DEPLOYMENT?.purchaseIndex === true;
 const explorer = (tx) => `https://ccdexplorer.io/testnet/transaction/${tx}`;
 const hashIsValid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const journal = () => createApprovalJournal(localStorage);
+const fundForm = byId('fund-form');
+const approveFunding = byId('approve-funding');
+let fundingReview;
+let fundingRevision = 0;
 
 const views = ['campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
@@ -205,7 +209,7 @@ async function withWalletAction(group, { description, subject, stillCurrent, rel
   try { signed = await execute(beforeApproval, checkCurrent); }
   catch (error) {
     if (!record) throw error;
-    if (stoppedBeforeSend && !record.repeated) {
+    if ((stoppedBeforeSend || (error instanceof PurchaseError && error.code === 'WALLET_NOT_REQUESTED')) && !record.repeated) {
       journal().clear(record);
       showRecoveries(group);
       throw error;
@@ -254,6 +258,7 @@ function listOffers(plan) {
 }
 
 function clearCampaign() {
+  clearFundingReview();
   states.campaign = null;
   states.covered = null;
   byId('offer-list').hidden = true;
@@ -333,16 +338,65 @@ coveredButton.addEventListener('click', action(coveredButton, 'campaign-status',
   setNotice('campaign-status', 'Release package created · 0 CCD in new licence payments.');
 }));
 
+function clearFundingReview() {
+  fundingRevision += 1;
+  fundingReview = undefined;
+  byId('funding-cost').hidden = true;
+  approveFunding.hidden = true;
+}
+
+fundForm.addEventListener('input', () => {
+  clearFundingReview();
+  setNotice('campaign-status');
+});
+
 handleForm('fund-form', 'campaign-status', async (form) => {
+  clearFundingReview();
   if (!purchasesAvailable) throw new Error('Funding requires the updated testnet deployment.');
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
+  const { brief, plan, source } = current;
   const fundingFields = values(form);
-  const stillCurrent = () => states.campaign === current &&
-    Object.entries(fundingFields).every(([field, value]) => form.elements[field].value.trim().normalize('NFC') === value);
-  const useWallet = await getWallet();
+  const revision = fundingRevision;
+  const stillCurrent = () => states.campaign === current && fundingRevision === revision;
+  const { account } = await getWallet();
+  if (!stillCurrent()) return;
+  const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(source ? brief.runStart : brief.runEnd));
+  const quote = await buyer.quoteMandateFunding({ account, ...fundingFields, brief, plan, redeemBy });
+  if (!stillCurrent()) return;
+  details('funding-cost', [
+    ['Agency account', account],
+    ['Agency escrow', formatCcd(quote.capMicroCcd)],
+    ['Estimated funding fee', `Up to ${formatCcd(quote.feeMicroCcd)} at current testnet rates`],
+    ['Total funds needed', formatCcd(quote.requiredMicroCcd)],
+    ['Available agency funds', formatCcd(quote.availableMicroCcd)],
+  ]);
+  if (!quote.canAfford) {
+    setNotice('campaign-status', 'This agency has insufficient test CCD for both escrow and funding fees.', true);
+    return;
+  }
+  fundingReview = { account, current, fundingFields, stillCurrent, redeemBy, maxFundingFeeMicroCcd: quote.feeMicroCcd };
+  approveFunding.hidden = false;
+  setNotice('campaign-status', 'Compare the fee shown in your wallet before signing. The delegate pays a separate fee when redeeming.');
+  approveFunding.focus();
+});
+
+approveFunding.addEventListener('click', action(approveFunding, 'campaign-status', async () => {
+  const review = fundingReview;
+  if (!review?.stillCurrent()) throw new Error('Check the funding cost for this mandate again.');
+  const stillCurrent = () => fundingReview === review && review.stillCurrent();
+  let useWallet;
+  try { useWallet = await getWallet(review.account); }
+  catch (error) {
+    if (fundingReview === review) clearFundingReview();
+    throw error;
+  }
   if (!stillCurrent()) throw new Error('The brief or funding details changed while the wallet was opening. Check them again.');
-  const approve = () => approveCampaignMandate({ current, fundingFields, stillCurrent, useWallet });
+  const approve = async () => {
+    try { return await approveCampaignMandate({ ...review, stillCurrent, useWallet }); }
+    finally { if (fundingReview === review) clearFundingReview(); }
+  };
+  const { current } = review;
   if (!navigator.locks) {
     if (current.source) throw new Error('Use a browser with Web Locks to prevent overlapping source approvals.');
     return approve();
@@ -352,9 +406,9 @@ handleForm('fund-form', 'campaign-status', async (form) => {
     if (!lock) throw new Error('This agency has another approval in progress. Check its outcome before funding again.');
     return approve();
   });
-});
+}));
 
-async function approveCampaignMandate({ current, fundingFields, stillCurrent, useWallet }) {
+async function approveCampaignMandate({ current, fundingFields, stillCurrent, useWallet, redeemBy, maxFundingFeeMicroCcd }) {
   const { brief, plan, offerIds } = current;
   let sourceQuote;
   let relatedPurchaseKeys;
@@ -380,11 +434,10 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
     const approval = { deployment: DEFAULT_DEPLOYMENT.id, kind: 'mandate', sender: useWallet.account };
     relatedPurchaseKeys = await Promise.all(sourceQuote.selections.map(({ brief: selected }) => approvalKey(approval, purchaseScope(selected))));
   }
-  const expiry = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(current.source ? brief.runStart : brief.runEnd));
   const outcome = await withWalletAction('campaign', {
     description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent, relatedPurchaseKeys,
   }, (beforeApproval, beforeSend) => buyer.fundMandate({
-    ...useWallet, ...fundingFields, brief, plan, redeemBy: expiry, beforeApproval, beforeSend,
+    ...useWallet, ...fundingFields, brief, plan, redeemBy, beforeApproval, beforeSend, maxFundingFeeMicroCcd,
   }));
   if (outcome?.status === 'finalized') {
     if (states.mandate?.id === outcome.id && states.mandate.deployment === DEFAULT_DEPLOYMENT.id &&

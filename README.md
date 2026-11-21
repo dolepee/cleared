@@ -42,6 +42,8 @@ The release ZIP includes the delivered MP4, both originals, and the composition 
 
 The corrected buyer-authority build allows one funded or settled mandate per agency and exact file scope. The same licence can be funded again after returning unused escrow. A browser records its approval before opening the wallet. Use **Recorded approvals** to restore the transaction or mandate after a disconnect. An uncertain cancellation stays with that mandate while other mandates are available.
 
+Select **Check funding cost** to see the escrow, estimated maximum agency funding fee and spendable balance before signing. Cleared rechecks those figures before asking the wallet to approve. Compare the fee in the wallet using its current rates. The delegate pays a separate redemption fee.
+
 The operator can inspect a mandate from the repository root without a key.
 
 ```sh

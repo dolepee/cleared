@@ -1,6 +1,6 @@
 import {
   AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractAddress, Energy,
-  Parameter, ReceiveName, TransactionHash,
+  Parameter, ReceiveName, TransactionHash, convertEnergyToMicroCcd, getEnergyCost,
 } from '@concordium/web-sdk';
 import { serializeTypeValue } from '@concordium/web-sdk/schema';
 import {
@@ -17,6 +17,7 @@ const REGISTRY = ContractAddress.create(12802, 0);
 const MAX_DISCOVERY = 256;
 const MAX_NEW_RECORDS = 64;
 const MAX_IO = 8;
+const MAX_FUNDING_QUOTE_AGE_MS = 120_000;
 
 export class PurchaseError extends Error {
   constructor(code, message, options) {
@@ -283,21 +284,32 @@ export async function connectWallet(provider = globalThis.window?.concordium) {
   return { provider: connected, accounts };
 }
 
-async function sign(wallet, account, contract, entrypoint, params, attached = 0n, record, beforeSend) {
+function updatePayload(contract, entrypoint, attached, maxExecutionEnergy = 20_000n) {
+  return {
+    address: contract,
+    receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
+    amount: CcdAmount.fromMicroCcd(attached),
+    maxContractExecutionEnergy: Energy.create(maxExecutionEnergy),
+  };
+}
+
+async function sign(wallet, account, contract, entrypoint, params, attached = 0n, record, beforeSend, maxExecutionEnergy) {
   const provider = await testnetWallet(wallet);
   // Validate locally before any approval prompt. The identical schema gets
   // passed to the wallet so the user can inspect all transaction parameters.
   const parameter = Parameter.toHexString(serialized(entrypoint, params));
   if (record) await record(parameter);
-  beforeSend?.();
+  try {
+    if (record) await testnetWallet(provider);
+    beforeSend?.();
+  } catch (cause) {
+    throw new PurchaseError('WALLET_NOT_REQUESTED', cause?.message ?? 'The wallet request was stopped before signing.', { cause });
+  }
   let txHash;
   try {
-    txHash = await provider.sendTransaction(account, AccountTransactionType.Update, {
-      address: contract,
-      receiveName: ReceiveName.fromString(`cleared.${entrypoint}`),
-      amount: CcdAmount.fromMicroCcd(attached),
-      maxContractExecutionEnergy: Energy.create(20_000n),
-    }, params, { type: 'parameter', value: btoa(String.fromCharCode(...schemaFor(entrypoint, params))) });
+    txHash = await provider.sendTransaction(account, AccountTransactionType.Update,
+      updatePayload(contract, entrypoint, attached, maxExecutionEnergy), params,
+      { type: 'parameter', value: btoa(String.fromCharCode(...schemaFor(entrypoint, params))) });
   } catch (error) {
     // Wallet for Web 2.12.2 returns this untyped error from its Reject callback.
     // Reject is also available while sending, so this is not proof of non-submission.
@@ -452,13 +464,13 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
 export function createBuyerActions(client = createReadClient(), deployment = DEFAULT_DEPLOYMENT) {
   requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
   const readOptions = { client, deployment: deployment.id };
-  function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, beforeSend, targetId, expiresAtMs } = {}) {
+  function send(wallet, account, entrypoint, params, attached = 0n, { beforeApproval, beforeSend, targetId, expiresAtMs, maxExecutionEnergy } = {}) {
     const record = beforeApproval && (async (parameter) => {
       const snapshot = await readSnapshot(readOptions);
       const intent = await recordApproval({ client, deployment, snapshot, sender: account, entrypoint, parameter, attached, targetId, expiresAtMs });
       await beforeApproval(intent);
     });
-    return sign(wallet, account, deployment.contract, entrypoint, params, attached, record, beforeSend);
+    return sign(wallet, account, deployment.contract, entrypoint, params, attached, record, beforeSend, maxExecutionEnergy);
   }
   async function checkAuthority(terms, block) {
     try {
@@ -563,7 +575,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     return { ...mandate, termsMatch, txHash: grant.tx };
   }
 
-  async function fundMandate({ wallet, account, delegate, buyerTokenId, brief, plan: selection, redeemBy, beforeApproval, beforeSend }) {
+  async function prepareFunding({ account, delegate, buyerTokenId, brief, plan: selection, redeemBy }) {
     const principal = address(account, 'agency account address');
     const agent = address(delegate, 'delegate account address');
     requireThat(!accountsMatch(principal, agent), 'WALLET_ROLE', 'Choose a delegate account distinct from the agency account.');
@@ -573,7 +585,8 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     const chosen = checked.selected;
     requireThat(chosen && chosen.id === selection?.selected?.id && sameBrief(chosen.terms, brief),
       'OFFER_CHANGED', 'The eligible offer changed. Review the latest offers before funding.');
-    const { block, blockTimeMs } = await readSnapshot({ ...readOptions, block: checked.snapshot });
+    const snapshot = await readSnapshot({ ...readOptions, block: checked.snapshot });
+    const { block, blockTimeMs } = snapshot;
     const deadline = timestamp(redeemBy, 'redemption deadline');
     requireThat(deadline > BigInt(blockTimeMs) && deadline <= BigInt(chosen.expiry) && deadline <= brief.runEnd,
       'INVALID_INPUT', 'The redemption deadline must be in the future and within the approved offer and campaign.');
@@ -593,7 +606,91 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
       'WALLET_ROLE', 'Use the delegate’s primary account address rather than an alias.');
     const params = { terms: schemaTerms(chosen.terms), agent, redeem_by: iso(deadline) };
     if (deployment.buyerAuthority) params.buyer = await checkBuyerAuthority({ token: buyerTokenId, principal, agent, block });
-    const txHash = await send(wallet, principal, 'createMandate', params, cap, { beforeApproval, beforeSend, expiresAtMs: deadline });
+    return { principal, agent, params, cap, deadline, snapshot };
+  }
+
+  function checkFundingWindow(blockTimeMs, deadline) {
+    const now = Date.now();
+    const age = now - blockTimeMs;
+    requireThat(Number.isSafeInteger(blockTimeMs) && age >= -5_000 && age <= MAX_FUNDING_QUOTE_AGE_MS,
+      'FUNDING_FEE_STALE', 'The finalized funding estimate is outside the allowed time window. Check funding cost again.');
+    requireThat(deadline > BigInt(now), 'FUNDING_DEADLINE_PASSED', 'The redemption deadline passed before signing. Check the current offer again.');
+  }
+
+  async function fundingQuote({ principal, params, cap, deadline, snapshot }) {
+    const { block, hash, blockTimeMs } = snapshot;
+    const invoker = AccountAddress.fromBase58(principal);
+    const message = serialized('createMandate', params);
+    const payload = updatePayload(deployment.contract, 'createMandate', cap);
+    const [simulation, rates, agency, nonce] = await Promise.all([
+      client.invokeContract({ invoker, contract: payload.address, method: payload.receiveName, parameter: message, amount: payload.amount }, block),
+      client.getBlockChainParameters(block),
+      client.getAccountInfo(invoker, block),
+      client.getNextAccountNonce(invoker),
+    ]).catch((cause) => { throw new PurchaseError('FUNDING_FEE_UNAVAILABLE', 'Could not estimate the exact agency funding transaction.', { cause }); });
+    checkFundingWindow(blockTimeMs, deadline);
+    requireThat(AccountAddress.instanceOf(agency?.accountAddress) && AccountAddress.equals(agency.accountAddress, invoker),
+      'AGENCY_ACCOUNT_MISMATCH', 'The node did not confirm the connected funding account.');
+    const available = agency.accountAvailableBalance?.microCcdAmount;
+    requireThat(typeof available === 'bigint' && available >= 0n, 'AGENCY_BALANCE_UNAVAILABLE',
+      'Could not confirm the agency’s spendable CCD.');
+    requireThat(available >= cap, 'AGENCY_INSUFFICIENT_BALANCE', 'The agency does not have enough spendable CCD to fund the escrow.');
+    requireThat(nonce?.allFinal === true && typeof nonce.nonce?.value === 'bigint' && nonce.nonce.value > 0n &&
+      nonce.nonce.value <= MAX_U64 && nonce.nonce.value === agency.accountNonce?.value,
+    'AGENCY_NONCE_NOT_FINAL', 'An earlier agency transaction may still change the available balance. Wait for finality and refresh the fee.');
+    const keys = agency.accountCredentials?.[0]?.value?.contents?.credentialPublicKeys;
+    requireThat(agency.accountThreshold === 1 && keys?.threshold === 1 && typeof keys.keys?.[0]?.verifyKey === 'string',
+      'AGENCY_SIGNATURE_COUNT_UNAVAILABLE', 'Fee estimation requires an agency wallet account with one signing key.');
+    requireThat(simulation?.tag !== 'failure', 'FUNDING_SIMULATION_REJECTED',
+      'The node refused the exact funding simulation. Check the available escrow and the current offer and authority.');
+    const usedEnergy = simulation?.usedEnergy?.value;
+    const blockLimit = rates?.blockEnergyLimit?.value;
+    requireThat(simulation?.tag === 'success' && typeof usedEnergy === 'bigint' && usedEnergy > 0n &&
+      typeof blockLimit === 'bigint' && blockLimit <= MAX_U64 && usedEnergy <= blockLimit,
+    'INVALID_FUNDING_FEE', 'The node did not provide a valid execution cost.');
+    const maxExecutionEnergy = usedEnergy + (usedEnergy + 4n) / 5n;
+    requireThat(maxExecutionEnergy <= blockLimit, 'FUNDING_BLOCK_ENERGY_EXCEEDED',
+      'The funding transaction would exceed the available block energy.');
+    const totalEnergy = (limit) => getEnergyCost(AccountTransactionType.Update, {
+      ...payload, message, maxContractExecutionEnergy: Energy.create(limit),
+    }, 1n);
+    const maximum = totalEnergy(maxExecutionEnergy);
+    requireThat(maximum.value <= blockLimit, 'FUNDING_BLOCK_ENERGY_EXCEEDED',
+      'Transaction overhead would put funding above the available block energy.');
+    const fee = convertEnergyToMicroCcd(maximum, rates).microCcdAmount;
+    const expectedFee = convertEnergyToMicroCcd(totalEnergy(usedEnergy), rates).microCcdAmount;
+    const required = cap + fee;
+    return {
+      feeMicroCcd: fee.toString(), expectedFeeMicroCcd: expectedFee.toString(), capMicroCcd: cap.toString(),
+      availableMicroCcd: available.toString(), requiredMicroCcd: required.toString(), maxExecutionEnergy: maxExecutionEnergy.toString(),
+      blockHash: hash, blockTimeMs, redeemBy: deadline.toString(), canAfford: available >= required,
+    };
+  }
+
+  async function quoteMandateFunding(input) {
+    return fundingQuote(await prepareFunding(input));
+  }
+
+  async function fundMandate({ wallet, beforeApproval, beforeSend, maxFundingFeeMicroCcd, ...input }) {
+    const maxFee = maxFundingFeeMicroCcd === undefined ? null : uint64(maxFundingFeeMicroCcd, 'maximum funding fee');
+    const funding = await prepareFunding(input);
+    const { principal, agent, params, cap, deadline } = funding;
+    let quote;
+    if (maxFee !== null) {
+      quote = await fundingQuote(funding);
+      requireThat(BigInt(quote.feeMicroCcd) <= maxFee, 'FUNDING_FEE_CHANGED',
+        'The funding fee estimate rose above the reviewed amount. Refresh the estimate before approving.');
+      requireThat(quote.canAfford, 'AGENCY_INSUFFICIENT_BALANCE',
+        'The agency does not have enough spendable CCD for both escrow and the estimated funding fee.');
+    }
+    const checkBeforeSend = () => {
+      if (quote) checkFundingWindow(quote.blockTimeMs, deadline);
+      beforeSend?.();
+    };
+    const txHash = await send(wallet, principal, 'createMandate', params, cap, {
+      beforeApproval, beforeSend: checkBeforeSend, expiresAtMs: deadline,
+      maxExecutionEnergy: quote ? BigInt(quote.maxExecutionEnergy) : undefined,
+    });
     return { txHash, principal, delegate: agent, cap: cap.toString(), redeemBy: deadline.toString() };
   }
 
@@ -757,5 +854,5 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     return resolve(checked);
   }
 
-  return { plan, publishOffer, findPurchaseMandate, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval };
+  return { plan, publishOffer, findPurchaseMandate, quoteMandateFunding, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval };
 }
