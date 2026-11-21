@@ -39,6 +39,13 @@ function publicError(error) {
   return typeof error?.code === 'string' && /^[A-Z_]{3,65}$/.test(error.code) ? error.code : 'AGENT_OPERATION_FAILED';
 }
 
+function finalizedFee(cost) {
+  const value = cost?.microCcdAmount ?? cost;
+  if (typeof value !== 'bigint' && (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(value))) return {};
+  const microCcd = BigInt(value);
+  return microCcd >= 0n && microCcd <= MAX_U64 ? { feeMicroCcd: microCcd.toString() } : {};
+}
+
 function contractAddress({ contract }) {
   return `${contract.index}/${contract.subindex}`;
 }
@@ -154,7 +161,11 @@ function chainOperations(client, deployment) {
 }
 
 class Planned extends Error {
-  constructor(offerId) { super('Planned without a signer'); this.offerId = offerId; }
+  constructor(offerId, maximumFeeAtQuoteMicroCcd) {
+    super('Planned without a signer');
+    this.offerId = offerId;
+    this.maximumFeeAtQuoteMicroCcd = maximumFeeAtQuoteMicroCcd;
+  }
 }
 
 function walletRequest(deployment, mandateId, agent, address, type, payload, params) {
@@ -165,7 +176,7 @@ function walletRequest(deployment, mandateId, agent, address, type, payload, par
   return canonicalId(String(params[1]));
 }
 
-async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
+async function quoteRedemption({ client, deployment, account, payload, params, now }) {
   const sender = AccountAddress.fromBase58(account);
   const { block, blockTimeMs } = await readSnapshot({ client, deployment: deployment.id });
   requireThat(Number.isFinite(blockTimeMs) && now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
@@ -193,6 +204,13 @@ async function transaction({ client, deployment, account, mandate, payload, para
   const energy = getEnergyCost(AccountTransactionType.Update, redemption);
   requireThat(energy.value <= blockLimit, 'BLOCK_ENERGY_LIMIT_EXCEEDED');
   const feeQuote = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
+  return { sender, block, blockTimeMs, redemption, feeQuote };
+}
+
+async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
+  const { sender, block, blockTimeMs, redemption, feeQuote } = await quoteRedemption({
+    client, deployment, account, payload, params, now,
+  });
   requireThat(feeQuote <= maxFeeMicroCcd, 'NETWORK_FEE_BUDGET_EXCEEDED');
 
   const [accountInfo, nonce] = await Promise.all([
@@ -237,6 +255,7 @@ async function reconcile(record, ops, wait, attempts) {
       if (result.status === 'finalized') {
         requireThat(result.parameter === encodePurchaseCall('redeem', [BigInt(mandateId), BigInt(offerId)]), 'REDEMPTION_TRACE_MISMATCH');
         return { ...outcome, status: 'finalized', blockHash: result.blockHash,
+          ...finalizedFee(result.statusDetail?.outcome?.summary?.cost),
           releasePath: `/workspace/?view=release&tx=${txHash}` };
       }
     } catch (error) {
@@ -247,12 +266,14 @@ async function reconcile(record, ops, wait, attempts) {
   return { ...outcome, status: 'uncertain', reason: 'FINALITY_NOT_CONFIRMED' };
 }
 
-export async function runMandate({ mandate: id, deployment: deploymentId, execute = false, retry = false, signerPath, maxFee, offerIds }, {
+export async function runMandate({ mandate: id, deployment: deploymentId, execute = false, retry = false,
+  quoteFee = false, signerPath, maxFee, offerIds }, {
   client = createReadClient(), ops, journal, prepare = transaction,
   now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = true, deployments = TRUSTED_DEPLOYMENTS,
 } = {}) {
   const mandateId = canonicalId(id);
   requireThat(!retry || execute, 'RETRY_REQUIRES_EXECUTION');
+  requireThat(!quoteFee || !execute, 'FEE_QUOTE_IS_READ_ONLY');
   requireThat(!execute || deploymentId !== undefined || deployments.filter(supportsExecution).length < 2,
     'DEPLOYMENT_REQUIRED');
   const deployment = deployments.find(({ id }) => id === (deploymentId ?? DEFAULT_DEPLOYMENT.id));
@@ -272,6 +293,7 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
   if (record.redeemedOffer !== null) {
     const grant = await ops.recoverGrant(record, snapshot);
     return { ...target, status: 'already_redeemed', mandateId, offerId: grant.offerId, txHash: grant.tx, blockHash: grant.blockHash,
+      ...finalizedFee(grant.feeMicroCcd),
       releasePath: `/workspace/?view=release&tx=${grant.tx}` };
   }
   if (record.refunded) return { ...target, status: 'returned', mandateId };
@@ -287,7 +309,10 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
     requestAccounts: async () => [record.agent],
     async sendTransaction(address, type, payload, params) {
       const offerId = walletRequest(deployment, mandateId, record.agent, address, type, payload, params);
-      if (!execute) throw new Planned(offerId);
+      if (!execute) {
+        const quote = quoteFee && await quoteRedemption({ client, deployment, account: address, payload, params, now });
+        throw new Planned(offerId, quote ? quote.feeQuote.toString() : undefined);
+      }
       requireThat(executionEnabled && supportsExecution(deployment), 'CAMPAIGN_PURCHASE_GUARD_REQUIRED');
       requireThat(maxFee !== undefined, 'NETWORK_FEE_BUDGET_REQUIRED');
       const maxFeeMicroCcd = parseCcd(maxFee);
@@ -314,6 +339,7 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
     if (error instanceof Planned) return {
       ...target, status: 'ready', mandateId, offerId: error.offerId, delegate: record.agent, capMicroCcd: record.maxPrice,
       expiresAt: new Date(Number(record.redeemBy)).toISOString(),
+      ...(error.maximumFeeAtQuoteMicroCcd !== undefined && { maximumFeeAtQuoteMicroCcd: error.maximumFeeAtQuoteMicroCcd }),
     };
     throw error;
   }

@@ -79,6 +79,53 @@ Use the brand’s own campaign plan and agreement records for `brand-placement.j
 
 The verifier reproduces the delivered cut from the original sources and checks the signed permissions and any required purchases against finalized Concordium Testnet data. A successful check prints one JSON line with `status` set to `verified`, the delivered `outputSha256`, the verified `placement`, and the verified `purchases` by source role. Purchases are empty when the cut needs no paid permission. An incomplete, denied, or malformed release exits nonzero and reports the reason on standard error. Keep the brief under 16 KiB. Package mode checks the current release window.
 
+### Run a revision job
+
+Give the revision agent the changed placement, one picture, and up to three soundtracks the producer has approved as alternatives, in preference order. Supply signed permissions and the brand’s own expected issuer and agreement records for each. Keep the source and permission files inside the job directory. `maxSpend` is the combined licence ceiling in test CCD. Network fees are separate.
+
+```json
+{
+  "placement": {
+    "licensee": "Example Brand Ltd",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-01",
+    "endExclusive": "2026-12-31"
+  },
+  "maxSpend": "1.30",
+  "selection": "preferred",
+  "agency": "<agency Concordium account>",
+  "picture": {
+    "file": "picture.mp4",
+    "permission": "picture-permission.json",
+    "expected": { "creator": "<picture creator account>", "agreementRef": "Picture agreement 04" }
+  },
+  "soundtracks": [{
+    "id": "preferred",
+    "file": "soundtrack.m4a",
+    "permission": "soundtrack-permission.json",
+    "expected": { "creator": "<soundtrack creator account>", "agreementRef": "Soundtrack agreement 02" }
+  }]
+}
+```
+
+```sh
+node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip
+```
+
+The agent assembles and checks each permitted option, recovers matching purchases by agency and scope, and compares the remaining prices. By default it chooses the first eligible cut. Set `selection` to `lowest-new-spend` to choose the eligible cut with the smallest new licence bill. Ties then follow the order in the job. A `covered` result can write the cut-and-receipt ZIP. `needs-approval` lists the exact outstanding offers and exits with code 2. `blocked` exits with code 1.
+
+Automatic recovery searches the named agency account. If the brand or another agency already paid for a permission, include its finalized transaction hash as `purchaseTx` on that source. The agent verifies the supplied grant against the exact source, signed terms and placement before counting it as covered.
+
+To settle outstanding options, fund each mandate at its exact quoted price through the agency wallet and review the plan approval hash. Refund any unused, overfunded mandate for the same scope before funding the exact quote. The creator still signs a permission for each source and the agency still approves each escrow. Then run as the registered testnet delegate with a private signer and a total network fee budget for the redemptions. The runner quotes all redemption fees before signing, reserves the later quotes, and releases unused fee allowance after each finalized redemption. Offer publication and escrow funding have separate network fees.
+
+```sh
+node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip --report settlement.json \
+  --execute --approve-plan "<reviewed plan hash>" --signer /private/delegate.json --max-fee-ccd "<total redemption fee cap>"
+```
+
+The agent checks all mandates before beginning settlement and rechecks the cut before exporting. Each mandate settles separately. If a purchase is uncertain, the agent stops before starting the next one and reports known transaction hashes. A failed verification or export also reports the known settlements and withholds the release. Pass `--report` to save the result as private JSON under a new filename. Rerun without `--execute` to recover finalized grants and review the remaining plan. Placement dates start at 00:00 UTC. The agent can recover older purchases finalized by that start. A new purchase requires a placement date that has yet to start.
+
 ## Registered delegate
 
 The corrected buyer-authority build allows one funded or settled mandate per agency and exact file scope. The same licence can be funded again after returning unused escrow. A browser records its approval before opening the wallet. Use **Recorded approvals** to restore the transaction or mandate after a disconnect. An uncertain cancellation stays with that mandate while other mandates are available.
