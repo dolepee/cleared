@@ -18,6 +18,17 @@
     <noscript><p class="notice">Enable JavaScript to use the local agency operator.</p></noscript>
     <div class="layout">
       <div class="details">
+        <section class="panel" aria-labelledby="binding-title">
+          <h2 id="binding-title">Bind the delegate wallet</h2>
+          <form id="binding-form" aria-describedby="binding-note">
+            <label class="field" for="binding-request">Registry binding request (JSON)</label>
+            <input id="binding-request" type="file" accept=".json,application/json" aria-describedby="binding-note binding-status" required disabled>
+            <p id="binding-note" class="hint">Use the request exported by the agent’s owner. After signing, give the proof to the owner to approve the binding in their wallet.</p>
+            <dl id="binding-details" hidden></dl>
+            <p id="binding-status" class="notice" role="status">Choose a binding request to review.</p>
+            <button class="secondary" id="binding-sign" type="submit" disabled>Sign and download binding proof</button>
+          </form>
+        </section>
         <section class="panel" aria-labelledby="inputs-title">
           <h2 id="inputs-title">Review a work order</h2>
           <form id="review-form" method="post" enctype="multipart/form-data" aria-describedby="review-note">

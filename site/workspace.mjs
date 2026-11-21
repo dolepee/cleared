@@ -11,6 +11,8 @@ import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCamp
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
 import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-order.mjs';
+import { createRegistryActions } from './registry-actions.mjs';
+import { mountRegistrySetup } from './registry-setup-ui.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -1357,4 +1359,21 @@ importCampaign.addEventListener('click', action(importCampaign, 'revision-status
 
 byId('export-campaign').addEventListener('click', () => {
   if (activeCampaign) download(new Blob([activeCampaign.raw], { type: 'application/json' }), 'cleared-campaign.json');
+});
+
+mountRegistrySetup({
+  actions: createRegistryActions(),
+  getWallet,
+  download,
+  onUse(role, record) {
+    if (role === 'creator') {
+      const form = byId('creator-form');
+      form.elements.agentTokenId.value = record.tokenId;
+      return;
+    }
+    if (!record.wallet) return;
+    fundForm.elements.buyerTokenId.value = record.tokenId;
+    fundForm.elements.delegate.value = record.wallet;
+    fundForm.dispatchEvent(new Event('input', { bubbles: true }));
+  },
 });

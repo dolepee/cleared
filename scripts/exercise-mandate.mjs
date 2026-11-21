@@ -1,4 +1,4 @@
-import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomUUID, sign } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, mkdir, open, readFile, realpath, unlink } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
@@ -9,9 +9,11 @@ import {
   TransactionExpiry, buildBasicAccountSigner, convertEnergyToMicroCcd,
   getAccountTransactionHash, getEnergyCost, signTransaction,
 } from '@concordium/web-sdk';
-import { createBuyerActions, encodePurchaseCall, parseCcd } from '../site/buyer.mjs';
+import { createBuyerActions, encodePurchaseCall, parseCcd, readSellerAuthority } from '../site/buyer.mjs';
 import { createReadClient, readMandate, readSnapshot, recoverMandateGrant, TESTNET_GENESIS } from '../site/chain.mjs';
-import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '../site/deployments.mjs';
+import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '../site/deployments.mjs';
+import { BINDING_PROOF, bindingSigningBytes, readBindingRequest } from '../site/registry-binding.mjs';
+import { ensure, VerificationError } from '../site/rights-scope.mjs';
 
 const MAX_U64 = (1n << 64n) - 1n;
 const HASH = /^[a-f0-9]{64}$/;
@@ -137,15 +139,56 @@ async function signerFromFile(path, signerAddress) {
     if (error instanceof RunnerError) throw error;
     throw new RunnerError('SIGNER_FILE_UNAVAILABLE');
   } finally { if (file) await file.close(); }
-  requireThat(data?.network === 'testnet' && data.address === signerAddress && typeof data.signingKey === 'string' &&
+  requireThat(data?.network === 'testnet' && typeof data.address === 'string' &&
+    (signerAddress === undefined || data.address === signerAddress) && typeof data.signingKey === 'string' &&
     /^[a-f0-9]{64}$/i.test(data.signingKey), 'SIGNER_MISMATCH');
+  try {
+    requireThat(AccountAddress.toBase58(AccountAddress.fromBase58(data.address)) === data.address, 'SIGNER_MISMATCH');
+  } catch { throw new RunnerError('SIGNER_MISMATCH'); }
   const privateKey = createPrivateKey({ key: Buffer.concat([keyDerPrefix, Buffer.from(data.signingKey, 'hex')]), format: 'der', type: 'pkcs8' });
   const publicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).subarray(-32).toString('hex');
-  return { signer: buildBasicAccountSigner(data.signingKey), publicKey };
+  return { address: data.address, signer: buildBasicAccountSigner(data.signingKey), publicKey, privateKey };
 }
 
 export async function checkDelegateSigner(path, delegate) {
   await signerFromFile(path, delegate);
+}
+
+export async function readDelegateSignerAddress(path) {
+  return (await signerFromFile(path)).address;
+}
+
+export async function signRegistryBindingRequest(value, { agency, delegate, signerPath }, {
+  client = createReadClient(), snapshot = readSnapshot, readAuthority = readSellerAuthority, now = Date.now,
+} = {}) {
+  const request = readBindingRequest(value, now());
+  ensure(request.owner === agency && request.delegate === delegate, 'BINDING_PARTIES_MISMATCH',
+    'The request must name this operator’s configured agency and delegate account.');
+  const { block, blockTimeMs } = await snapshot({ client, deployment: PURCHASE_DEPLOYMENT.id });
+  const checkFreshness = () => ensure(Number.isFinite(blockTimeMs) && Math.abs(now() - blockTimeMs) <= MAX_PREFLIGHT_AGE_MS,
+    'BINDING_REGISTRY_STALE', 'The latest testnet registry snapshot is too old. Try again when the node has caught up.');
+  checkFreshness();
+  const sender = AccountAddress.fromBase58(delegate);
+  const [authority, accountInfo] = await Promise.all([
+    readAuthority(request.tokenId, { client, block }),
+    client.getAccountInfo(sender, block).catch((cause) => {
+      throw new VerificationError('BINDING_CREDENTIAL_UNAVAILABLE', 'Could not read the delegate’s current testnet credential.', { cause });
+    }),
+  ]);
+  ensure(authority?.status === 0 && authority.owner === agency && authority.nonce === request.nonce,
+    'BINDING_REGISTRY_CHANGED', 'The agent owner, status or wallet nonce changed. Ask the owner for a fresh binding request.');
+  ensure(authority.wallet !== delegate, 'BINDING_ALREADY_CURRENT', 'The agent already has this delegate wallet. Use its current binding.');
+  const credential = accountInfo?.accountCredentials?.[0]?.value?.contents?.credentialPublicKeys;
+  const verifyKey = credential?.keys?.[0]?.verifyKey;
+  ensure(AccountAddress.instanceOf(accountInfo?.accountAddress) && AccountAddress.equals(sender, accountInfo.accountAddress) &&
+    accountInfo.accountThreshold === 1 && credential?.threshold === 1 && typeof verifyKey === 'string',
+    'BINDING_CREDENTIAL_UNSUPPORTED', 'The delegate needs a current credential at index zero with account and key thresholds of one.');
+  const key = await signerFromFile(signerPath, delegate);
+  ensure(verifyKey.toLowerCase() === key.publicKey, 'BINDING_CREDENTIAL_MISMATCH',
+    'The local signer does not match the delegate’s current testnet credential.');
+  checkFreshness();
+  const signature = sign(null, bindingSigningBytes(request, now()), key.privateKey).toString('hex');
+  return { format: BINDING_PROOF, request, signature };
 }
 
 function chainOperations(client, deployment) {

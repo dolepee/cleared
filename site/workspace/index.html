@@ -77,6 +77,49 @@
         <h2 id="decision-title">Rights decision</h2>
         <p id="decision-summary" class="panel-intro">Check the brief to see which offer matches the file, location, dates and budget.</p>
         <ul id="offer-list" class="offer-list" hidden></ul>
+        <details class="well" id="agency-registry-setup">
+          <summary>Set up an agency agent</summary>
+          <p>Use the agency’s Concordium testnet wallet to register an agent and authorize the local delegate account that will exercise its mandates.</p>
+          <label class="field">Existing agency agent ID <input name="registry-token" inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="off"></label>
+          <div class="actions">
+            <button class="button button-outline" type="button" data-registry-action="check">Check agent</button>
+            <button class="button button-outline" type="button" data-registry-action="register">Check registration fee</button>
+          </div>
+          <dl class="records" data-registry-record hidden></dl>
+          <div class="actions" data-registry-use hidden>
+            <button class="button button-dark" type="button" data-registry-action="use">Use agency agent and delegate</button>
+          </div>
+          <div class="well" data-registry-binding>
+            <h3>Authorize a local delegate</h3>
+            <label class="field">Delegate testnet account <input name="registry-delegate" autocomplete="off" spellcheck="false" maxlength="50"></label>
+            <div class="actions">
+              <button class="button button-outline" type="button" data-registry-action="request">Download binding request</button>
+            </div>
+            <p>Give the request to the delegate. Get back the signed proof JSON from its local signer.</p>
+            <label class="field">Signed binding proof <input name="registry-proof" type="file" accept=".json,application/json"></label>
+            <div class="actions">
+              <button class="button button-outline" type="button" data-registry-action="bind">Check binding fee</button>
+            </div>
+          </div>
+          <div class="well" data-registry-review hidden>
+            <h3>Review registry transaction</h3>
+            <dl class="records" data-registry-quote></dl>
+            <div class="actions">
+              <button class="button button-dark" type="button" data-registry-action="approve" disabled>Approve in wallet</button>
+            </div>
+          </div>
+          <div class="well">
+            <label class="field">Transaction type
+              <select name="registry-kind"><option value="register">Agent registration</option><option value="bind">Delegate binding</option></select>
+            </label>
+            <label class="field">Registry transaction hash <input name="registry-tx" autocomplete="off" spellcheck="false" maxlength="64" pattern="[0-9a-fA-F]{64}"><small>Check a registration or binding after wallet approval.</small></label>
+            <div class="actions">
+              <button class="button button-outline" type="button" data-registry-action="recover">Check transaction</button>
+            </div>
+            <p data-registry-reference hidden></p>
+          </div>
+          <p class="notice" data-registry-status role="status"></p>
+        </details>
         <div class="well">
           <h3>Existing mandate</h3>
           <form id="mandate-form">
@@ -181,6 +224,34 @@
       <aside class="panel" aria-labelledby="approval-title">
         <h2 id="approval-title">Creator approval</h2>
         <p class="panel-intro">Use a testnet account that owns the active creator agent. An offer records the price and a fingerprint of the MP4. Keep the underlying rights agreement with the project.</p>
+        <details class="well" id="creator-registry-setup">
+          <summary>Set up a creator agent</summary>
+          <p>Connect the creator’s funded Concordium testnet wallet to check or register its agent.</p>
+          <label class="field">Existing creator agent ID <input name="registry-token" inputmode="numeric" pattern="[0-9]+" maxlength="20" autocomplete="off"></label>
+          <div class="actions">
+            <button class="button button-outline" type="button" data-registry-action="check">Check agent</button>
+            <button class="button button-outline" type="button" data-registry-action="register">Check registration fee</button>
+          </div>
+          <dl class="records" data-registry-record hidden></dl>
+          <div class="actions" data-registry-use hidden>
+            <button class="button button-dark" type="button" data-registry-action="use">Use creator agent</button>
+          </div>
+          <div class="well" data-registry-review hidden>
+            <h3>Review registry transaction</h3>
+            <dl class="records" data-registry-quote></dl>
+            <div class="actions">
+              <button class="button button-dark" type="button" data-registry-action="approve" disabled>Approve in wallet</button>
+            </div>
+          </div>
+          <div class="well">
+            <label class="field">Registration transaction hash <input name="registry-tx" autocomplete="off" spellcheck="false" maxlength="64" pattern="[0-9a-fA-F]{64}"><small>Check a registration after wallet approval.</small></label>
+            <div class="actions">
+              <button class="button button-outline" type="button" data-registry-action="recover">Check transaction</button>
+            </div>
+            <p data-registry-reference hidden></p>
+          </div>
+          <p class="notice" data-registry-status role="status"></p>
+        </details>
         <div class="well">
           <h3>Withdraw an unsold offer</h3>
           <form id="withdraw-offer-form">
