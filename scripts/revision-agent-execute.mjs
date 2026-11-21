@@ -1,7 +1,7 @@
 import { createBuyerActions, parseCcd, sha256Hex } from '../site/buyer.mjs';
 import { verifyCompositionRelease } from '../site/composition-release.mjs';
 import { PURCHASE_DEPLOYMENT } from '../site/deployments.mjs';
-import { ensure } from '../site/rights-scope.mjs';
+import { ensure, plainObject } from '../site/rights-scope.mjs';
 import { runMandate } from './exercise-mandate.mjs';
 
 const txPattern = /^[a-f0-9]{64}$/;
@@ -18,10 +18,13 @@ export async function revisionApproval(choice, agency) {
   const { request, quote } = choice;
   const purchases = quote.selections.map(({ roles, offerId, termsDigest, capMicroCcd }) =>
     [roles, offerId, termsDigest, capMicroCcd]);
-  return sha256Hex(new TextEncoder().encode(JSON.stringify([
-    'cleared.revision-approval/1', agency ?? null, choice.id, request.placement, request.expected, request.packet,
+  const approvalData = [
+    'cleared.revision-approval/2', agency ?? null, choice.id, request.placement, request.expected, request.packet,
     quote.maxSpendMicroCcd, purchases,
-  ])));
+  ];
+  const json = JSON.stringify(approvalData, (_, value) => plainObject(value)
+    ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]])) : value);
+  return sha256Hex(new TextEncoder().encode(json));
 }
 
 export async function settleRevision({ choice, approval, agency, signerPath, maxFee }, {
@@ -34,9 +37,7 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
   const selections = choice.quote.selections;
   ensure(selections.length > 0 && selections.length <= 2, 'INVALID_EXECUTION', 'Choose a plan with one or two outstanding purchases.');
   const feeBudget = parseCcd(maxFee);
-  const count = BigInt(selections.length);
-  const share = feeBudget / count;
-  ensure(share > 0n, 'INVALID_EXECUTION', 'The fee budget must allow a positive share for every outstanding purchase.');
+  ensure(feeBudget > 0n, 'INVALID_EXECUTION', 'Supply a positive total redemption fee budget.');
   const mandates = await Promise.all(selections.map(async ({ brief, termsDigest, capMicroCcd }) => {
     const record = await buyer.findPurchaseMandate({ account: agency, brief, expectedTermsDigest: termsDigest });
     ensure(record?.termsMatch && record.deployment === PURCHASE_DEPLOYMENT.id && record.redeemedOffer === null &&
@@ -49,18 +50,28 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
   const actions = selections.map(({ offerId }, i) => ({
     mandate: mandates[i].id, deployment: PURCHASE_DEPLOYMENT.id, offerIds: [offerId],
   }));
-  const preflight = await Promise.all(actions.map((action) => run(action)));
+  const preflight = await Promise.all(actions.map((action) => run({ ...action, quoteFee: true })));
   ensure(preflight.every((result, i) => result.status === 'ready' && result.offerId === actions[i].offerIds[0] &&
     result.mandateId === actions[i].mandate && result.delegate === mandates[i].agent &&
     String(result.capMicroCcd) === selections[i].capMicroCcd),
     'MANDATE_CHANGED', 'Every exact mandate and offer must be ready before the delegate starts.');
+  const quotedFees = preflight.map(({ maximumFeeAtQuoteMicroCcd }) => {
+    ensure(/^[1-9]\d{0,19}$/.test(maximumFeeAtQuoteMicroCcd ?? ''), 'FEE_PREFLIGHT_UNAVAILABLE',
+      'A redemption has no fresh fee quote. Try again before signing.');
+    return BigInt(maximumFeeAtQuoteMicroCcd);
+  });
+  const quotedTotal = quotedFees.reduce((sum, fee) => sum + fee, 0n);
+  ensure(quotedTotal <= feeBudget, 'NETWORK_FEE_BUDGET_EXCEEDED',
+    'The combined redemption fee quotes exceed the budget. No purchase has been sent.');
+  const headroom = feeBudget - quotedTotal;
+  const count = BigInt(selections.length);
 
   const { request } = choice;
   const purchases = { ...request.packet.purchases };
   for (const [i, action] of actions.entries()) {
     let result;
     try {
-      const feeShare = i === 0 ? share + feeBudget % count : share;
+      const feeShare = quotedFees[i] + headroom / count + (i === 0 ? headroom % count : 0n);
       result = await run({ ...action, execute: true, signerPath, maxFee: ccdAmount(feeShare) });
     } catch (error) {
       const outcome = failureCode(error, 'AGENT_OPERATION_FAILED');

@@ -115,14 +115,16 @@ node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip
 
 The agent assembles and checks each permitted option, recovers matching purchases by agency and scope, and compares the remaining prices. By default it chooses the first eligible cut. Set `selection` to `lowest-new-spend` to choose the eligible cut with the smallest new licence bill. Ties then follow the order in the job. A `covered` result can write the cut-and-receipt ZIP. `needs-approval` lists the exact outstanding offers and exits with code 2. `blocked` exits with code 1.
 
-To settle outstanding options, fund each mandate at its exact quoted price through the agency wallet and review the plan approval hash. Refund any unused, overfunded mandate for the same scope before funding the exact quote. The creator still signs a permission for each source and the agency still approves each escrow. Then run as the registered testnet delegate with a private signer and a total network fee budget for the redemptions. The runner splits that budget across the outstanding purchases before signing. Offer publication and escrow funding have separate network fees.
+Automatic recovery searches the named agency account. If the brand or another agency already paid for a permission, include its finalized transaction hash as `purchaseTx` on that source. The agent verifies the supplied grant against the exact source, signed terms and placement before counting it as covered.
+
+To settle outstanding options, fund each mandate at its exact quoted price through the agency wallet and review the plan approval hash. Refund any unused, overfunded mandate for the same scope before funding the exact quote. The creator still signs a permission for each source and the agency still approves each escrow. Then run as the registered testnet delegate with a private signer and a total network fee budget for the redemptions. The runner quotes all redemption fees and reserves each quote before signing. Offer publication and escrow funding have separate network fees.
 
 ```sh
-node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip \
+node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip --report settlement.json \
   --execute --approve-plan "<reviewed plan hash>" --signer /private/delegate.json --max-fee-ccd "<total redemption fee cap>"
 ```
 
-The agent checks all mandates before beginning settlement and rechecks the cut before exporting. Each mandate settles separately. If a purchase is uncertain, the agent stops before starting the next one and reports known transaction hashes. A failed verification or export also reports the known settlements and withholds the release. Rerun without `--execute` to recover finalized grants and review the remaining plan. For a placement that has already begun, the agent can recover purchases finalized by the start. A new purchase requires a future placement start.
+The agent checks all mandates before beginning settlement and rechecks the cut before exporting. Each mandate settles separately. If a purchase is uncertain, the agent stops before starting the next one and reports known transaction hashes. A failed verification or export also reports the known settlements and withholds the release. Pass `--report` to save the result as private JSON under a new filename. Rerun without `--execute` to recover finalized grants and review the remaining plan. Placement dates start at 00:00 UTC. The agent can recover older purchases finalized by that start. A new purchase requires a placement date that has yet to start.
 
 ## Registered delegate
 

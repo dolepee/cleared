@@ -59,7 +59,7 @@ export async function planRevision({ picture, soundtracks, placement, maxSpend, 
         (verdict.code === 'MISSING_PURCHASE' && utcDay(verdict.placement.start) <= BigInt(now())));
       if (missingAtStart) {
         options.push({ id, status: 'blocked', code: 'PLACEMENT_ALREADY_STARTED', remainingMicroCcd: null, totalMicroCcd: null,
-          message: 'This placement already started. Recover purchases finalized by its start or supply a future placement.' });
+          message: 'This placement starts at 00:00 UTC on its start date. Recover grants finalized by then or choose a later start date.' });
         continue;
       }
       const priced = await quote({ request, maxSpend }, { planOffers: buyer.plan, verify: async () => verdict });

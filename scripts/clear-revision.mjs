@@ -1,6 +1,6 @@
 import { openAsBlob } from 'node:fs';
 import { lstat, realpath, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { parseEvidenceAttachment } from '../site/release-evidence.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
@@ -9,6 +9,15 @@ import { planRevision } from './revision-agent-plan.mjs';
 import { revisionApproval, settleRevision } from './revision-agent-execute.mjs';
 
 const MAX_JOB_BYTES = 16 * 1024;
+
+async function requireFreePath(path) {
+  const existing = await lstat(path).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  ensure(!existing, 'OUTPUT_PATH_EXISTS', 'Choose an unused output path for the handoff and report.');
+  ensure((await stat(dirname(resolve(path)))).isDirectory(), 'INVALID_OUTPUT_PATH', 'Choose an existing output directory.');
+}
 
 async function pathInJob(base, name) {
   ensure(!isAbsolute(name), 'INVALID_SOURCE_PATH', 'Source and permission paths must be relative to the revision job.');
@@ -53,6 +62,7 @@ async function readJob(path) {
 
 async function main() {
   const { values } = parseArgs({ options: { job: { type: 'string' }, release: { type: 'string' },
+    report: { type: 'string' },
     execute: { type: 'boolean' }, 'approve-plan': { type: 'string' }, signer: { type: 'string' },
     'max-fee-ccd': { type: 'string' },
   } });
@@ -60,6 +70,12 @@ async function main() {
   ensure(values.execute || !(values['approve-plan'] || values.signer || values['max-fee-ccd']),
     'INVALID_EXECUTION', 'Approval, signer and fee options require --execute.');
   const job = await readJob(values.job);
+  const outputPaths = [values.release, values.report].filter(Boolean);
+  const resolvedOutputPaths = await Promise.all(outputPaths.map(async (path) =>
+    resolve(await realpath(dirname(resolve(path))), basename(path))));
+  ensure(new Set(resolvedOutputPaths).size === outputPaths.length, 'INVALID_OUTPUT_PATH',
+    'Choose different paths for the handoff and report.');
+  await Promise.all(outputPaths.map(requireFreePath));
   const { status, choice, options } = await planRevision(job);
   const report = { status, options };
   let releaseRequest = status === 'covered' ? choice.request : undefined;
@@ -79,13 +95,6 @@ async function main() {
   }
   if (values.execute) {
     ensure(status === 'needs-approval', 'INVALID_EXECUTION', 'Execution requires an eligible plan with outstanding purchases.');
-    if (values.release) {
-      const existing = await lstat(values.release).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-        return null;
-      });
-      ensure(!existing, 'RELEASE_PATH_EXISTS', 'Choose an unused output path before settling the purchases.');
-    }
     const result = await settleRevision({ choice, approval: values['approve-plan'], agency: job.agency,
       signerPath: values.signer, maxFee: values['max-fee-ccd'] });
     releaseRequest = result.request;
@@ -110,8 +119,17 @@ async function main() {
       report.outcome = /^[A-Z_]{3,65}$/.test(error?.code ?? '') ? error.code : 'RELEASE_EXPORT_FAILED';
     }
   }
+  if (values.report) {
+    try {
+      await writeFile(values.report, `${JSON.stringify(report, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
+      report.report = values.report;
+    } catch (error) {
+      report.reportError = /^[A-Z_]{3,65}$/.test(error?.code ?? '') ? error.code : 'REPORT_WRITE_FAILED';
+      process.exitCode = 1;
+    }
+  }
   console.log(JSON.stringify(report));
-  if (report.status !== 'covered') {
+  if (!process.exitCode && report.status !== 'covered') {
     process.exitCode = ['needs-approval', 'awaiting-settlement'].includes(report.status) ? 2 : 1;
   }
 }

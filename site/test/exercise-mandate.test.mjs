@@ -84,6 +84,27 @@ test('default inspection runs through the approved redemption call with no signe
   assert.equal(await journal.read(mandateId), null);
 });
 
+test('inspection can quote the exact redemption fee without loading a signer or writing', async () => {
+  const message = encodePurchaseCall('redeem', [4n, 8n]);
+  const client = preflightClient(async ({ invoker, parameter }) => {
+    assert.ok(AccountAddress.equals(invoker, delegate));
+    assert.equal(Parameter.toHexString(parameter), message);
+    return { tag: 'success', usedEnergy: Energy.create(7609n) };
+  });
+  const outcome = await runMandate({ ...explicitTarget, mandate: mandateId, quoteFee: true }, {
+    client,
+    journal: { read: async () => null, begin: () => assert.fail('inspection cannot journal a submission') },
+    ops: fakeOps(),
+    prepare: () => assert.fail('inspection cannot prepare a signature'),
+  });
+  const expected = getEnergyCost(AccountTransactionType.Update, {
+    ...basePayload, message: Parameter.fromHexString(message), maxContractExecutionEnergy: Energy.create(9131n),
+  }).value;
+  assert.equal(outcome.status, 'ready');
+  assert.equal(outcome.offerId, offerId);
+  assert.equal(outcome.maximumFeeAtQuoteMicroCcd, expected.toString());
+});
+
 test('wrong network, malformed ID and invalid redemption request cannot reach the signer', async (t) => {
   const { journal } = await workspace(t);
   const deps = { client: {}, journal, prepare: () => assert.fail('invalid operation must not sign') };

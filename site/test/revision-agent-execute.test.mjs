@@ -20,15 +20,16 @@ const mandates = ['2', '3'].map((id, i) => ({ id, agent: 'delegate', deployment:
   termsMatch: true, redeemedOffer: null, redeemBy: deadline }));
 
 const capFor = (mandate) => mandates.find(({ id }) => id === mandate).maxPrice;
+const feeFor = (mandate) => mandate === '2' ? '2000000' : '5000000';
 
 async function execute({ approval, signed = async (action) => ({ status: 'finalized', txHash: tx,
-  mandateId: action.mandate, offerId: action.offerIds[0] }), find, run, verify, account = agency } = {}) {
+  mandateId: action.mandate, offerId: action.offerIds[0] }), find, run, verify, account = agency, maxFee = '8' } = {}) {
   return settleRevision({ choice, approval: approval ?? await revisionApproval(choice, agency), agency: account,
-    signerPath: '/private/testnet-key.json', maxFee: '8' }, {
+    signerPath: '/private/testnet-key.json', maxFee }, {
     buyer: { findPurchaseMandate: find ?? (async ({ expectedTermsDigest }) => mandates[expectedTermsDigest.startsWith('11') ? 0 : 1]) },
     run: run ?? (async (action) => action.execute ? signed(action)
       : { status: 'ready', mandateId: action.mandate, offerId: action.offerIds[0], delegate: 'delegate',
-        capMicroCcd: capFor(action.mandate) }),
+        capMicroCcd: capFor(action.mandate), maximumFeeAtQuoteMicroCcd: feeFor(action.mandate) }),
     verify: verify ?? (async () => ({ status: 'verified', paidPurchases: [] })),
   });
 }
@@ -38,6 +39,15 @@ test('binds revision approval to the agency and changed placement before looking
   await assert.rejects(execute({ account: 'other agency', find }), { code: 'REVISION_APPROVAL_CHANGED' });
   const changed = { ...choice, request: { ...choice.request, placement: { territory: 'EU' } } };
   await assert.rejects(execute({ approval: await revisionApproval(changed, agency), find }), { code: 'REVISION_APPROVAL_CHANGED' });
+});
+
+test('approval is stable for identical rights and receipts received in a different key order', async () => {
+  const withReceipts = (purchases) => ({ ...choice, request: { ...choice.request, packet: { ...choice.request.packet, purchases } } });
+  const video = 'bb'.repeat(32);
+  const audio = 'cc'.repeat(32);
+  const approval = await revisionApproval(withReceipts({ video, audio }), agency);
+  assert.equal(await revisionApproval(withReceipts({ audio, video }), agency), approval);
+  assert.notEqual(await revisionApproval(withReceipts({ audio, video: tx }), agency), approval);
 });
 
 test('requires both mandates to exist before even planning settlement', async () => {
@@ -54,12 +64,13 @@ test('preflights every offer before executing, then verifies the cut with both r
     async run(action) {
       actions.push([action.mandate, action.execute === true]);
       if (action.execute) {
-        assert.equal(action.maxFee, '4.000000');
+        assert.equal(action.maxFee, action.mandate === '2' ? '2.500000' : '5.500000');
         assert.deepEqual(action.offerIds, [action.mandate]);
         return { status: 'finalized', mandateId: action.mandate, offerId: action.mandate, txHash: action.mandate.repeat(64) };
       }
+      assert.equal(action.quoteFee, true);
       return { status: 'ready', mandateId: action.mandate, offerId: action.mandate, delegate: 'delegate',
-        capMicroCcd: capFor(action.mandate) };
+        capMicroCcd: capFor(action.mandate), maximumFeeAtQuoteMicroCcd: feeFor(action.mandate) };
     },
     async verify(request) {
       assert.deepEqual(request.packet.purchases, { video: '2'.repeat(64), audio: '3'.repeat(64) });
@@ -71,6 +82,11 @@ test('preflights every offer before executing, then verifies the cut with both r
   assert.equal(result.status, 'covered');
   assert.equal(result.totalMicroCcd, '1300000');
   assert.equal(choice.request.packet.purchases, undefined);
+});
+
+test('an insufficient combined fee quote blocks all spending before broadcast', async () => {
+  await assert.rejects(execute({ maxFee: '6.99', signed: () => assert.fail('the fee check must prevent both spends') }),
+    { code: 'NETWORK_FEE_BUDGET_EXCEEDED' });
 });
 
 test('an uncertain settlement stops the next authorization and withholds release', async () => {
