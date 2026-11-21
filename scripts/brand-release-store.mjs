@@ -26,6 +26,19 @@ async function brandConfig(root) {
   return readReleaseConfig(path);
 }
 
+export async function readBrandPlacement(destination) {
+  const config = await brandConfig(await brandRoot(destination));
+  const { placement, expected } = config;
+  ensure(plainObject(placement), 'INVALID_BRIEF', 'Provide a placement in the brand’s destination.json.');
+  const fields = (value, keys) => Object.fromEntries(keys.map((key) => [key, typeof value?.[key] === 'string' ? value[key] : '']));
+  return {
+    placement: fields(placement, ['licensee', 'channel', 'territory', 'start', 'endExclusive']),
+    video: fields(expected?.video, ['creator', 'agreementRef']),
+    audio: fields(expected?.audio, ['creator', 'agreementRef']),
+    version: sha256(JSON.stringify(config)),
+  };
+}
+
 export function brandReleaseStatus(record, now) {
   const { start, endExclusive } = record.placement;
   const startMs = utcDay(start);
@@ -100,11 +113,13 @@ async function commit(root, record, bytes, beforeCommit) {
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
-export async function publishBrandRelease({ destination, package: path, video, audio }, {
+export async function publishBrandRelease({ destination, package: path, video, audio, policyVersion }, {
   check = checkCompositionPackage, now = Date.now,
 } = {}) {
   const root = await brandRoot(destination);
   const config = await brandConfig(root);
+  ensure(policyVersion === undefined || policyVersion === sha256(JSON.stringify(config)), 'DESTINATION_CHANGED',
+    'The brand’s destination changed. Reload its placement before approving this release.');
   const { result, file } = await check({ package: path, config, video, audio });
   ensure(result.status === 'verified', result.code, result.message);
   const bytes = Buffer.from(await file.arrayBuffer());

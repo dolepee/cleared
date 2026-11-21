@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brand release · Cleared</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar frame">
+    <span class="wordmark"><span class="mark" aria-hidden="true">✓</span> Cleared</span>
+    <span class="network">Private test destination</span>
+  </header>
+  <main class="frame">
+    <h1>Brand release</h1>
+    <p class="intro">Check a revised cut against your own placement, then release the exact file to this computer’s test slot.</p>
+    <noscript><p class="notice">Enable JavaScript to use the local release operator.</p></noscript>
+    <div class="layout">
+      <div class="details">
+        <section class="panel scope" aria-labelledby="scope-title">
+          <h2 id="scope-title">Configured placement</h2>
+          <p id="placement-note" role="status">Loading the brand’s destination settings…</p>
+          <dl id="placement" hidden>
+            <div><dt>Licensee</dt><dd id="licensee"></dd></div>
+            <div><dt>Channel</dt><dd id="channel"></dd></div>
+            <div><dt>Territory</dt><dd id="territory"></dd></div>
+            <div><dt>Start (UTC)</dt><dd id="start"></dd></div>
+            <div><dt>End, exclusive (UTC)</dt><dd id="endExclusive"></dd></div>
+          </dl>
+          <details id="expected" hidden>
+            <summary>Expected rights holders and agreements</summary>
+            <dl>
+              <div><dt>Picture</dt><dd id="video-terms"></dd></div>
+              <div><dt>Soundtrack</dt><dd id="audio-terms"></dd></div>
+            </dl>
+          </details>
+        </section>
+        <section class="panel" aria-labelledby="release-title">
+          <div class="heading-row">
+            <h2 id="release-title">Release slot</h2>
+            <button class="secondary" id="refresh" type="button">Refresh slot</button>
+          </div>
+          <p id="slot-status" role="status">Reading this slot…</p>
+          <p id="approved-placement" class="hint" hidden></p>
+          <p id="fingerprint" hidden><strong>Approved file SHA-256</strong><code id="digest"></code></p>
+          <video id="cut" controls preload="none" aria-label="Approved campaign cut" hidden></video>
+        </section>
+      </div>
+      <section class="panel" aria-labelledby="handoff-title">
+        <h2 id="handoff-title">Review a handoff</h2>
+        <form id="handoff" method="post" enctype="multipart/form-data" aria-describedby="publish-note">
+          <label class="field" for="package">Release ZIP</label>
+          <input id="package" name="package" type="file" accept=".zip,application/zip" required>
+          <fieldset aria-describedby="source-note">
+            <legend>Original sources</legend>
+            <p id="source-note" class="hint">For a cut-and-receipt ZIP, add the exact picture and soundtrack you have permission to receive. A full release ZIP already includes them.</p>
+            <label class="field" for="video">Original picture</label>
+            <input id="video" name="video" type="file" accept=".mp4,video/mp4">
+            <label class="field" for="audio">Original soundtrack</label>
+            <input id="audio" name="audio" type="file" accept=".mp4,.m4a,audio/mp4">
+          </fieldset>
+          <p class="hint" id="publish-note">The gate checks the source permissions against Concordium testnet and stores the verified cut in this slot.</p>
+          <button class="primary" id="publish" type="submit" disabled>Check and release</button>
+          <p id="publish-status" role="status"></p>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

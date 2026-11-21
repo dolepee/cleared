@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs';
 
@@ -11,7 +12,7 @@ const release = { bytes, record };
 const start = Date.parse('2030-06-01T00:00:00Z');
 const end = Date.parse('2030-06-02T00:00:00Z');
 
-async function request(server, url, { method = 'GET', headers = {} } = {}) {
+async function request(server, url, { method = 'GET', headers = {}, body } = {}) {
   const response = {
     headers: {},
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
@@ -23,9 +24,33 @@ async function request(server, url, { method = 'GET', headers = {} } = {}) {
     },
     end(body) { this.body = body; },
   };
-  await server.listeners('request')[0]({ url, method, headers: { host: '127.0.0.1:8788', ...headers } }, response);
+  const input = Object.assign(Readable.from(body ? [body] : []), {
+    url, method, headers: { host: '127.0.0.1:8788', ...headers }, socket: { localPort: 8788 },
+  });
+  await server.listeners('request')[0](input, response);
   return response;
 }
+
+test('operator routes are opt-in and require the launch token and expected origin before a publish', async () => {
+  const token = 'local-operator-token';
+  const readOnly = createBrandReleaseServer({ destination: '/brand' });
+  const operator = createBrandReleaseServer({ destination: '/brand', operatorToken: token });
+  assert.equal((await request(readOnly, '/operator/')).statusCode, 404);
+  const page = await request(operator, '/operator/');
+  assert.equal(page.statusCode, 200);
+  assert.match(page.body.toString(), /<h1>Brand release<\/h1>/);
+  assert.ok(!page.body.toString().includes(token));
+  assert.match(page.headers['content-security-policy'], /frame-ancestors 'none'/);
+  assert.equal((await request(operator, '/operator/placement')).statusCode, 403);
+  assert.equal((await request(operator, '/operator/status')).statusCode, 403);
+  const headers = { 'x-cleared-operator-token': token, 'x-cleared-policy-version': '1'.repeat(64) };
+  assert.equal((await request(operator, '/operator/publish', { method: 'POST', headers })).statusCode, 403);
+  headers.origin = 'http://127.0.0.1:8788';
+  const missingFile = await request(operator, '/operator/publish', { method: 'POST', headers });
+  assert.equal(missingFile.statusCode, 422);
+  assert.equal(JSON.parse(missingFile.body).code, 'UPLOAD_SIZE');
+  assert.equal((await request(operator, '/operator/', { headers: { host: 'localhost:8788' } })).statusCode, 403);
+});
 
 test('the delivery window opens at UTC start and closes even if a read crosses exclusive end', async () => {
   let clock = start - 1;
