@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  AccountAddress, AccountTransactionType, CcdAmount, ContractEvent, Energy, Parameter, ReceiveName, SequenceNumber, TransactionHash,
+  AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractEvent, Energy, Parameter, ReceiveName, SequenceNumber, TransactionHash,
 } from '@concordium/web-sdk';
 import { serializeTypeValue } from '@concordium/web-sdk/schema';
 import { TESTNET_GENESIS } from '../chain.mjs';
@@ -19,12 +19,15 @@ const request = createBindingRequest({ owner, delegate, tokenId, nonce: '0' }, n
 const proof = { format: BINDING_PROOF, request, signature: 'ba'.repeat(64) };
 const bind = { owner, kind: 'bind', tokenId, delegate, proof };
 const txHash = '42'.repeat(32);
+const blockId = (height) => BlockHash.fromHexString(height.toString(16).padStart(64, '0'));
+const heightOf = (block) => Number.parseInt(BlockHash.toHexString(block), 16);
 
 function fixture() {
   const state = { time: now, nonce: '0', wallet: null, rate: 1n, signed: 0 };
   const client = {
-    async getAccountInfo(address) {
-      return { accountAddress: address, accountNonce: SequenceNumber.create(1), accountThreshold: 1,
+    async getAccountInfo(address, block) {
+      const sequence = state.accountNonces?.[heightOf(block)] ?? 1;
+      return { accountAddress: address, accountNonce: SequenceNumber.create(sequence), accountThreshold: 1,
         accountAvailableBalance: CcdAmount.fromCcd(100), accountCredentials: { 0: { value: { contents: {
           credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey: 'aa'.repeat(32) } } },
         } } } } };
@@ -39,14 +42,17 @@ function fixture() {
       return { tag: 'success', usedEnergy: Energy.create(100n) };
     },
     async getBlockItemStatus() { return state.outcome; },
+    async *getBlockTransactionEvents() { yield* state.events ?? []; },
   };
   const actions = createRegistryActions(client, {
     now: () => state.time,
-    snapshot: async ({ block }) => ({ block: block ?? 'latest', blockTimeMs: state.time }),
+    snapshot: async ({ block = blockId(3) }) => ({
+      block, blockTimeMs: state.time, height: BigInt(heightOf(block)), parent: blockId(heightOf(block) - 1),
+    }),
     readAgent: async (id, { block }) => {
       assert.equal(id, tokenId);
-      return { owner, status: 0, agentTokenId: id, nonce: block === 'historic' ? '1' : state.nonce,
-        wallet: block === 'historic' ? delegate : state.wallet };
+      return { owner, status: 0, agentTokenId: id, nonce: heightOf(block) === 2 ? '1' : state.nonce,
+        wallet: heightOf(block) === 2 ? delegate : state.wallet };
     },
   });
   const wallet = {
@@ -68,13 +74,18 @@ test('sends only the simulated registry bytes with the reviewed fee and a zero a
   assert.equal(reviewed.maxExecutionEnergy, '120');
   assert.equal(reviewed.feeMicroCcd, '454');
   assert.equal(state.signed, 0);
-  assert.deepEqual(await actions.submit({ wallet, quote: reviewed }), { txHash });
+  let saved;
+  assert.deepEqual(await actions.submit({ wallet, quote: reviewed, beforeSend: (intent) => {
+    assert.equal(state.signed, 0);
+    saved = intent;
+  } }), { txHash });
   const { account, kind, payload, parameter, schema } = state.sent;
   assert.equal(account, owner);
   assert.equal(kind, AccountTransactionType.Update);
   assert.equal(ReceiveName.toString(payload.receiveName), 'CIS-8004.setAgentWallet');
   assert.equal(payload.amount.microCcdAmount, 0n);
   assert.equal(parameter, bindingParameter(proof, now));
+  assert.deepEqual(saved, { accountNonce: '1', blockHash: BlockHash.toHexString(blockId(3)), parameter });
   assert.equal(Parameter.toHexString(state.simulation.parameter), parameter);
   const schemaBytes = Uint8Array.from(Buffer.from(schema.value, 'base64'));
   assert.equal(Parameter.toHexString(serializeTypeValue(parameter, schemaBytes.buffer, true)), parameter);
@@ -102,7 +113,7 @@ test('recovers only the finalized registry action for this owner and checks the 
   const update = { tag: 'Updated', address: TESTNET_REGISTRY, amount: CcdAmount.zero(),
     instigator: { type: 'AddressAccount', address: actor(7) } };
   const summary = { hash: TransactionHash.fromHexString(txHash), sender: actor(7), transactionType: 'update' };
-  state.outcome = { status: 'finalized', outcome: { blockHash: 'historic', summary } };
+  state.outcome = { status: 'finalized', outcome: { blockHash: blockId(2), summary } };
   const token = Buffer.alloc(8);
   token.writeBigUInt64LE(1324n);
   const event = ContractEvent.fromHexString('f008' + token.toString('hex') + '07'.repeat(32) + '000000');
@@ -119,4 +130,24 @@ test('recovers only the finalized registry action for this owner and checks the 
   state.nonce = '3';
   assert.equal((await actions.recover({ ...bind, txHash })).status, 'stale');
   await assert.rejects(actions.recover({ ...bind, txHash, tokenId: '1325' }), { code: 'REGISTRY_RECEIPT' });
+});
+
+test('a hashless binding recovers the exact rejected update and refuses historic or different nonce receipts', async () => {
+  const { actions, state } = fixture();
+  const parameter = bindingParameter(proof, now);
+  const intent = { blockHash: BlockHash.toHexString(blockId(1)), accountNonce: '1', parameter };
+  const summary = { hash: TransactionHash.fromHexString(txHash), sender: actor(7), transactionType: 'failed',
+    failedTransactionType: 'update', rejectReason: { tag: 'RejectedReceive', contractAddress: TESTNET_REGISTRY,
+      receiveName: ReceiveName.fromString('CIS-8004.setAgentWallet'), parameter: Parameter.fromHexString(parameter), rejectReason: -7212 } };
+  state.accountNonces = { 1: 1, 2: 2 };
+  state.outcome = { status: 'finalized', outcome: { blockHash: blockId(2), summary } };
+  state.events = [summary];
+  assert.deepEqual(await actions.recover({ ...bind, txHash, intent }), { status: 'rejected', txHash, matchesPending: true });
+
+  for (const changed of [{ blockHash: BlockHash.toHexString(blockId(2)) }, { parameter: '00'.repeat(122) }]) {
+    await assert.rejects(actions.recover({ ...bind, txHash, intent: { ...intent, ...changed } }), { code: 'REGISTRY_APPROVAL_MISMATCH' });
+  }
+  state.accountNonces[2] = 3;
+  state.events = [{ ...summary, hash: TransactionHash.fromHexString('43'.repeat(32)) }, summary];
+  await assert.rejects(actions.recover({ ...bind, txHash, intent }), { code: 'REGISTRY_APPROVAL_MISMATCH' });
 });

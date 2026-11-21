@@ -168,14 +168,21 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
   }
 
   async function recover(owner, target, stillCurrent) {
-    const outcome = await actions.recover({ ...target, owner });
     const saved = readAttempt(owner) ?? attempt;
-    const registryUpdateConfirmed = outcome.status === 'finalized' || outcome.status === 'stale';
-    const sameAttempt = saved?.owner === owner && saved.kind === target.kind && saved.tokenId === target.tokenId &&
-      saved.delegate === target.delegate && (saved.txHash === target.txHash || (!saved.txHash && registryUpdateConfirmed));
+    const sameScope = saved?.owner === owner && saved.kind === target.kind && saved.tokenId === target.tokenId &&
+      saved.delegate === target.delegate;
+    const hashless = sameScope && !saved.txHash;
+    const intent = hashless ? saved.intent : undefined;
+    const outcome = await actions.recover({ ...target, owner, ...(intent && { intent }) });
+    const sameAttempt = sameScope && (saved.txHash === target.txHash || (intent && outcome.matchesPending === true));
     showReference(target.txHash);
     if (outcome.status === 'pending') {
       notice('This registry transaction is still pending. Check it again after finality.');
+      return;
+    }
+    if (hashless && !sameAttempt) {
+      notice(intent ? 'The transaction could not be matched to the saved registry approval. Check the original approval in wallet activity.' :
+        'This older saved approval lacks an exact recovery record. Keep its reference and check the current agent in the registry.', true);
       return;
     }
     if (sameAttempt) {
@@ -303,8 +310,9 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
       let signed;
       let reserved = false;
       try {
-        signed = await actions.submit({ wallet, quote: selected, stillCurrent: current, beforeSend: () => {
-          remember(target, stillCurrent(), true);
+        signed = await actions.submit({ wallet, quote: selected, stillCurrent: current, beforeSend: (intent) => {
+          if (!intent) badInput('The approval could not be recorded for recovery. Check the fee again.');
+          remember({ ...target, intent }, stillCurrent(), true);
           reserved = true;
         } });
       }
@@ -331,12 +339,14 @@ function mountRole(role, { actions, getWallet, download, onUse }) {
     const txHash = field('tx').value.trim().toLowerCase();
     if (!transactionHash.test(txHash)) badInput('Enter the 64-character transaction hash from the wallet.');
     const { account: owner } = await getWallet(attempt?.owner);
-    const saved = attempt?.owner === owner ? attempt : readAttempt(owner);
-    if (saved?.txHash && saved.txHash !== txHash) badInput('Check the saved registry transaction for this wallet before replacing its reference.');
-    const kind = saved?.kind ?? field('kind')?.value ?? 'register';
-    const { tokenId, delegate } = saved ?? inputs();
-    if (kind === 'bind' && (!tokenId || !delegate)) badInput('Enter the agency agent ID and the delegate account used in the binding.');
-    await recover(owner, { txHash, kind, ...(kind === 'bind' && { tokenId, delegate }) }, stillCurrent);
+    await withOwnerLock(owner, async () => {
+      const saved = readAttempt(owner) ?? (attempt?.owner === owner ? attempt : null);
+      if (saved?.txHash && saved.txHash !== txHash) badInput('Check the saved registry transaction for this wallet before replacing its reference.');
+      const kind = saved?.kind ?? field('kind')?.value ?? 'register';
+      const { tokenId, delegate } = saved ?? inputs();
+      if (kind === 'bind' && (!tokenId || !delegate)) badInput('Enter the agency agent ID and the delegate account used in the binding.');
+      await recover(owner, { txHash, kind, ...(kind === 'bind' && { tokenId, delegate }) }, stillCurrent);
+    });
   });
 
   if (attempt) {

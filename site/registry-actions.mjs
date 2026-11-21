@@ -13,6 +13,7 @@ const methods = { register: 'CIS-8004.register', bind: 'CIS-8004.setAgentWallet'
 const registration = '0000000000000000';
 const maxQuoteAge = 120_000;
 const hashPattern = /^[a-f0-9]{64}$/i;
+const notPayable = -2147483636;
 
 function methodFor(kind) {
   ensure(Object.hasOwn(methods, kind), 'REGISTRY_ACTION', 'Choose registration or delegate binding.');
@@ -65,7 +66,45 @@ async function registrySnapshot({ client, block }) {
   ensure(BlockHash.toHexString(network.genesisBlock) === TESTNET_GENESIS, 'WRONG_NETWORK', 'Use Concordium testnet.');
   ensure(info.finalized && (!block || BlockHash.equals(info.blockHash, block)), 'NOT_FINALIZED',
     'Wait for the registry transaction to finalize.');
-  return { block: info.blockHash, blockTimeMs: info.blockSlotTime.getTime() };
+  return { block: info.blockHash, parent: info.blockParent, height: info.blockHeight, blockTimeMs: info.blockSlotTime.getTime() };
+}
+
+async function matchLostApproval({ client, snapshot, account, finalized, summary, tx, method, parameter, intent }) {
+  ensure(
+    typeof intent.blockHash === 'string' && hashPattern.test(intent.blockHash) &&
+    typeof intent.accountNonce === 'string' && /^(0|[1-9]\d{0,19})$/.test(intent.accountNonce) &&
+    typeof intent.parameter === 'string' && /^(?:[a-f0-9]{2}){8,122}$/.test(intent.parameter),
+    'REGISTRY_APPROVAL_MISMATCH', 'The saved approval has no verifiable block, account nonce or transaction bytes.',
+  );
+  const mismatch = 'The transaction does not match the outstanding approval. Keep its reference and check the wallet.';
+  const anchor = await snapshot({ client, block: BlockHash.fromHexString(intent.blockHash) });
+  ensure(anchor.height < finalized.height && parameter === intent.parameter, 'REGISTRY_APPROVAL_MISMATCH', mismatch);
+  const [atReview, before, after] = await Promise.all([
+    client.getAccountInfo(account, anchor.block), client.getAccountInfo(account, finalized.parent),
+    client.getAccountInfo(account, finalized.block),
+  ]);
+  const nonce = BigInt(intent.accountNonce);
+  const first = before.accountNonce?.value;
+  const next = after.accountNonce?.value;
+  ensure(atReview.accountNonce?.value === nonce && typeof first === 'bigint' && typeof next === 'bigint' &&
+    first <= nonce && nonce < next, 'REGISTRY_APPROVAL_MISMATCH', mismatch);
+  let cursor = first;
+  let matched = false;
+  for await (const item of client.getBlockTransactionEvents(finalized.block)) {
+    if (typeof item?.transactionType !== 'string' || !item.sender || !AccountAddress.isAlias(item.sender, account)) continue;
+    if (cursor === nonce && TransactionHash.toHexString(item.hash) === tx) matched = true;
+    cursor += 1n;
+  }
+  ensure(matched && cursor === next, 'REGISTRY_APPROVAL_MISMATCH', mismatch);
+  if (summary.transactionType === 'failed') {
+    const refused = summary.rejectReason;
+    ensure(summary.failedTransactionType === 'update' && refused?.tag === 'RejectedReceive' &&
+      ContractAddress.instanceOf(refused.contractAddress) && ReceiveName.instanceOf(refused.receiveName) &&
+      ContractAddress.equals(refused.contractAddress, TESTNET_REGISTRY) &&
+      ReceiveName.toString(refused.receiveName) === ReceiveName.toString(method) &&
+      Number.isInteger(refused.rejectReason) && refused.rejectReason < 0 && refused.rejectReason !== notPayable,
+    'REGISTRY_APPROVAL_MISMATCH', mismatch);
+  }
 }
 
 export function createRegistryActions(client = createReadClient(), options = {}) {
@@ -150,7 +189,8 @@ export function createRegistryActions(client = createReadClient(), options = {})
     const available = info.accountAvailableBalance.microCcdAmount;
     const result = Object.freeze({ ...reviewed, proof: undefined, feeMicroCcd: fee.toString(),
       availableMicroCcd: available.toString(), maxExecutionEnergy: execution.toString(), canAfford: available >= fee });
-    issuedQuotes.set(result, { reviewed, parameter, payload, execution, fee, at: now() });
+    issuedQuotes.set(result, { reviewed, parameter, payload, execution, fee, at: now(),
+      blockHash: BlockHash.toHexString(block), accountNonce: nonce.nonce.value.toString() });
     return result;
   }
 
@@ -169,7 +209,7 @@ export function createRegistryActions(client = createReadClient(), options = {})
     ensure(refreshed.canAfford && latest.fee <= initial.fee && latest.parameter === initial.parameter && stillCurrent(),
       'REGISTRY_REVIEW_CHANGED', 'The fee, balance or selected registry action changed. Review again before approving.');
     const schema = walletSchema(latest.parameter);
-    beforeSend?.();
+    beforeSend?.({ blockHash: latest.blockHash, accountNonce: latest.accountNonce, parameter: latest.parameter });
     let txHash;
     try {
       txHash = await provider.sendTransaction(previous.owner, AccountTransactionType.Update,
@@ -185,7 +225,7 @@ export function createRegistryActions(client = createReadClient(), options = {})
     return { txHash: txHash.toLowerCase() };
   }
 
-  async function recover({ owner, kind, txHash, tokenId, delegate }) {
+  async function recover({ owner, kind, txHash, tokenId, delegate, intent }) {
     const method = methodFor(kind);
     const account = walletAddress(owner);
     const tx = String(txHash ?? '').trim().toLowerCase();
@@ -198,13 +238,22 @@ export function createRegistryActions(client = createReadClient(), options = {})
     const { summary, blockHash } = outcome.outcome;
     ensure(summary?.hash && TransactionHash.toHexString(summary.hash) === tx && summary.sender &&
       AccountAddress.equals(summary.sender, account), 'REGISTRY_TRANSACTION', 'The finalized transaction belongs to a different wallet.');
-    if (summary.transactionType === 'failed') return { status: 'rejected', txHash: tx };
+    const finalized = await snapshot({ client, block: blockHash });
+    if (summary.transactionType === 'failed') {
+      if (intent) {
+        const rejectedParameter = summary.rejectReason?.parameter;
+        await matchLostApproval({ client, snapshot, account, finalized, summary, tx, method, intent,
+          parameter: Parameter.instanceOf(rejectedParameter) ? Parameter.toHexString(rejectedParameter) : undefined });
+      }
+      return { status: 'rejected', txHash: tx, ...(intent && { matchesPending: true }) };
+    }
     const update = summary.events?.find((event) => event.tag === 'Updated' &&
       ContractAddress.equals(event.address, TESTNET_REGISTRY) && ReceiveName.toString(event.receiveName) === ReceiveName.toString(method) &&
       event.instigator?.type === 'AddressAccount' && AccountAddress.equals(event.instigator.address, account) &&
       event.amount?.microCcdAmount === 0n);
     ensure(summary.transactionType === 'update' && update, 'REGISTRY_TRANSACTION', 'Choose a direct update for the selected registry action.');
     const parameter = Parameter.toHexString(update.message);
+    if (intent) await matchLostApproval({ client, snapshot, account, finalized, summary, tx, method, parameter, intent });
     let id;
     let target;
     if (kind === 'register') {
@@ -220,14 +269,14 @@ export function createRegistryActions(client = createReadClient(), options = {})
         parameter.slice(18, 82) === addressHex(walletAddress(target)), 'REGISTRY_RECEIPT',
       'The transaction does not match this agent and delegate.');
     }
-    const stale = { status: 'stale', txHash: tx, tokenId: id };
-    const finalized = await snapshot({ client, block: blockHash });
+    const matched = intent ? { matchesPending: true } : {};
+    const stale = { status: 'stale', txHash: tx, tokenId: id, ...matched };
     try {
       const [atSettlement, latest] = await Promise.all([
         ownedAgent(account, id, finalized.block), lookup({ owner, tokenId: id }),
       ]);
       if (target && (atSettlement.wallet !== target || latest.wallet !== target || latest.nonce !== atSettlement.nonce)) return stale;
-      return { ...latest, status: 'finalized', txHash: tx };
+      return { ...latest, status: 'finalized', txHash: tx, ...matched };
     } catch (error) {
       if (error.code === 'REGISTRY_OWNER') return stale;
       throw error;
