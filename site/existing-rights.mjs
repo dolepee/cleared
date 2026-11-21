@@ -228,10 +228,12 @@ async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: in
     return { ...terms, ...provenance, mode };
   }
   if (purchaseTx === undefined) {
-    requireThat(utcDay(intended.start) > BigInt(Math.max(now, provenance.blockTimeMs)), 'PURCHASE_AFTER_START',
-      'Choose a future start date before buying this missing permission. An earlier start needs a purchase that already finalized in time.');
-    const error = new VerificationError('MISSING_PURCHASE', 'This component needs the exact finalized purchase specified by its creator.');
-    error.pendingPurchase = { role, termsDigest: terms.purchaseTermsDigest };
+    const started = utcDay(intended.start) <= BigInt(Math.max(now, provenance.blockTimeMs));
+    const error = started
+      ? new VerificationError('PURCHASE_RECOVERY_REQUIRED', 'Recover the matching purchase that finalized by the placement start.')
+      : new VerificationError('MISSING_PURCHASE', 'This component needs the exact finalized purchase specified by its creator.');
+    error[started ? 'recoverablePurchase' : 'pendingPurchase'] = { role, termsDigest: terms.purchaseTermsDigest };
+    error.blockTimeMs = provenance.blockTimeMs;
     throw error;
   }
   const purchase = await verifyRelease({ ...intended, tx: purchaseTx, file }, { ...options, client });

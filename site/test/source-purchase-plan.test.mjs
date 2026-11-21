@@ -69,6 +69,42 @@ function quote(maxSpend, { current = request, decision = pending, planOffers = a
   return quoteSourcePurchases({ request: current, maxSpend }, { verify: async () => decision, planOffers });
 }
 
+test('direct offer IDs bypass discovery without admitting wrong signed options', async () => {
+  const ids = ['10', '11'];
+  const options = [];
+  const input = { request, maxSpend: '2', offerIds: ids };
+  const result = await quoteSourcePurchases(input, {
+    verify: async () => pending,
+    planOffers: async (brief, { offerIds }) => {
+      options.push(offerIds);
+      return { selected: eligible(brief) };
+    },
+  });
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(options.map((offerIds) => offerIds.map(String)), [ids, ids]);
+  assert.equal(Object.isFrozen(options[0]), true);
+
+  const denied = await quoteSourcePurchases(input, { verify: async () => pending,
+    planOffers: async (brief) => ({ selected: { ...eligible(brief), terms: { ...brief, termsDigest: 'ef'.repeat(32) } } }),
+  });
+  assert.equal(denied.code, 'OFFER_UNAVAILABLE');
+});
+
+test('read-only recovery remains available after start while fresh funding stays blocked', async () => {
+  const afterStart = {
+    ...pending, code: 'PURCHASE_RECOVERY_REQUIRED', pendingPurchases: undefined, recoverablePurchases: pending.pendingPurchases,
+  };
+  const denied = await quote('2', { decision: afterStart, planOffers: () => assert.fail('No quote after start') });
+  assert.equal(denied.status, 'blocked');
+  const recovered = await recoverSourcePurchases({ request, account: creator(9) }, {
+    verify: async ({ packet }) => packet.purchases ? { ...afterStart, paidPurchases: [paidPicture] } : afterStart,
+    findMandate: async ({ expectedTermsDigest }) => expectedTermsDigest === pictureDigest
+      ? { id: '20', terms: { termsDigest: pictureDigest }, txHash: paidPicture.tx }
+      : null,
+  });
+  assert.equal(recovered.recovered.video, paidPicture.tx);
+});
+
 test('quotes both exact options together and pins each mandate cap to its offered price', async () => {
   const quoted = await quote('1.30');
   assert.equal(quoted.status, 'ready');

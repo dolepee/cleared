@@ -1,4 +1,4 @@
-import { parseCcd, validateBrief } from './buyer.mjs';
+import { canonicalOfferIds, parseCcd, validateBrief } from './buyer.mjs';
 import { verifyCompositionRelease } from './composition-release.mjs';
 import { ensure, plainObject } from './rights-scope.mjs';
 
@@ -74,14 +74,16 @@ async function optionsFor(pending, request, result) {
   return groups;
 }
 
-async function quoteOption({ role, roles, brief }, request, planOffers) {
+async function quoteOption({ role, roles, brief }, request, planOffers, offerIds) {
   const { creator, assetHash, termsDigest } = brief;
-  const plan = await planOffers(Object.freeze(brief));
+  const plan = await planOffers(Object.freeze(brief), { offerIds });
   const selected = plan?.selected;
   ensure(selected?.active === true && selected.purchasedBy === null && selected.authorityValid === true &&
     selected.reason === 'eligible' && selected.terms?.termsDigest === termsDigest && sameScope(selected.terms, brief),
   'OFFER_UNAVAILABLE', `The ${role === 'video' ? 'picture' : 'soundtrack'} has no available offer for its exact signed terms.`);
   const offerId = uint64(selected.id, 'offer ID').toString();
+  ensure(!offerIds || offerIds.some((id) => String(id) === offerId),
+    'OFFER_UNAVAILABLE', 'The selected option is outside the supplied creator offer IDs.');
   const price = uint64(selected.price, 'source offer price');
   ensure(price > 0n, 'INVALID_QUOTE', 'The source offer must have a positive price.');
   return Object.freeze({
@@ -93,9 +95,10 @@ async function quoteOption({ role, roles, brief }, request, planOffers) {
 export async function recoverSourcePurchases({ request, account }, { findMandate, verify = verifyCompositionRelease }) {
   const context = snapshot(request);
   const initial = await verify(context);
-  ensure(initial.status === 'incomplete' && initial.code === 'MISSING_PURCHASE', 'NO_SOURCE_PURCHASE_TO_RECOVER',
+  const missing = initial.pendingPurchases ?? initial.recoverablePurchases;
+  ensure(initial.status === 'incomplete' && missing?.length, 'NO_SOURCE_PURCHASE_TO_RECOVER',
     'Verify a cut with missing source purchases before checking the agency’s mandates.');
-  const options = await optionsFor(initial.pendingPurchases, context, initial);
+  const options = await optionsFor(missing, context, initial);
   const records = await Promise.all(options.map(async ({ roles, brief }) => ({
     roles, termsDigest: brief.termsDigest, mandate: await findMandate({ account, brief, expectedTermsDigest: brief.termsDigest }),
   })));
@@ -107,16 +110,17 @@ export async function recoverSourcePurchases({ request, account }, { findMandate
   if (Object.keys(recovered).length) {
     const packet = { ...context.packet, purchases: { ...context.packet.purchases, ...recovered } };
     const result = await verify({ ...context, packet });
-    ensure((result.status === 'verified' || result.code === 'MISSING_PURCHASE') &&
+    ensure((result.status === 'verified' || result.code === 'MISSING_PURCHASE' || result.code === 'PURCHASE_RECOVERY_REQUIRED') &&
       Object.entries(recovered).every(([role, hash]) => result.paidPurchases.some(({ role: source, tx }) => source === role && tx === hash)),
     'INVALID_RECOVERED_PURCHASE', 'The recovered transactions did not verify against every matching source permission.');
   }
   return { recovered, mandates: records.flatMap(({ roles, mandate }) => mandate ? [{ roles, id: mandate.id }] : []) };
 }
 
-export async function quoteSourcePurchases({ request, maxSpend }, { planOffers, verify = verifyCompositionRelease }) {
+export async function quoteSourcePurchases({ request, maxSpend, offerIds }, { planOffers, verify = verifyCompositionRelease }) {
   const context = snapshot(request);
   const maximum = parseCcd(maxSpend);
+  const candidates = offerIds === undefined ? undefined : Object.freeze(canonicalOfferIds(offerIds));
   const result = await verify(context);
   const base = { request: context, maxSpendMicroCcd: maximum.toString(), selections: empty };
   if (result.status !== 'verified' && !(result.status === 'incomplete' && result.code === 'MISSING_PURCHASE')) {
@@ -142,7 +146,7 @@ export async function quoteSourcePurchases({ request, maxSpend }, { planOffers, 
     if (groups.some(({ brief }) => paidPurchases.some(({ termsDigest }) => termsDigest === brief.termsDigest))) {
       return blocked('PURCHASE_ALREADY_RECORDED', 'A required source option already has a finalized purchase. Attach it to the other applicable permission and verify again.');
     }
-    const selections = await Promise.all(groups.map((group) => quoteOption(group, context, planOffers)));
+    const selections = await Promise.all(groups.map((group) => quoteOption(group, context, planOffers, candidates)));
     ensure(new Set(selections.map(({ offerId }) => offerId)).size === selections.length, 'INVALID_QUOTE',
       'Different licence terms returned the same offer ID. Check the source offers again.');
     const remaining = selections.reduce((sum, { capMicroCcd }) => sum + BigInt(capMicroCcd), 0n);

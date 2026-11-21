@@ -360,7 +360,7 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
   let relatedPurchaseKeys;
   if (current.source) {
     const { source } = current;
-    sourceQuote = await priceSourceOptions(source.request, source.maxSpend);
+    sourceQuote = await priceSourceOptions(source.request, source.maxSpend, source.offerIds);
     if (activeSourceReview !== source || sourceQuote.status !== 'ready' || sourceQuoteKey(sourceQuote) !== source.quoteKey) {
       throw new Error('At least one required option changed. Return to the revision and price the full plan again before funding.');
     }
@@ -925,8 +925,8 @@ async function compositionInputs(input) {
   return { packet: await compositionPacket(input), file: input.file, video: input.video, audio: input.audio };
 }
 
-function priceSourceOptions(request, maxSpend) {
-  return quoteSourcePurchases({ request, maxSpend }, { planOffers: buyer.plan });
+function priceSourceOptions(request, maxSpend, offerIds) {
+  return quoteSourcePurchases({ request, maxSpend, offerIds }, { planOffers: buyer.plan });
 }
 
 function sourceQuoteKey({ selections, paidPurchases, maxSpendMicroCcd }) {
@@ -966,9 +966,9 @@ handleForm('composition-form', 'composition-status', async (form) => {
   const result = await verifyCompositionRelease(request);
   if (revision !== compositionRevision) return;
   showCompositionDecision(result);
-  if (purchasesAvailable && result.pendingPurchases?.length) {
+  if (purchasesAvailable && (result.pendingPurchases?.length || result.recoverablePurchases?.length)) {
     sourceRequestToPrice = request;
-    sourcePlanForm.hidden = false;
+    sourcePlanForm.hidden = !result.pendingPurchases?.length;
     sourceRecoveryForm.hidden = false;
   }
   if (result.status !== 'verified') return;
@@ -1065,10 +1065,13 @@ handleForm('source-recovery-form', 'source-recovery-status', async (form) => {
 
 handleForm('source-plan-form', 'source-plan-status', async (form) => {
   const request = sourceRequestToPrice;
-  const { maxSpend } = values(form);
+  const { maxSpend, offerIds: enteredOfferIds } = values(form);
   if (!request) throw new Error('Verify the current revised cut before pricing the missing permissions.');
-  const quote = await priceSourceOptions(request, maxSpend);
-  if (request !== sourceRequestToPrice || values(form).maxSpend !== maxSpend) return;
+  const offerIds = parseOfferIds(enteredOfferIds);
+  const stillCurrent = () => request === sourceRequestToPrice && values(form).maxSpend === maxSpend &&
+    values(form).offerIds === enteredOfferIds;
+  const quote = await priceSourceOptions(request, maxSpend, offerIds);
+  if (!stillCurrent()) return;
   sourcePlanList.replaceChildren();
   sourcePlanList.hidden = quote.status !== 'ready';
   setNotice('source-plan-status', quote.status === 'ready'
@@ -1086,8 +1089,8 @@ handleForm('source-plan-form', 'source-plan-status', async (form) => {
     button.type = 'button';
     button.textContent = `Review ${label} purchase`;
     button.addEventListener('click', action(button, 'source-plan-status', async () => {
-      if (request !== sourceRequestToPrice || values(form).maxSpend !== maxSpend) return;
-      openSourceReview({ ...selection, request, maxSpend, quoteKey, fixedCap: decimalCcd(selection.capMicroCcd) });
+      if (!stillCurrent()) return;
+      openSourceReview({ ...selection, request, maxSpend, offerIds, quoteKey, fixedCap: decimalCcd(selection.capMicroCcd) });
     }));
     row.append(price, button);
     sourcePlanList.append(row);
