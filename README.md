@@ -97,7 +97,15 @@ A verified release commits the cut and its decision together. Inspection checks 
 node scripts/serve-brand-release.mjs --destination /path/to/brand-slot
 ```
 
-The local test server exposes `/status` and, during the approved UTC window, serves the exact MP4 at `/campaign.mp4`. A future placement is scheduled until its start date, and an expired placement is unavailable. The HTTP server accepts no writes and exposes no source tracks or payment records. The brand publishes to this local test destination using its filesystem permissions.
+The local test server exposes `/status` and, during the approved UTC window, serves the exact MP4 at `/campaign.mp4`. A future placement is scheduled until its start date, and an expired placement is unavailable. By default the HTTP server is read-only. It exposes no source tracks or payment records. The brand publishes to this local test destination using its filesystem permissions.
+
+For a browser-operated handoff, launch the local server with `--operator` and open the private URL it prints on the same computer.
+
+```sh
+node scripts/serve-brand-release.mjs --destination /path/to/brand-slot --operator
+```
+
+Review the brand’s configured placement, choose the release ZIP and any separately delivered originals, then select **Check and release**. The same verification and one-release slot rules apply. The screen shows a refusal or the stored cut’s fingerprint, scheduled date or active playback. It serves no original source files. Keep the launch link local and stop the server after the trial.
 
 ### Run a revision job
 

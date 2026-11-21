@@ -1,8 +1,10 @@
+import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { brandReleaseStatus, readBrandRelease } from './brand-release-store.mjs';
+import { createBrandOperator } from './brand-operator.mjs';
 
 const loopbackHost = /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
 
@@ -24,7 +26,8 @@ function sendStatus(response, code, result) {
   response.end(`${JSON.stringify(result)}\n`);
 }
 
-export function createBrandReleaseServer({ destination, readRelease = readBrandRelease, now = Date.now }) {
+export function createBrandReleaseServer({ destination, readRelease = readBrandRelease, now = Date.now, operatorToken }) {
+  const operator = operatorToken ? createBrandOperator(destination, operatorToken, now) : null;
   return createServer(async (request, response) => {
     response.setHeader('Cache-Control', 'no-store, max-age=0');
     response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -35,6 +38,10 @@ export function createBrandReleaseServer({ destination, readRelease = readBrandR
       return;
     }
     const path = request.url?.split('?')[0];
+    if (operator && path?.startsWith('/operator/')) {
+      await operator(request, response, path);
+      return;
+    }
     if (path !== '/status' && path !== '/campaign.mp4') {
       response.writeHead(404).end();
       return;
@@ -85,22 +92,25 @@ export function createBrandReleaseServer({ destination, readRelease = readBrandR
 
 function main() {
   const { values } = parseArgs({ options: {
-    destination: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean' },
+    destination: { type: 'string' }, port: { type: 'string' }, help: { type: 'boolean' }, operator: { type: 'boolean' },
   } });
-  const usage = 'Usage: node scripts/serve-brand-release.mjs --destination <local directory> [--port 8788]';
+  const usage = 'Usage: node scripts/serve-brand-release.mjs --destination <local directory> [--port 8788] [--operator]';
   if (values.help) {
     console.log(usage);
     return;
   }
   const port = Number(values.port ?? '8788');
   if (!values.destination || !/^\d{1,5}$/.test(values.port ?? '8788') || port > 65535) throw new Error(usage);
-  const server = createBrandReleaseServer({ destination: resolve(values.destination) });
+  const operatorToken = values.operator ? randomBytes(32).toString('base64url') : undefined;
+  const server = createBrandReleaseServer({ destination: resolve(values.destination), operatorToken });
   server.on('error', (error) => {
     console.error(`Brand release server could not listen: ${error.code ?? 'SERVER_ERROR'}`);
     process.exitCode = 1;
   });
   server.listen(port, '127.0.0.1', () => {
-    console.log(`Brand release serving at http://127.0.0.1:${server.address().port}`);
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    console.log(operatorToken ? `Open the brand operator on this computer at ${origin}/operator/#${operatorToken}` :
+      `Brand release serving at ${origin}`);
   });
 }
 

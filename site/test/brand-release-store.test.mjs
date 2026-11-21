@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { publishBrandRelease, readBrandRelease } from '../../scripts/brand-release-store.mjs';
+import { publishBrandRelease, readBrandPlacement, readBrandRelease } from '../../scripts/brand-release-store.mjs';
 
 const start = Date.parse('2026-12-01T00:00:00Z');
 const end = Date.parse('2026-12-02T00:00:00Z');
@@ -71,6 +71,17 @@ test('a verification that reaches the exclusive end before commit leaves the slo
   await assert.rejects(publishBrandRelease({ destination, package: 'incoming.zip' }, {
     check: async () => verified(), now: () => moments.shift(),
   }), { code: 'EXPIRED' });
+  assert.equal(await readBrandRelease(destination), null);
+});
+
+test('the operator cannot release against a placement that changed since the browser loaded it', async (t) => {
+  const { destination, setPlacement } = await workspace(t);
+  const approved = await readBrandPlacement(destination);
+  assert.deepEqual(approved.placement, placement);
+  await setPlacement({ ...placement, territory: 'EU' });
+  const check = async () => assert.fail('The stale placement must be rejected before verification.');
+  await assert.rejects(publishBrandRelease({ destination, package: 'incoming.zip', policyVersion: approved.version }, { check }),
+    { code: 'DESTINATION_CHANGED' });
   assert.equal(await readBrandRelease(destination), null);
 });
 
