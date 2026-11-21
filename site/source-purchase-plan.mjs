@@ -34,16 +34,16 @@ function alreadyPaid(evidence) {
   ensure(Array.isArray(evidence) && evidence.length <= roles.length, 'INVALID_QUOTE', 'Check the finalized source purchases again.');
   const byTx = new Map();
   const seenRoles = new Set();
-  const paidPurchases = evidence.map(({ role, tx, termsDigest, paidMicroCcd }) => {
+  const paidPurchases = evidence.map(({ role, tx, offerId, principal, termsDigest, paidMicroCcd }) => {
     ensure(roles.includes(role) && !seenRoles.has(role) && hexHash.test(tx) && hexHash.test(termsDigest),
       'INVALID_QUOTE', 'A finalized source purchase has an invalid receipt.');
     seenRoles.add(role);
     const paid = uint64(paidMicroCcd, 'paid source amount');
     const prior = byTx.get(tx);
-    ensure(!prior || (prior.termsDigest === termsDigest && prior.paid === paid),
+    ensure(!prior || (prior.offerId === offerId && prior.principal === principal && prior.termsDigest === termsDigest && prior.paid === paid),
       'INVALID_QUOTE', 'Two source permissions disagree about the same settlement.');
-    byTx.set(tx, { termsDigest, paid });
-    return Object.freeze({ role, tx, termsDigest, paidMicroCcd: paid.toString() });
+    byTx.set(tx, { offerId, principal, termsDigest, paid });
+    return Object.freeze({ role, tx, offerId, principal, termsDigest, paidMicroCcd: paid.toString() });
   });
   const amount = [...byTx.values()].reduce((sum, { paid }) => sum + paid, 0n);
   return { paidPurchases: Object.freeze(paidPurchases), amount };

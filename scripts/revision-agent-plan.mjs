@@ -10,7 +10,7 @@ function validateTrack(track) {
   'INVALID_JOB', 'Provide a nonempty source file, signed permission and expected creator agreement for each track.');
 }
 
-export async function planRevision({ picture, soundtracks, placement, maxSpend, agency, selection = 'preferred' }, {
+export async function planRevision({ picture, soundtracks, placement, maxSpend, agency, offerIds, selection = 'preferred' }, {
   render = renderCut, verify = verifyCompositionRelease, quote = quoteSourcePurchases, buyer = createBuyerActions(), now = Date.now,
 } = {}) {
   ensure(plainObject(placement) && Array.isArray(soundtracks) && soundtracks.length >= 1 && soundtracks.length <= 3,
@@ -62,7 +62,7 @@ export async function planRevision({ picture, soundtracks, placement, maxSpend, 
           message: 'This placement starts at 00:00 UTC on its start date. Recover grants finalized by then or choose a later start date.' });
         continue;
       }
-      const priced = await quote({ request, maxSpend }, { planOffers: buyer.plan, verify: async () => verdict });
+      const priced = await quote({ request, maxSpend, offerIds }, { planOffers: buyer.plan, verify: async () => verdict });
       options.push({ id, status: priced.status, code: priced.code, message: priced.message,
         remainingMicroCcd: priced.remainingMicroCcd, totalMicroCcd: priced.totalMicroCcd });
       if (priced.status === 'blocked') continue;

@@ -99,10 +99,11 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
     const verdict = await verify(completed);
     ensure(verdict.status === 'verified', verdict.code ?? 'RELEASE_NOT_VERIFIED',
       verdict.message ?? 'The composed cut could not be verified after settlement.');
-    const priceMatches = selections.every(({ roles, termsDigest, capMicroCcd }) => roles.every((role) =>
+    const priceMatches = selections.every(({ roles, offerId, termsDigest, capMicroCcd }) => roles.every((role) =>
       verdict.paidPurchases.some((receipt) => receipt.role === role && receipt.tx === purchases[role] &&
+        receipt.offerId === offerId && receipt.principal === agency &&
         receipt.termsDigest === termsDigest && receipt.paidMicroCcd === capMicroCcd)));
-    ensure(priceMatches, 'SETTLEMENT_CHANGED', 'The verified receipts must match each approved source and price.');
+    ensure(priceMatches, 'SETTLEMENT_CHANGED', 'The verified receipts must match the agency and each approved source, offer and price.');
     const byTx = new Map(verdict.paidPurchases.map(({ tx, paidMicroCcd }) => [tx, BigInt(paidMicroCcd)]));
     const total = [...byTx.values()].reduce((sum, paid) => sum + paid, 0n);
     ensure(total.toString() === choice.quote.totalMicroCcd && total <= BigInt(choice.quote.maxSpendMicroCcd),

@@ -75,8 +75,8 @@ test('preflights every offer before executing, then verifies the cut with both r
     },
     async verify(request) {
       assert.deepEqual(request.packet.purchases, { video: '2'.repeat(64), audio: '3'.repeat(64) });
-      return { status: 'verified', paidPurchases: choice.quote.selections.map(({ roles: [role], termsDigest, capMicroCcd }) =>
-        ({ role, termsDigest, tx: request.packet.purchases[role], paidMicroCcd: capMicroCcd })) };
+      return { status: 'verified', paidPurchases: choice.quote.selections.map(({ roles: [role], offerId, termsDigest, capMicroCcd }) =>
+        ({ role, offerId, principal: agency, termsDigest, tx: request.packet.purchases[role], paidMicroCcd: capMicroCcd })) };
     },
   });
   assert.deepEqual(actions, [['2', false], ['3', false], ['2', true], ['3', true]]);

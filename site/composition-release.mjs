@@ -41,7 +41,9 @@ function brandScope(placement, authority, role) {
 function paidPurchases(results) {
   return results.flatMap((result, index) => {
     const purchase = result.status === 'fulfilled' ? result.value.purchase : undefined;
-    return purchase ? [{ role: roles[index], tx: purchase.tx, termsDigest: purchase.termsDigest, paidMicroCcd: purchase.paidMicroCcd }] : [];
+    if (!purchase) return [];
+    const { tx, offerId, principal, termsDigest, paidMicroCcd } = purchase;
+    return [{ role: roles[index], tx, offerId, principal, termsDigest, paidMicroCcd }];
   });
 }
 

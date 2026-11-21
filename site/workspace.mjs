@@ -10,6 +10,7 @@ import { quoteSourcePurchases, recoverSourcePurchases } from './source-purchase-
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
+import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-order.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -359,7 +360,7 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   const fundingFields = values(form);
   const revision = fundingRevision;
   const stillCurrent = () => states.campaign === current && fundingRevision === revision;
-  const { account } = await getWallet();
+  const { account } = await getWallet(source?.agency);
   if (!stillCurrent()) return;
   const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(source ? brief.runStart : brief.runEnd));
   const quote = await buyer.quoteMandateFunding({ account, ...fundingFields, brief, plan, redeemBy });
@@ -422,13 +423,14 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
   if (!stillCurrent()) throw new Error('The brief or funding details changed. Check the current offer before approving.');
   if (sourceQuote) {
     sourceRecoveryForm.elements.account.value = useWallet.account;
-    const existing = await Promise.all(sourceQuote.selections.map(({ offerId, termsDigest }) =>
-      buyer.findPurchaseMandate({ account: useWallet.account, offerId, expectedTermsDigest: termsDigest })));
+    const selected = sourceQuote.selections.find(({ offerId }) => offerId === current.source.offerId);
+    if (!selected) throw new Error('The selected source offer changed. Price the full plan again before funding.');
+    const mandate = await buyer.findPurchaseMandate({ account: useWallet.account,
+      offerId: selected.offerId, expectedTermsDigest: selected.termsDigest });
     if (!stillCurrent()) throw new Error('The brief or funding details changed before the approval. Check them again.');
-    const mandate = existing.find(Boolean);
     if (mandate) {
       await showMandate(mandate.id, DEFAULT_DEPLOYMENT);
-      setNotice('campaign-status', `Mandate ${mandate.id} already covers one source. Recover its grant or return its escrow before funding another.`);
+      setNotice('campaign-status', `Mandate ${mandate.id} already covers this source. Recover its grant or return its escrow.`);
       return;
     }
     const approval = { deployment: DEFAULT_DEPLOYMENT.id, kind: 'mandate', sender: useWallet.account };
@@ -908,6 +910,22 @@ let activeSourceReview;
 const sourcePlanForm = byId('source-plan-form');
 const sourcePlanList = byId('source-plan-list');
 const sourceRecoveryForm = byId('source-recovery-form');
+const workOrderPanel = byId('revision-work-order');
+const workOrderButton = byId('download-work-order');
+const workOrderAgency = byId('work-order-agency');
+let exportWorkOrder;
+
+function clearWorkOrder() {
+  exportWorkOrder = undefined;
+  workOrderAgency.value = '';
+  workOrderPanel.hidden = true;
+  setNotice('work-order-status');
+}
+
+workOrderButton.addEventListener('click', action(workOrderButton, 'work-order-status', async () => {
+  if (!exportWorkOrder) throw new Error('Price the current revision before preparing a work order.');
+  await exportWorkOrder();
+}));
 
 function placementFrom({ licensee, channel, territory, start, endExclusive }) {
   return { licensee, channel, territory, start, endExclusive };
@@ -927,6 +945,7 @@ function clearComposition() {
   sourceRecoveryForm.hidden = true;
   sourcePlanList.replaceChildren();
   sourcePlanList.hidden = true;
+  clearWorkOrder();
   setNotice('source-plan-status');
   setNotice('source-recovery-status');
   byId('composition-result').hidden = true;
@@ -1110,6 +1129,7 @@ function openSourceReview(source) {
 sourcePlanForm.addEventListener('input', () => {
   sourcePlanList.replaceChildren();
   sourcePlanList.hidden = true;
+  clearWorkOrder();
   setNotice('source-plan-status');
 });
 
@@ -1136,6 +1156,7 @@ handleForm('source-recovery-form', 'source-recovery-status', async (form) => {
 handleForm('source-plan-form', 'source-plan-status', async (form) => {
   const request = sourceRequestToPrice;
   const { maxSpend, offerIds: enteredOfferIds } = values(form);
+  clearWorkOrder();
   if (!request) throw new Error('Verify the current revised cut before pricing the missing permissions.');
   const offerIds = parseOfferIds(enteredOfferIds);
   const stillCurrent = () => request === sourceRequestToPrice && values(form).maxSpend === maxSpend &&
@@ -1149,6 +1170,25 @@ handleForm('source-plan-form', 'source-plan-status', async (form) => {
     : quote.message, quote.status === 'blocked');
   if (quote.status !== 'ready') return;
   const quoteKey = sourceQuoteKey(quote);
+  workOrderPanel.hidden = false;
+  let exportedAgency;
+  exportWorkOrder = async () => {
+    const agency = workOrderAgency.value.trim();
+    if (!agency) {
+      workOrderAgency.focus();
+      throw new Error('Enter the agency account that will fund the mandates.');
+    }
+    const latest = await priceSourceOptions(request, maxSpend, offerIds);
+    if (!stillCurrent() || latest.status !== 'ready' || sourceQuoteKey(latest) !== quoteKey) {
+      clearWorkOrder();
+      throw new Error('An offer or the revision changed. Price the missing permissions again.');
+    }
+    if (workOrderAgency.value.trim() !== agency) throw new Error('Review the current agency account and try again.');
+    const order = createRevisionWorkOrder({ quote: latest, agency, maxSpend });
+    exportedAgency = order.agency;
+    download(new Blob([JSON.stringify(order, null, 2)], { type: 'application/json' }), 'cleared-work-order.json');
+    setNotice('work-order-status', 'Work order downloaded. Send it to the registered delegate through the agency’s approved channel.');
+  };
   for (const selection of quote.selections) {
     const label = selection.roles.map((role) => projectLabels[role].toLowerCase()).join(' and ');
     const row = document.createElement('li');
@@ -1160,7 +1200,10 @@ handleForm('source-plan-form', 'source-plan-status', async (form) => {
     button.textContent = `Review ${label} purchase`;
     button.addEventListener('click', action(button, 'source-plan-status', async () => {
       if (!stillCurrent()) return;
-      openSourceReview({ ...selection, request, maxSpend, offerIds, quoteKey, fixedCap: decimalCcd(selection.capMicroCcd) });
+      const enteredAgency = workOrderAgency.value.trim();
+      const agency = enteredAgency ? revisionAgencyAccount(enteredAgency) : exportedAgency;
+      if (exportedAgency && agency !== exportedAgency) throw new Error('Download a new work order for this agency before funding.');
+      openSourceReview({ ...selection, request, maxSpend, offerIds, quoteKey, agency, fixedCap: decimalCcd(selection.capMicroCcd) });
     }));
     row.append(price, button);
     sourcePlanList.append(row);

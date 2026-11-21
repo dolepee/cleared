@@ -109,6 +109,17 @@ Review the brand’s configured placement, choose the release ZIP and any separa
 
 ### Run a revision job
 
+In **Campaign revisions**, price the missing permissions, enter the agency funding account, and select **Download agent work order**. The work order records the revised cut, expected agreements, offers and licence ceiling. The originals stay with the participants and travel through a channel the agency and delegate are permitted to use.
+
+The delegate can inspect the work order with the exact separately supplied source files.
+
+```sh
+node scripts/clear-revision.mjs --job cleared-work-order.json \
+  --video picture.mp4 --audio soundtrack.m4a --release new-handoff.zip
+```
+
+The command reassembles the cut and checks the reviewed offers against testnet. Use the printed plan approval for settlement. The agency funds the exact mandates as described below. After settlement, rerun the inspection command with a fresh output filename to recover the finalized grants and create the brand handoff. An updated offer or source requires a new work order.
+
 Give the revision agent the changed placement, one picture, and up to three soundtracks the producer has approved as alternatives, in preference order. Supply signed permissions and the brand’s own expected issuer and agreement records for each. Keep the source and permission files inside the job directory. `maxSpend` is the combined licence ceiling in test CCD. Network fees are separate.
 
 ```json
