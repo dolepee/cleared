@@ -63,16 +63,17 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
   const quotedTotal = quotedFees.reduce((sum, fee) => sum + fee, 0n);
   ensure(quotedTotal <= feeBudget, 'NETWORK_FEE_BUDGET_EXCEEDED',
     'The combined redemption fee quotes exceed the budget. No purchase has been sent.');
-  const headroom = feeBudget - quotedTotal;
-  const count = BigInt(selections.length);
+  let remainingBudget = feeBudget;
+  let reservedQuotes = quotedTotal;
 
   const { request } = choice;
   const purchases = { ...request.packet.purchases };
   for (const [i, action] of actions.entries()) {
+    reservedQuotes -= quotedFees[i];
+    const feeLimit = remainingBudget - reservedQuotes;
     let result;
     try {
-      const feeShare = quotedFees[i] + headroom / count + (i === 0 ? headroom % count : 0n);
-      result = await run({ ...action, execute: true, signerPath, maxFee: ccdAmount(feeShare) });
+      result = await run({ ...action, execute: true, signerPath, maxFee: ccdAmount(feeLimit) });
     } catch (error) {
       const outcome = failureCode(error, 'AGENT_OPERATION_FAILED');
       return { status: 'execution-blocked', mandate: action.mandate, outcome, purchases };
@@ -87,6 +88,11 @@ export async function settleRevision({ choice, approval, agency, signerPath, max
         ...(txPattern.test(result.txHash ?? '') && { stoppedTx: result.txHash }) };
     }
     for (const role of selections[i].roles) purchases[role] = result.txHash;
+    const fee = result.feeMicroCcd ?? result.maximumFeeAtQuoteMicroCcd ?? feeLimit.toString();
+    if (!/^(0|[1-9]\d{0,19})$/.test(fee) || BigInt(fee) > feeLimit) {
+      return { status: 'execution-blocked', mandate: action.mandate, outcome: 'SETTLEMENT_FEE_CHANGED', purchases };
+    }
+    remainingBudget -= BigInt(fee);
   }
   const completed = { ...request, packet: { ...request.packet, purchases } };
   try {

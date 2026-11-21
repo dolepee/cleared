@@ -117,7 +117,7 @@ The agent assembles and checks each permitted option, recovers matching purchase
 
 Automatic recovery searches the named agency account. If the brand or another agency already paid for a permission, include its finalized transaction hash as `purchaseTx` on that source. The agent verifies the supplied grant against the exact source, signed terms and placement before counting it as covered.
 
-To settle outstanding options, fund each mandate at its exact quoted price through the agency wallet and review the plan approval hash. Refund any unused, overfunded mandate for the same scope before funding the exact quote. The creator still signs a permission for each source and the agency still approves each escrow. Then run as the registered testnet delegate with a private signer and a total network fee budget for the redemptions. The runner quotes all redemption fees and reserves each quote before signing. Offer publication and escrow funding have separate network fees.
+To settle outstanding options, fund each mandate at its exact quoted price through the agency wallet and review the plan approval hash. Refund any unused, overfunded mandate for the same scope before funding the exact quote. The creator still signs a permission for each source and the agency still approves each escrow. Then run as the registered testnet delegate with a private signer and a total network fee budget for the redemptions. The runner quotes all redemption fees before signing, reserves the later quotes, and releases unused fee allowance after each finalized redemption. Offer publication and escrow funding have separate network fees.
 
 ```sh
 node scripts/clear-revision.mjs --job revision.json --release new-handoff.zip --report settlement.json \

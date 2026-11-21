@@ -64,9 +64,10 @@ test('preflights every offer before executing, then verifies the cut with both r
     async run(action) {
       actions.push([action.mandate, action.execute === true]);
       if (action.execute) {
-        assert.equal(action.maxFee, action.mandate === '2' ? '2.500000' : '5.500000');
+        assert.equal(action.maxFee, action.mandate === '2' ? '3.000000' : '6.000000');
         assert.deepEqual(action.offerIds, [action.mandate]);
-        return { status: 'finalized', mandateId: action.mandate, offerId: action.mandate, txHash: action.mandate.repeat(64) };
+        return { status: 'finalized', mandateId: action.mandate, offerId: action.mandate,
+          txHash: action.mandate.repeat(64), feeMicroCcd: action.mandate === '2' ? '2000000' : '5600000' };
       }
       assert.equal(action.quoteFee, true);
       return { status: 'ready', mandateId: action.mandate, offerId: action.mandate, delegate: 'delegate',
@@ -82,6 +83,21 @@ test('preflights every offer before executing, then verifies the cut with both r
   assert.equal(result.status, 'covered');
   assert.equal(result.totalMicroCcd, '1300000');
   assert.equal(choice.request.packet.purchases, undefined);
+});
+
+test('a missing finalized fee retains the first cap before allocating the rest', async () => {
+  const feeLimits = [];
+  const result = await execute({
+    signed: async (action) => {
+      feeLimits.push(action.maxFee);
+      if (action.mandate === '2') {
+        return { status: 'finalized', mandateId: '2', offerId: '2', txHash: tx };
+      }
+      throw Object.assign(new Error('Fee cap was exceeded'), { code: 'NETWORK_FEE_BUDGET_EXCEEDED' });
+    },
+  });
+  assert.deepEqual(feeLimits, ['3.000000', '5.000000']);
+  assert.deepEqual(result.purchases, { video: tx });
 });
 
 test('an insufficient combined fee quote blocks all spending before broadcast', async () => {

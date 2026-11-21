@@ -175,7 +175,8 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
     client, journal, executionEnabled: true,
     ops: fakeOps({ checkTransaction: async ({ txHash }) => {
       assert.equal(txHash, signedHash);
-      return { status: 'finalized', blockHash: '44'.repeat(32), parameter: encodePurchaseCall('redeem', [4n, 8n]) };
+      return { status: 'finalized', blockHash: '44'.repeat(32), parameter: encodePurchaseCall('redeem', [4n, 8n]),
+        statusDetail: { outcome: { summary: { cost: 8142n } } } };
     } }),
   });
   const [entry] = await readdir(join(directory, 'state'));
@@ -184,6 +185,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   assert.equal(outcome.txHash, signedHash);
   assert.equal(JSON.parse(text).contract, addressLabel(DEFAULT_DEPLOYMENT));
   assert.equal(outcome.maximumFeeAtQuoteMicroCcd, expectedEnergy.toString());
+  assert.equal(outcome.feeMicroCcd, '8142');
   assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${signedHash}`);
   assert.equal(broadcasts, 1);
   assert.ok(!text.includes(signingKey));
@@ -412,7 +414,7 @@ test('a finalized rejection exposes paid retry only with explicit execution and 
   assert.equal(broadcasts, 1);
 });
 
-test('a settled mandate can return its verified brand link on a clean machine', async (t) => {
+test('a settled mandate can return its verified brand link and fee on a clean machine', async (t) => {
   const { journal } = await workspace(t);
   const record = { ...deposit, redeemedOffer: offerId };
   const snapshot = { blockTimeMs: Date.now() };
@@ -423,12 +425,13 @@ test('a settled mandate can return its verified brand link on a clean machine', 
       recoverGrant: async (actual, anchor) => {
         assert.equal(actual, record);
         assert.equal(anchor, snapshot);
-        return { offerId, tx: fakeHash, blockHash: '44'.repeat(32) };
+        return { offerId, tx: fakeHash, blockHash: '44'.repeat(32), feeMicroCcd: '8142' };
       },
     }),
   });
   assert.equal(outcome.status, 'already_redeemed');
   assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${fakeHash}`);
+  assert.equal(outcome.feeMicroCcd, '8142');
 });
 
 test('the delegate forwards explicit offer candidates when inspecting a large catalogue', async (t) => {

@@ -39,6 +39,13 @@ function publicError(error) {
   return typeof error?.code === 'string' && /^[A-Z_]{3,65}$/.test(error.code) ? error.code : 'AGENT_OPERATION_FAILED';
 }
 
+function finalizedFee(cost) {
+  const value = cost?.microCcdAmount ?? cost;
+  if (typeof value !== 'bigint' && (typeof value !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(value))) return {};
+  const microCcd = BigInt(value);
+  return microCcd >= 0n && microCcd <= MAX_U64 ? { feeMicroCcd: microCcd.toString() } : {};
+}
+
 function contractAddress({ contract }) {
   return `${contract.index}/${contract.subindex}`;
 }
@@ -248,6 +255,7 @@ async function reconcile(record, ops, wait, attempts) {
       if (result.status === 'finalized') {
         requireThat(result.parameter === encodePurchaseCall('redeem', [BigInt(mandateId), BigInt(offerId)]), 'REDEMPTION_TRACE_MISMATCH');
         return { ...outcome, status: 'finalized', blockHash: result.blockHash,
+          ...finalizedFee(result.statusDetail?.outcome?.summary?.cost),
           releasePath: `/workspace/?view=release&tx=${txHash}` };
       }
     } catch (error) {
@@ -285,6 +293,7 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
   if (record.redeemedOffer !== null) {
     const grant = await ops.recoverGrant(record, snapshot);
     return { ...target, status: 'already_redeemed', mandateId, offerId: grant.offerId, txHash: grant.tx, blockHash: grant.blockHash,
+      ...finalizedFee(grant.feeMicroCcd),
       releasePath: `/workspace/?view=release&tx=${grant.tx}` };
   }
   if (record.refunded) return { ...target, status: 'returned', mandateId };
