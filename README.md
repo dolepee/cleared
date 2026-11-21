@@ -38,6 +38,34 @@ Set a combined licence budget to price every missing permission before opening t
 
 The release ZIP includes the delivered MP4, both originals, and the composition receipt. The brand can open the ZIP in the workspace and check it against its own placement and agreement records. Save revisions by campaign name in this browser or export a project JSON for later use. The history stores placement changes, fingerprints and proof references.
 
+### Verify a release ZIP in CI
+
+After `npm ci` in the Cleared checkout, run the same checks without the website or a wallet.
+
+```sh
+node scripts/check-release.mjs --package cleared-verified-release.zip --brief brand-placement.json
+```
+
+Use the brand’s own campaign plan and agreement records for `brand-placement.json`. Supply the intended licence scope and each creator’s primary Concordium account and agreement reference. Dates are UTC and the end date is exclusive.
+
+```json
+{
+  "placement": {
+    "licensee": "Example Brand Ltd",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-01",
+    "endExclusive": "2026-12-31"
+  },
+  "expected": {
+    "video": { "creator": "<picture creator account>", "agreementRef": "Picture agreement 04" },
+    "audio": { "creator": "<soundtrack creator account>", "agreementRef": "Soundtrack agreement 02" }
+  }
+}
+```
+
+The verifier reproduces the delivered cut from the original sources and checks the signed permissions and any required purchases against finalized Concordium Testnet data. A successful check prints one JSON line with `status` set to `verified`, the delivered `outputSha256`, the verified `placement`, and the verified `purchases` by source role. Purchases are empty when the cut needs no paid permission. An incomplete, denied, or malformed release exits nonzero and reports the reason on standard error. Keep the brief under 16 KiB. Package mode checks the current release window.
+
 ## Registered delegate
 
 The corrected buyer-authority build allows one funded or settled mandate per agency and exact file scope. The same licence can be funded again after returning unused escrow. A browser records its approval before opening the wallet. Use **Recorded approvals** to restore the transaction or mandate after a disconnect. An uncertain cancellation stays with that mandate while other mandates are available.
