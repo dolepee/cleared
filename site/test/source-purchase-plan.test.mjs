@@ -20,7 +20,8 @@ const pending = {
   pendingPurchases: [{ role: 'video', termsDigest: pictureDigest }, { role: 'audio', termsDigest: soundtrackDigest }],
 };
 
-const paidPicture = { role: 'video', tx: '42'.repeat(32), termsDigest: pictureDigest, paidMicroCcd: '700000' };
+const paidPicture = { role: 'video', tx: '42'.repeat(32), offerId: '4', principal: creator(9),
+  termsDigest: pictureDigest, paidMicroCcd: '700000' };
 
 test('recovers a sold picture by authenticated scope while its soundtrack still needs payment', async () => {
   const agency = creator(9);
@@ -152,6 +153,7 @@ test('counts a verified settled source against the same ceiling before quoting t
 
   const sufficient = await quote('1.3', { decision: remaining });
   assert.equal(sufficient.status, 'ready');
+  assert.deepEqual(sufficient.paidPurchases, [paidPicture]);
   assert.deepEqual(sufficient.selections.map(({ role }) => role), ['audio']);
 
   const covered = await quote('2', { decision: { status: 'verified', paidPurchases: [paidPicture] }, planOffers: () => assert.fail('already covered') });

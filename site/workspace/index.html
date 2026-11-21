@@ -321,6 +321,12 @@
         </form>
         <p class="notice" id="source-plan-status" role="status"></p>
         <ul class="offer-list" id="source-plan-list" hidden></ul>
+        <div class="well" id="revision-work-order" hidden>
+          <p class="muted" id="work-order-help">Fund the selected offers from the agency wallet. Give its registered delegate the work order and access to both originals through your approved channel.</p>
+          <label class="field">Agency funding account <input id="work-order-agency" type="text" autocomplete="off" spellcheck="false" aria-describedby="work-order-help work-order-status"></label>
+          <button class="button button-outline" id="download-work-order" type="button" aria-describedby="work-order-help">Download agent work order</button>
+        </div>
+        <p class="notice" id="work-order-status" role="status"></p>
         <form id="source-recovery-form" hidden>
           <details class="evidence-options">
             <summary>Recover an agency purchase</summary>

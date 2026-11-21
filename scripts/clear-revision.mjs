@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { parseArgs } from 'node:util';
 import { parseEvidenceAttachment } from '../site/release-evidence.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
+import { checkRevisionWorkOrder, MAX_WORK_ORDER_BYTES, readRevisionWorkOrder, REVISION_WORK_ORDER } from '../site/revision-work-order.mjs';
 import { ensure, plainObject } from '../site/rights-scope.mjs';
 import { planRevision } from './revision-agent-plan.mjs';
 import { revisionApproval, settleRevision } from './revision-agent-execute.mjs';
@@ -44,11 +45,27 @@ async function readTrack({ id, filePath, permissionPath, expected, purchaseTx })
   return { id, file, approval, expected, purchaseTx };
 }
 
-async function readJob(path) {
+async function orderSources(order, video, audio) {
+  ensure(video && audio, 'INVALID_JOB', 'Provide the original picture and soundtrack with --video and --audio.');
+  const paths = await Promise.all([realpath(video), realpath(audio)]);
+  const info = await Promise.all(paths.map((path) => stat(path)));
+  ensure(info.every((file) => file.isFile()), 'INVALID_SOURCE_PATH',
+    'Choose regular files for the original picture and soundtrack.');
+  const [picture, soundtrack] = await Promise.all(paths.map((path) => openAsBlob(path)));
+  const track = (role, file) => ({ file, id: role, approval: order.packet.approvals[role],
+    expected: order.expected[role], purchaseTx: order.packet.purchases?.[role] });
+  return { order, placement: order.placement, maxSpend: order.maxSpend, agency: order.agency, offerIds: order.offerIds,
+    picture: track('video', picture), soundtracks: [track('audio', soundtrack)] };
+}
+
+async function readJob(path, video, audio) {
   const jobPath = await realpath(path);
   const input = await openAsBlob(jobPath);
-  ensure(input.size > 0 && input.size <= MAX_JOB_BYTES, 'INVALID_JOB', 'Use a revision job JSON file up to 16 KiB.');
+  ensure(input.size > 0 && input.size <= MAX_WORK_ORDER_BYTES, 'INVALID_JOB', 'Use a Cleared work order or a revision job JSON file.');
   const job = JSON.parse(await input.text());
+  if (job?.format === REVISION_WORK_ORDER) return orderSources(readRevisionWorkOrder(job), video, audio);
+  ensure(input.size <= MAX_JOB_BYTES, 'INVALID_JOB', 'Use a revision job JSON file up to 16 KiB.');
+  ensure(!video && !audio, 'INVALID_JOB', 'The --video and --audio options are for exported Cleared work orders.');
   ensure(plainObject(job) && plainObject(job.placement) && Array.isArray(job.soundtracks) &&
     job.soundtracks.length >= 1 && job.soundtracks.length <= 3,
   'INVALID_JOB', 'Supply one intended placement, one picture and one to three acceptable soundtracks.');
@@ -63,13 +80,14 @@ async function readJob(path) {
 async function main() {
   const { values } = parseArgs({ options: { job: { type: 'string' }, release: { type: 'string' },
     report: { type: 'string' },
+    video: { type: 'string' }, audio: { type: 'string' },
     execute: { type: 'boolean' }, 'approve-plan': { type: 'string' }, signer: { type: 'string' },
     'max-fee-ccd': { type: 'string' },
   } });
   ensure(values.job, 'INVALID_JOB', 'Use --job revision.json and optionally --release new-handoff.zip.');
   ensure(values.execute || !(values['approve-plan'] || values.signer || values['max-fee-ccd']),
     'INVALID_EXECUTION', 'Approval, signer and fee options require --execute.');
-  const job = await readJob(values.job);
+  const job = await readJob(values.job, values.video, values.audio);
   const outputPaths = [values.release, values.report].filter(Boolean);
   const resolvedOutputPaths = await Promise.all(outputPaths.map(async (path) =>
     resolve(await realpath(dirname(resolve(path))), basename(path))));
@@ -80,6 +98,7 @@ async function main() {
   const report = { status, options };
   let releaseRequest = status === 'covered' ? choice.request : undefined;
   if (choice) {
+    if (job.order) checkRevisionWorkOrder(job.order, choice);
     const { quote } = choice;
     report.choice = {
       id: choice.id,

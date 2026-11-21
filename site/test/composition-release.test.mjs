@@ -395,7 +395,9 @@ test('exposes only authenticated pending and paid source context for a mixed com
   assert.equal(checked.code, 'MISSING_PURCHASE');
   assert.deepEqual(checked.pendingPurchases, [{ role: 'video', termsDigest: pictureOffer.termsDigest }]);
   assert.deepEqual(checked.paidPurchases, [{
-    role: 'audio', tx: purchaseTx, termsDigest: offerTerms.termsDigest, paidMicroCcd: '1000000',
+    role: 'audio', tx: purchaseTx, offerId: '9',
+    principal: AccountAddress.toBase58(AccountAddress.fromBuffer(Buffer.alloc(32, 9))),
+    termsDigest: offerTerms.termsDigest, paidMicroCcd: '1000000',
   }]);
   assert.deepEqual(checked.recipe, recipe);
   assert.deepEqual(checked.placement, placement);
