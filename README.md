@@ -22,6 +22,8 @@ Open `http://localhost:4173`. The site is static and reads Concordium testnet di
 
 Current releases require an unexpired campaign window. Historical verification is available for finalized purchase records and keeps release export disabled. A signed approval is checked against the creator’s latest finalized account keys again at download. The ZIP fingerprints the bytes it includes and records the finalized verification block. Paid receipts also identify the settlement deployment. To check an older package that predates those fields, supply its purchase transaction hash or the original signed approval directly and verify the campaign again.
 
+Use **Check the agent’s offer decision** in **Verify release** to compare a finalized purchase with a supplied shortlist. Enter the purchase hash and the offer IDs, including the one that settled. The comparison uses the agency’s stored mandate at the end of the preceding finalized block or an earlier finalized block you specify. It shows which offers match the terms and budget, then compares the resulting choice with the recorded purchase. The inputs identify the shortlist for this check.
+
 Release automation can run the same check. Set `creator`, `licensee`, `channel`, `territory`, `start` and `endExclusive` in the brand’s own `campaign.json`. Dates use `YYYY-MM-DD` in UTC. Include `agreementRef` for signed existing rights. The command returns a nonzero exit status on refusal.
 
 ```sh

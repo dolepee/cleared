@@ -325,6 +325,18 @@
             <a class="text-link" id="release-explorer" target="_blank" rel="noopener noreferrer">View transaction</a>
           </div>
         </div>
+        <details class="well" id="offer-decision">
+          <summary>Check the agent’s offer decision</summary>
+          <p id="offer-decision-help" class="panel-intro">Compare the supplied offers against the agency’s mandate at a finalized block before settlement. The shortlist comes from the reviewer.</p>
+          <form id="offer-decision-form" aria-describedby="offer-decision-help">
+            <label class="field">Finalized purchase hash <input name="tx" required spellcheck="false" autocomplete="off" maxlength="64" pattern="[0-9a-fA-F]{64}"></label>
+            <label class="field">Offer IDs <input name="offerIds" required autocomplete="off" maxlength="192" placeholder="e.g. 10, 11"><small>Separate 2–8 IDs with commas and include the purchased offer.</small></label>
+            <label class="field">Comparison block hash <input name="comparisonBlock" spellcheck="false" autocomplete="off" maxlength="64" pattern="[0-9a-fA-F]{64}"><small>Optional. Defaults to the block immediately before settlement.</small></label>
+            <div class="actions"><button class="button" type="submit">Compare offers</button></div>
+          </form>
+          <p id="offer-decision-status" class="notice" role="status"></p>
+          <dl id="offer-decision-details" class="records" hidden></dl>
+        </details>
       </aside>
     </section>
     <section class="workspace-grid" data-view="composition" aria-labelledby="composition-title" hidden>
