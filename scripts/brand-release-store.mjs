@@ -4,6 +4,7 @@ import { link, lstat, open, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { MAX_RELEASE_FILE_BYTES } from '../site/limits.mjs';
 import { checkReleaseWindow, ensure, plainObject, utcDay } from '../site/rights-scope.mjs';
+import { releaseWindowStatus } from './brand-delivery.mjs';
 import { checkCompositionPackage, readReleaseConfig } from './check-composition-package.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
 
@@ -52,8 +53,7 @@ export function brandReleaseStatus(record, now) {
   const endMs = utcDay(endExclusive);
   ensure(Number.isSafeInteger(now) && now >= 0 && startMs < endMs, 'INVALID_RELEASE_RECORD',
     'The publication has an invalid release window.');
-  if (BigInt(now) < startMs) return 'scheduled';
-  return BigInt(now) < endMs ? 'active' : 'expired';
+  return releaseWindowStatus(startMs, endMs, BigInt(now));
 }
 
 async function readStoredRelease(root) {
