@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs';
@@ -50,6 +53,49 @@ test('operator routes are opt-in and require the launch token and expected origi
   assert.equal(missingFile.statusCode, 422);
   assert.equal(JSON.parse(missingFile.body).code, 'UPLOAD_SIZE');
   assert.equal((await request(operator, '/operator/', { headers: { host: 'localhost:8788' } })).statusCode, 403);
+});
+
+test('operator accepts the finished-file handoff shapes and rejects mixed or incomplete evidence', async (t) => {
+  const destination = await mkdtemp(join(tmpdir(), 'cleared-operator-'));
+  t.after(() => rm(destination, { recursive: true, force: true }));
+  await writeFile(join(destination, 'destination.json'), '{}');
+  const token = 'local-operator-token';
+  const server = createBrandReleaseServer({ destination, operatorToken: token });
+  const file = new Blob(['campaign'], { type: 'video/mp4' });
+  const json = new Blob(['{}'], { type: 'application/json' });
+  const signed = { file, evidence: json };
+  const paid = { file, authorization: json, card: json };
+  const tx = 'a'.repeat(64);
+
+  async function submit(fields) {
+    const handoff = new FormData();
+    for (const [name, value] of Object.entries(fields)) handoff.append(name, value);
+    const serialized = new Response(handoff);
+    const body = Buffer.from(await serialized.arrayBuffer());
+    const response = await request(server, '/operator/publish', { method: 'POST', body, headers: {
+      origin: 'http://127.0.0.1:8788',
+      'x-cleared-operator-token': token,
+      'x-cleared-policy-version': '1'.repeat(64),
+      'content-type': serialized.headers.get('content-type'),
+      'content-length': String(body.length),
+    } });
+    assert.equal(response.statusCode, 422);
+    return JSON.parse(response.body).code;
+  }
+
+  for (const handoff of [signed, { ...paid, tx }, { ...paid, evidence: json }]) {
+    assert.equal(await submit(handoff), 'DESTINATION_CHANGED');
+  }
+  for (const handoff of [
+    { ...signed, package: json },
+    { ...paid, tx, evidence: json },
+    { ...paid, tx: 'not-a-hash' },
+  ]) {
+    assert.equal(await submit(handoff), 'INVALID_UPLOAD');
+  }
+  assert.equal(await submit({ file }), 'MISSING_RELEASE_EVIDENCE');
+  assert.equal(await submit({ file, card: json, tx }), 'MISSING_RELEASE_EVIDENCE');
+  assert.equal(await submit({ file, authorization: json, tx }), 'MISSING_AGENT_CARD');
 });
 
 test('the delivery window opens at UTC start and closes even if a read crosses exclusive end', async () => {

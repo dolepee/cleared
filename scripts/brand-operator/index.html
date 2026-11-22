@@ -14,7 +14,7 @@
   </header>
   <main class="frame">
     <h1>Brand release</h1>
-    <p class="intro">Check a revised cut against your own placement, then release the exact file to this computer’s test slot.</p>
+    <p class="intro">Check a campaign cut against your own placement, then release the exact file to this computer’s test slot.</p>
     <noscript><p class="notice">Enable JavaScript to use the local release operator.</p></noscript>
     <div class="layout">
       <div class="details">
@@ -35,6 +35,9 @@
               <div><dt>Soundtrack</dt><dd id="audio-terms"></dd></div>
             </dl>
           </details>
+          <dl id="finished-expected" hidden>
+            <div><dt>Expected licensor</dt><dd id="finished-creator"></dd></div>
+          </dl>
         </section>
         <section class="panel" aria-labelledby="release-title">
           <div class="heading-row">
@@ -44,23 +47,47 @@
           <p id="slot-status" role="status">Reading this slot…</p>
           <p id="approved-placement" class="hint" hidden></p>
           <p id="fingerprint" hidden><strong>Approved file SHA-256</strong><code id="digest"></code></p>
+          <section id="extension-proof" hidden aria-labelledby="extension-proof-title">
+            <h3 id="extension-proof-title">Verified extension</h3>
+            <p id="extension-window"></p>
+            <p><a id="extension-transaction" target="_blank" rel="noopener noreferrer">View finalized purchase on CCDExplorer</a></p>
+            <p><strong id="extension-agent"></strong><code id="extension-card"></code></p>
+          </section>
           <video id="cut" controls preload="none" aria-label="Approved campaign cut" hidden></video>
         </section>
       </div>
       <section class="panel" aria-labelledby="handoff-title">
         <h2 id="handoff-title">Review a handoff</h2>
         <form id="handoff" method="post" enctype="multipart/form-data" aria-describedby="publish-note">
-          <label class="field" for="package">Release ZIP</label>
-          <input id="package" name="package" type="file" accept=".zip,application/zip" required>
-          <fieldset aria-describedby="source-note">
-            <legend>Original sources</legend>
-            <p id="source-note" class="hint">For a cut-and-receipt ZIP, add the exact picture and soundtrack you have permission to receive. A full release ZIP already includes them.</p>
-            <label class="field" for="video">Original picture</label>
-            <input id="video" name="video" type="file" accept=".mp4,video/mp4">
-            <label class="field" for="audio">Original soundtrack</label>
-            <input id="audio" name="audio" type="file" accept=".mp4,.m4a,audio/mp4">
+          <fieldset id="composition-inputs" class="handoff-inputs" disabled hidden>
+            <label class="field" for="package">Release ZIP</label>
+            <input id="package" name="package" type="file" accept=".zip,application/zip" required>
+            <fieldset aria-describedby="source-note">
+              <legend>Original sources</legend>
+              <p id="source-note" class="hint">For a cut-and-receipt ZIP, add the exact picture and soundtrack you have permission to receive. A full release ZIP already includes them.</p>
+              <label class="field" for="video">Original picture</label>
+              <input id="video" name="video" type="file" accept=".mp4,video/mp4">
+              <label class="field" for="audio">Original soundtrack</label>
+              <input id="audio" name="audio" type="file" accept=".mp4,.m4a,audio/mp4">
+            </fieldset>
           </fieldset>
-          <p class="hint" id="publish-note">The gate checks the source permissions against Concordium testnet and stores the verified cut in this slot.</p>
+          <fieldset id="finished-inputs" class="handoff-inputs" disabled hidden>
+            <label class="field" for="finished-file">Finished MP4</label>
+            <input id="finished-file" name="file" type="file" accept=".mp4,video/mp4" required>
+            <label class="field" for="finished-evidence">Rights evidence JSON</label>
+            <input id="finished-evidence" name="evidence" type="file" accept=".json,application/json" aria-describedby="publish-status" required>
+            <fieldset id="paid-inputs" aria-describedby="purchase-note" disabled hidden>
+              <legend>Delegated purchase</legend>
+              <p id="purchase-note" class="hint">Provide either the rights evidence JSON above or the finalized purchase hash below.</p>
+              <label class="field" for="purchase-tx">Purchase transaction hash</label>
+              <input id="purchase-tx" name="tx" type="text" spellcheck="false" autocomplete="off" maxlength="64" pattern="[0-9A-Fa-f]{64}" aria-describedby="purchase-note publish-status">
+              <label class="field" for="extension-authorization">Licensor’s signed extension authorization JSON</label>
+              <input id="extension-authorization" name="authorization" type="file" accept=".json,application/json" required>
+              <label class="field" for="agent-card">Agency Agent Card JSON</label>
+              <input id="agent-card" name="card" type="file" accept=".json,application/json" required>
+            </fieldset>
+          </fieldset>
+          <p class="hint" id="publish-note">The brand’s destination settings determine what evidence to provide.</p>
           <button class="primary" id="publish" type="submit" disabled>Check and release</button>
           <p id="publish-status" role="status"></p>
         </form>

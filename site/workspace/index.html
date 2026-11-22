@@ -214,10 +214,13 @@
           <p class="muted" id="offer-availability">New offers are paused while the updated testnet deployment is prepared.</p>
         </form>
         <div class="well">
-          <h3>Confirm rights the brand already holds</h3>
-          <p>Sign the file and scope above under the existing agreement. The wallet asks for a message signature.</p>
-          <label class="field evidence-options">Agreement reference <input id="creator-agreement" autocomplete="off" placeholder="Contract or amendment reference"></label>
-          <div class="actions"><button class="button button-outline" id="sign-existing" type="button">Sign existing rights</button></div>
+          <h3>Sign a creator approval</h3>
+          <p>Sign for the exact MP4, licensee, placement, territory and dates above. The wallet asks for a message signature.</p>
+          <label class="field evidence-options">Agreement reference <input id="creator-agreement" autocomplete="off" placeholder="Contract or amendment reference" required></label>
+          <p id="existing-rights-help">Confirm a use the agreement already covers.</p>
+          <div class="actions"><button class="button button-outline" id="sign-existing" type="button" aria-describedby="existing-rights-help">Sign existing rights</button></div>
+          <p id="finished-extension-help">Find the matching active offer in Creator approval. The brand can verify the signed extension after a matching purchase finalizes.</p>
+          <div class="actions"><button class="button button-outline" id="sign-finished-extension" type="button" aria-describedby="finished-extension-help">Sign extension for purchase</button></div>
         </div>
         <p class="notice" id="creator-status" role="status"></p>
       </div>
