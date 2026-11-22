@@ -3,23 +3,11 @@ import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { requestedByteRange } from './brand-delivery.mjs';
 import { brandReleaseStatus, readBrandRelease } from './brand-release-store.mjs';
 import { createBrandOperator } from './brand-operator.mjs';
 
 const loopbackHost = /^(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i;
-
-function requestedRange(header, size) {
-  const match = /^bytes=(\d{0,16})-(\d{0,16})$/.exec(header);
-  if (!match || (!match[1] && !match[2])) return null;
-  const [, first, last] = match;
-  if (!first) {
-    const length = Number(last);
-    return length > 0 ? [Math.max(0, size - length), size - 1] : null;
-  }
-  const start = Number(first);
-  const end = last ? Math.min(size - 1, Number(last)) : size - 1;
-  return start <= end ? [start, end] : null;
-}
 
 function sendStatus(response, code, result) {
   response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -71,7 +59,7 @@ export function createBrandReleaseServer({ destination, readRelease = readBrandR
       const etag = `"${release.record.outputSha256}"`;
       const ifRange = request.headers['if-range'];
       const range = request.method === 'GET' && (!ifRange || ifRange === etag) ? request.headers.range : undefined;
-      const bounds = range === undefined ? [0, bytes.length - 1] : requestedRange(range, bytes.length);
+      const bounds = range === undefined ? [0, bytes.length - 1] : requestedByteRange(range, bytes.length);
       if (!bounds) {
         response.writeHead(416, { 'Content-Range': `bytes */${bytes.length}` }).end();
         return;

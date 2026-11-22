@@ -122,6 +122,23 @@ node scripts/publish-release.mjs --destination /path/to/brand-slot \
 
 The publisher verifies the finalized purchase and the agency’s Agent Card at its settlement block. It checks the licensor’s separate statement against current finalized account keys when the brand approves the extension. An accepted extension keeps the original record and bytes, adds one adjacent approved window, and continues serving the same `/campaign.mp4` URL. A refusal or incomplete handoff leaves the original schedule intact. This test destination supports one adjacent extension per finished-file slot.
 
+### Host the finished ad on the brand’s test site
+
+The brand can deploy a read-only playback site from its approved slot with Cloudflare Pages. Use a clean reviewed checkout and a dedicated Pages project controlled by the brand. Verify the signed original release in that slot first. Build into a new folder outside the repository and deploy to the same project and branch each time.
+
+```sh
+node scripts/build-brand-pages.mjs \
+  --destination /path/to/brand-slot --out /path/to/new-pages-bundle &&
+wrangler pages deploy /path/to/new-pages-bundle --project-name "$brand_pages_project" \
+  --branch "$brand_pages_branch" --no-bundle
+```
+
+When the brand approves a paid extension in the existing slot, build into another new folder and deploy to the same branch **before the original cutoff**. The next deployment keeps the project URL and the existing `/campaign.mp4` path. Check `/status` for the verified fingerprint, both window dates and the grant transaction. Playback uses real UTC by default and closes at the exclusive end. An ad downloaded during its window remains with its recipient.
+
+The packager reads the brand’s stored approval and checks the MP4 fingerprint again. The approval step above performs the live chain checks. The deployment includes only the finished file and the public delivery record. It stores the file inside the gated Function and rejects requests to static asset and operator paths. Use publicly shareable synthetic assets for this test. The territory shows the approved placement of the test and does not geolocate visitors. The bundle must fit Cloudflare’s [uncompressed Worker size limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size).
+
+For a synthetic trial on a separate Pages test branch, pass `--test-cutover 2026-12-01T12:00:00.000Z` with an upcoming UTC time. Use the same projected cutoff for the baseline and extended deployments. The site labels the simulated clock and preserves the approved interval between the original cutoff and extension expiry.
+
 ### Run a revision job
 
 In **Campaign revisions**, price the missing permissions, enter the agency funding account, and select **Download agent work order**. The work order records the revised cut, expected agreements, offers and licence ceiling. The originals stay with the participants and travel through a channel the agency and delegate are permitted to use.

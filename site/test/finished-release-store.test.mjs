@@ -9,6 +9,7 @@ import {
   ReceiveName, ReturnValue, signMessage, TransactionHash,
 } from '@concordium/web-sdk';
 import { publishBrandRelease, readBrandRelease } from '../../scripts/brand-release-store.mjs';
+import { buildBrandPages } from '../../scripts/build-brand-pages.mjs';
 import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs';
 import { encodeTerms, termsDigest } from '../../scripts/cleared-v2-codec.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
@@ -252,10 +253,18 @@ async function getDelivery(server) {
 }
 
 test('one paid adjacent window keeps the same delivery URL serving the original bytes through cutoff', async (t) => {
-  const { destination, file, card, evidence, setPolicy, setEvidence } = await fixture(t, signedPolicy(originalPlacement));
+  const { destination, file, card, evidence, root, setPolicy, setEvidence } = await fixture(t, signedPolicy(originalPlacement));
+  const baselineBundle = join(root, 'baseline');
+  const extendedBundle = join(root, 'extended');
+  const packageRelease = (output) => buildBrandPages({ destination, output, commit: 'cd'.repeat(20) });
+  await assert.rejects(packageRelease(baselineBundle), { code: 'MISSING_APPROVAL' });
+  assert.ok(!(await readdir(root)).includes('baseline'));
   const issuer = signedTestNode();
   await setEvidence(await issuer.approve(originalPlacement));
   await publishBrandRelease({ destination, file, evidence }, verificationWith(issuer.client));
+  const baselineBuild = await packageRelease(baselineBundle);
+  assert.equal(baselineBuild.release.tx, null);
+  assert.equal(baselineBuild.clockMode, 'real-utc');
   const oldStore = join(destination, 'approved-release');
   const originalBytes = await readFile(oldStore);
   const cutoff = ms(originalPlacement.endExclusive);
@@ -306,4 +315,31 @@ test('one paid adjacent window keeps the same delivery URL serving the original 
   assert.equal((await publishBrandRelease(request, options)).committed, false);
   clock = ms(extension.endExclusive);
   assert.equal((await getDelivery(server)).statusCode, 404);
+
+  const nextBuild = await packageRelease(extendedBundle);
+  assert.equal(nextBuild.release.tx, tx);
+  assert.equal(nextBuild.release.sha256, baselineBuild.release.sha256);
+  await assert.rejects(packageRelease(baselineBundle), { code: 'EEXIST' });
+  t.mock.method(Date, 'now', () => clock);
+  async function loadWorker(directory) {
+    assert.deepEqual((await readdir(directory)).sort(), ['404.html', '_routes.json', '_worker.js']);
+    const code = await readFile(join(directory, '_worker.js'));
+    assert.ok(!code.includes(agreementRef) && !code.includes(display(creator)));
+    const module = await import(`data:text/javascript;base64,${code.toString('base64')}`);
+    return module.default;
+  }
+  const [baselineWorker, extendedWorker] = await Promise.all([loadWorker(baselineBundle), loadWorker(extendedBundle)]);
+  const requestMedia = new Request('https://brand.invalid/campaign.mp4');
+  clock = cutoff - 1;
+  const oldFile = await baselineWorker.fetch(requestMedia);
+  assert.equal(oldFile.status, 200);
+  clock = cutoff;
+  assert.equal((await baselineWorker.fetch(requestMedia)).status, 404);
+  const extendedFile = await extendedWorker.fetch(requestMedia);
+  assert.equal(extendedFile.status, 200);
+  assert.equal(oldFile.headers.get('ETag'), extendedFile.headers.get('ETag'));
+  assert.deepEqual(Buffer.from(await oldFile.arrayBuffer()), media);
+  assert.deepEqual(Buffer.from(await extendedFile.arrayBuffer()), media);
+  clock = ms(extension.endExclusive);
+  assert.equal((await extendedWorker.fetch(requestMedia)).status, 404);
 });
