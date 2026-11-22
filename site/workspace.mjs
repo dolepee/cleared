@@ -2,7 +2,7 @@ import { canonicalOfferIds, createBuyerActions, connectWallet, PurchaseError, sh
 import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
-import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights } from './existing-rights.mjs';
+import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights, signFinishedExtension } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
 import { openCompositionPackage, packageAssembly, packageCompositionHandoff, packageCompositionRelease, packageRelease } from './release-package.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
@@ -621,15 +621,59 @@ copyOfferFingerprint.addEventListener('click', action(copyOfferFingerprint, 'off
   } else setNotice('offer-reference-status', digest);
 }));
 
+const creatorForm = byId('creator-form');
+const creatorAgreement = byId('creator-agreement');
 const signExisting = byId('sign-existing');
 signExisting.addEventListener('click', action(signExisting, 'creator-status', async () => {
-  const input = values(byId('creator-form'));
+  const input = values(creatorForm);
   validateMedia(input.file);
   const { wallet, account } = await getWallet();
-  const terms = await prepareExistingRights({ ...input, creator: account, agreementRef: byId('creator-agreement').value });
+  const terms = await prepareExistingRights({ ...input, creator: account, agreementRef: creatorAgreement.value });
   const evidence = await signExistingRights({ wallet, terms });
   download(new Blob([JSON.stringify(evidence, null, 2)], { type: 'application/json' }), 'cleared-existing-rights.json');
   setNotice('creator-status', 'Approval signed. Send the JSON and original MP4 to the brand.');
+}));
+
+const signExtension = byId('sign-finished-extension');
+signExtension.addEventListener('click', action(signExtension, 'creator-status', async () => {
+  const offer = currentOfferReference;
+  if (!offer || offer.deployment !== PURCHASE_DEPLOYMENT?.id || offer.state !== 'active') {
+    throw new Error('Look up an active offer on the current Cleared testnet contract first.');
+  }
+  const input = values(creatorForm);
+  const agreementRef = creatorAgreement.value;
+  validateMedia(input.file);
+  const checkSelection = () => {
+    const current = values(creatorForm);
+    const scopeFields = ['file', 'licensee', 'channel', 'territory', 'start', 'endExclusive'];
+    if (currentOfferReference !== offer || creatorAgreement.value !== agreementRef ||
+        scopeFields.some((field) => current[field] !== input[field])) {
+      throw new Error('The selected offer, file, scope or agreement changed. Check them before signing again.');
+    }
+  };
+  const { wallet, account } = await getWallet(offer.terms.creator);
+  checkSelection();
+  const terms = await prepareExistingRights({ ...input, creator: account, agreementRef });
+  const brief = await validateBrief(terms);
+  checkSelection();
+  const offerFields = ['creator', 'assetHash', 'licensee', 'channel', 'territory'];
+  if (offerFields.some((field) => offer.terms[field] !== brief[field]) ||
+      offer.start !== brief.start || offer.endExclusive !== brief.endExclusive) {
+    throw new Error('The offer must match the creator, exact MP4, licensee, channel, territory and run dates.');
+  }
+  const checkFinalizedOffer = async () => {
+    const current = await lookupOfferReference(offer);
+    checkSelection();
+    if (current.state !== 'active' || current.termsDigest !== offer.termsDigest ||
+        current.price !== offer.price || current.expiry !== offer.expiry) {
+      throw new Error('The finalized offer changed or is no longer active. Look it up again before signing.');
+    }
+  };
+  await checkFinalizedOffer();
+  const proof = await signFinishedExtension({ wallet, terms: { ...terms, purchaseTermsDigest: offer.termsDigest } });
+  await checkFinalizedOffer();
+  download(new Blob([JSON.stringify(proof, null, 2)], { type: 'application/json' }), 'cleared-finished-extension.json');
+  setNotice('creator-status', 'Signed cleared-finished-extension.json. The brand needs a matching finalized purchase to verify the extension.');
 }));
 
 function recoveryNotice(group) { return group === 'creator' ? 'creator-status' : 'mandate-status'; }

@@ -5,7 +5,15 @@ const form = element('handoff');
 const submit = element('publish');
 const feedback = element('publish-status');
 const video = element('cut');
+const evidenceInput = element('finished-evidence');
+const transactionInput = element('purchase-tx');
+const incompleteCodes = new Set([
+  'MISSING_RELEASE_FILE', 'MISSING_RELEASE_EVIDENCE', 'MISSING_AGENT_CARD', 'NOT_FINALIZED',
+  'CHAIN_UNAVAILABLE', 'OPERATOR_UNAVAILABLE', 'PUBLISH_IN_PROGRESS',
+]);
+const releaseOutcome = { scheduled: 'Scheduled', active: 'Released', expired: 'Expired' };
 let policyVersion;
+let evidenceKind;
 let scheduleRefresh;
 let slotRequest = 0;
 
@@ -20,6 +28,12 @@ async function read(path, options) {
   return value;
 }
 
+function showInputs(id, visible) {
+  const fields = element(id);
+  fields.hidden = !visible;
+  fields.disabled = !visible;
+}
+
 async function loadPlacement() {
   const note = element('placement-note');
   if (!token) {
@@ -27,17 +41,38 @@ async function loadPlacement() {
     return;
   }
   try {
-    const { placement, video: pictureTerms, audio: soundtrackTerms, version } = await read('./placement', { headers: operatorHeaders });
+    const policy = await read('./placement', { headers: operatorHeaders });
+    const { placement, video: pictureTerms, audio: soundtrackTerms, version, mode, evidence, creator } = policy;
+    const finished = mode === 'finished-file';
     const fields = Object.entries(placement);
-    if ([...Object.values(placement), ...Object.values(pictureTerms), ...Object.values(soundtrackTerms)].some((value) => !value.trim())) {
-      throw new Error('Complete the placement and both expected agreements in destination.json, then reload.');
+    const expectedFields = finished ? [creator] : [...Object.values(pictureTerms), ...Object.values(soundtrackTerms)];
+    if ([...Object.values(placement), ...expectedFields].some((value) => typeof value !== 'string' || !value.trim())) {
+      throw new Error(finished
+        ? 'Complete the placement and expected licensor in destination.json, then reload.'
+        : 'Complete the placement and both expected agreements in destination.json, then reload.');
     }
+    if (finished && evidence !== 'paid' && evidence !== 'signed') {
+      throw new Error('Choose paid or signed evidence in destination.json, then reload.');
+    }
+
     for (const [key, value] of fields) element(key).textContent = value;
-    element('video-terms').textContent = `${pictureTerms.agreementRef} · ${pictureTerms.creator}`;
-    element('audio-terms').textContent = `${soundtrackTerms.agreementRef} · ${soundtrackTerms.creator}`;
+    if (finished) {
+      element('finished-creator').textContent = creator;
+      element('publish-note').textContent = 'The gate checks the exact MP4 and placement against the approved rights.';
+    } else {
+      element('video-terms').textContent = `${pictureTerms.agreementRef} · ${pictureTerms.creator}`;
+      element('audio-terms').textContent = `${soundtrackTerms.agreementRef} · ${soundtrackTerms.creator}`;
+      element('publish-note').textContent = 'The gate checks the source permissions against Concordium testnet and stores the verified cut in this slot.';
+    }
     element('placement').hidden = false;
-    element('expected').hidden = false;
+    element('expected').hidden = finished;
+    element('finished-expected').hidden = !finished;
     note.textContent = 'Loaded from the brand’s destination file.';
+    evidenceKind = finished ? evidence : undefined;
+    evidenceInput.required = evidenceKind === 'signed';
+    showInputs('composition-inputs', !finished);
+    showInputs('finished-inputs', finished);
+    showInputs('paid-inputs', evidenceKind === 'paid');
     policyVersion = version;
     submit.disabled = false;
   } catch (error) { note.textContent = error.message; }
@@ -48,6 +83,7 @@ async function refreshSlot() {
   const refresh = element('refresh');
   const status = element('slot-status');
   const approved = element('approved-placement');
+  const extensionProof = element('extension-proof');
   refresh.disabled = true;
   clearTimeout(scheduleRefresh);
   try {
@@ -66,6 +102,14 @@ async function refreshSlot() {
       `UTC window ${stored.start} to before ${stored.endExclusive}.` : '';
     element('fingerprint').hidden = !slot.outputSha256;
     element('digest').textContent = slot.outputSha256 ?? '';
+    const extension = slot.extension;
+    extensionProof.hidden = !extension;
+    if (extension) {
+      element('extension-window').textContent = `${extension.start} to before ${extension.endExclusive} UTC`;
+      element('extension-transaction').href = `https://ccdexplorer.io/testnet/transaction/${extension.tx}`;
+      element('extension-agent').textContent = `Verified agency agent #${extension.buyerTokenId} · Card SHA-256`;
+      element('extension-card').textContent = extension.cardSha256;
+    }
     video.hidden = slot.status !== 'active';
     if (!video.hidden && !video.hasAttribute('src')) video.src = '/campaign.mp4';
     const boundary = slot.status === 'scheduled' ? stored.start : slot.status === 'active' ? stored.endExclusive : null;
@@ -76,6 +120,7 @@ async function refreshSlot() {
     status.textContent = error.message;
     approved.hidden = true;
     element('fingerprint').hidden = true;
+    extensionProof.hidden = true;
     video.hidden = true;
   } finally {
     if (request === slotRequest) {
@@ -88,27 +133,57 @@ async function refreshSlot() {
   }
 }
 
+function publishFeedback(result) {
+  if (!evidenceKind) return result.committed ? 'Release verified and stored.' : 'This exact release is already stored.';
+  if (evidenceKind === 'paid' && result.extension) {
+    const { status, start, endExclusive } = result.extension;
+    const action = result.committed ? 'Extension verified and stored' : 'This extension is already stored';
+    return `${releaseOutcome[status]} · ${action} for ${start} to before ${endExclusive} UTC.`;
+  }
+  const action = result.committed ? 'Release verified and stored.' : 'This exact release is already stored.';
+  return `${releaseOutcome[result.status]} · ${action}`;
+}
+
+function showPublishProblem(outcome, message) {
+  feedback.classList.add('error');
+  feedback.textContent = evidenceKind ? `${outcome} · ${message}` : message;
+}
+
+form.addEventListener('invalid', ({ target }) => {
+  if (!evidenceKind) return;
+  if (target.validity.valueMissing) showPublishProblem('Incomplete', 'Provide the required release files.');
+  else showPublishProblem('Refused', 'Check the entered release details.');
+}, true);
+
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (!policyVersion || submit.disabled) return;
+  const hasEvidence = Boolean(evidenceInput.files.length);
+  if (evidenceKind === 'paid' && hasEvidence === Boolean(transactionInput.value)) {
+    for (const input of [evidenceInput, transactionInput]) input.setAttribute('aria-invalid', 'true');
+    showPublishProblem(hasEvidence ? 'Refused' : 'Incomplete', 'Provide either the rights evidence JSON or the purchase transaction hash.');
+    evidenceInput.focus();
+    return;
+  }
   submit.disabled = true;
   form.setAttribute('aria-busy', 'true');
   feedback.classList.remove('error');
-  feedback.textContent = 'Checking the cut and its source permissions…';
+  feedback.textContent = evidenceKind ? 'Checking the finished file and its release evidence…' : 'Checking the cut and its source permissions…';
   try {
     const result = await read('./publish', {
       method: 'POST', body: new FormData(form),
       headers: { ...operatorHeaders, 'X-Cleared-Policy-Version': policyVersion },
     });
-    feedback.textContent = result.committed ? 'Release verified and stored.' : 'This exact release is already stored.';
+    feedback.textContent = publishFeedback(result);
     form.reset();
   } catch (error) {
-    feedback.classList.add('error');
-    feedback.textContent = error.code ? `${error.message} (${error.code})` : 'Could not confirm the release. Check the slot status before retrying.';
+    const message = error.code ? `${error.message} (${error.code})` : 'Could not confirm the release. Check the slot status before retrying.';
+    showPublishProblem(!error.code || incompleteCodes.has(error.code) ? 'Incomplete' : 'Refused', message);
     if (error.code === 'DESTINATION_CHANGED') {
       policyVersion = undefined;
       element('placement').hidden = true;
       element('expected').hidden = true;
+      element('finished-expected').hidden = true;
       element('placement-note').textContent = 'Reload this page to see the latest destination settings.';
     }
   } finally {
@@ -117,6 +192,14 @@ form.addEventListener('submit', async (event) => {
     await refreshSlot();
   }
 });
+for (const input of [evidenceInput, transactionInput]) {
+  input.addEventListener('input', () => {
+    if (!input.hasAttribute('aria-invalid')) return;
+    evidenceInput.removeAttribute('aria-invalid');
+    transactionInput.removeAttribute('aria-invalid');
+    feedback.textContent = '';
+  });
+}
 element('refresh').addEventListener('click', refreshSlot);
 loadPlacement();
 refreshSlot();

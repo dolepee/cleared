@@ -107,6 +107,21 @@ node scripts/serve-brand-release.mjs --destination /path/to/brand-slot --operato
 
 Review the brand’s configured placement, choose the release ZIP and any separately delivered originals, then select **Check and release**. The same verification and one-release slot rules apply. The screen shows a refusal or the stored cut’s fingerprint, scheduled date or active playback. It serves no original source files. Keep the launch link local and stop the server after the trial.
 
+### Schedule a finished ad with an extended licence
+
+Start a finished-file release with `mode: "finished-file"`, `evidence: "signed"` and the brand’s original placement in the private slot’s `destination.json`. Pin the whole-cut licensor’s `expected.creator` and `expected.agreementRef`. Provide the MP4 and signed approval in the browser operator or use `--file finished.mp4 --evidence approval.json`.
+
+Approve the additional window in that same destination before the original expires. The brand sets `evidence: "paid"`, the next adjacent placement dates and the expected licensor, agreement reference and terms digest. Pin the agency’s `principal`, `buyerTokenId` and `cardSha256` under `expected.agent` from the brand’s own records. Use a finished MP4 whose licensor can authorize the entire cut.
+
+In the Creator workspace, enter the file, extension dates, placement and agreement reference. Look up the active matching offer in **Creator approval**. Select **Sign extension for purchase** before the delegate buys it. Give the brand the downloaded `cleared-finished-extension.json`, the exact Agent Card and the finalized purchase hash.
+
+```sh
+node scripts/publish-release.mjs --destination /path/to/brand-slot \
+  --file finished.mp4 --tx "$purchase_hash" --authorization cleared-finished-extension.json --card agent-card.json
+```
+
+The publisher verifies the finalized purchase and the agency’s Agent Card at its settlement block. It checks the licensor’s separate statement against current finalized account keys when the brand approves the extension. An accepted extension keeps the original record and bytes, adds one adjacent approved window, and continues serving the same `/campaign.mp4` URL. A refusal or incomplete handoff leaves the original schedule intact. This test destination supports one adjacent extension per finished-file slot.
+
 ### Run a revision job
 
 In **Campaign revisions**, price the missing permissions, enter the agency funding account, and select **Download agent work order**. The work order records the revised cut, expected agreements, offers and licence ceiling. The originals stay with the participants and travel through a channel the agency and delegate are permitted to use.

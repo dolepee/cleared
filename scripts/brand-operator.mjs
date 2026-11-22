@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { MAX_RELEASE_FILE_BYTES } from '../site/limits.mjs';
 import { MAX_COMPOSITION_PACKAGE_BYTES } from '../site/release-package.mjs';
 import { ensure, VerificationError } from '../site/rights-scope.mjs';
 import { brandReleaseStatus, publishBrandRelease, readBrandPlacement, readBrandRelease } from './brand-release-store.mjs';
@@ -10,6 +11,17 @@ const assets = new Map([
   ['/operator/style.css', ['style.css', 'text/css']],
 ]);
 const maxUploadBytes = MAX_COMPOSITION_PACKAGE_BYTES + 64 * 1024;
+const compositionFields = ['package', 'video', 'audio'];
+const finishedFields = ['file', 'evidence', 'authorization', 'card', 'tx'];
+const fileLimits = new Map([
+  ['package', MAX_COMPOSITION_PACKAGE_BYTES],
+  ['video', 64 * 1024 * 1024],
+  ['audio', 64 * 1024 * 1024],
+  ['file', MAX_RELEASE_FILE_BYTES],
+  ['evidence', 256 * 1024],
+  ['authorization', 256 * 1024],
+  ['card', 64 * 1024],
+]);
 
 function send(response, code, result) {
   response.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -20,7 +32,7 @@ async function handoff(request) {
   const contentType = request.headers['content-type'] ?? '';
   const length = Number(request.headers['content-length']);
   ensure(Number.isSafeInteger(length) && length > 0 && length <= maxUploadBytes, 'UPLOAD_SIZE',
-    'Choose a release package and sources within the supported upload size.');
+    'Choose release files within the supported upload size.');
   ensure(/^multipart\/form-data\s*;/i.test(contentType), 'INVALID_UPLOAD', 'Choose files in the operator form.');
   const chunks = [];
   let size = 0;
@@ -33,14 +45,39 @@ async function handoff(request) {
   let form;
   try { form = await new Response(new Blob(chunks), { headers: { 'Content-Type': contentType } }).formData(); }
   catch { throw new VerificationError('INVALID_UPLOAD', 'The upload could not be read. Select the files and retry.'); }
-  const files = new Map();
-  for (const [role, file] of form) {
-    ensure(['package', 'video', 'audio'].includes(role) && file instanceof Blob && !files.has(role), 'INVALID_UPLOAD',
-      'Choose one package and at most one original file for each source.');
-    files.set(role, file.size > 0 ? file : undefined);
+  const inputs = new Map();
+  for (const [role, value] of form) {
+    ensure(!inputs.has(role), 'INVALID_UPLOAD', 'Provide each handoff input only once.');
+    if (role === 'tx') {
+      ensure(typeof value === 'string' && value.length <= 64 && (!value || /^[a-f0-9]{64}$/i.test(value)),
+        'INVALID_UPLOAD', 'Enter a 64-character Concordium transaction hash.');
+      inputs.set(role, value || undefined);
+      continue;
+    }
+    const limit = fileLimits.get(role);
+    ensure(limit && value instanceof Blob, 'INVALID_UPLOAD', 'Choose the files required by this release.');
+    ensure(value.size <= limit, 'UPLOAD_SIZE', 'A selected file exceeds its supported size.');
+    inputs.set(role, value.size > 0 ? value : undefined);
   }
-  ensure(files.get('package'), 'INVALID_UPLOAD', 'Choose a nonempty cut-and-receipt or full release ZIP.');
-  return Object.fromEntries(files);
+  const composition = compositionFields.some((field) => inputs.has(field));
+  const allowed = composition ? compositionFields : finishedFields;
+  ensure([...inputs.keys()].every((field) => allowed.includes(field)), 'INVALID_UPLOAD',
+    'Send either a composition handoff or a finished-file handoff.');
+  if (composition) {
+    ensure(inputs.get('package'), 'INVALID_UPLOAD', 'Choose a nonempty cut-and-receipt or full release ZIP.');
+  } else {
+    const paid = Boolean(inputs.get('tx') || inputs.get('card') || inputs.get('authorization'));
+    ensure(!(inputs.get('tx') && inputs.get('evidence')), 'INVALID_UPLOAD',
+      'Provide either the rights evidence JSON or the purchase transaction hash.');
+    ensure(inputs.get('file'), 'MISSING_RELEASE_EVIDENCE', 'Provide the finished MP4.');
+    ensure(inputs.get('tx') || inputs.get('evidence'), 'MISSING_RELEASE_EVIDENCE', paid
+      ? 'Provide the finalized purchase evidence.' : 'Provide the signed rights evidence.');
+    if (paid) {
+      ensure(inputs.get('card'), 'MISSING_AGENT_CARD', 'Provide the agency Agent Card.');
+      ensure(inputs.get('authorization'), 'MISSING_RELEASE_EVIDENCE', 'Provide the licensor’s signed extension authorization.');
+    }
+  }
+  return Object.fromEntries(inputs);
 }
 
 export function createBrandOperator(destination, token, now) {
@@ -80,16 +117,35 @@ export function createBrandOperator(destination, token, now) {
         send(response, 200, await readBrandPlacement(destination));
       } else if (status) {
         const release = await readBrandRelease(destination, { now: now() });
-        send(response, 200, release ? { status: brandReleaseStatus(release.record, now()), placement: release.record.placement,
-          outputSha256: release.record.outputSha256 } : { status: 'empty' });
+        const extension = release?.record.extension;
+        send(response, 200, release ? {
+          status: brandReleaseStatus(release.record, now()), placement: release.record.placement,
+          outputSha256: release.record.outputSha256,
+          ...(extension && { extension: {
+            start: extension.placement.start, endExclusive: extension.placement.endExclusive,
+            tx: extension.purchases[0].tx,
+            buyerTokenId: extension.verification.agent.buyerTokenId,
+            cardSha256: extension.verification.agent.cardSha256,
+          } }),
+        } : { status: 'empty' });
       } else {
         if (publishing) return send(response, 409, { code: 'PUBLISH_IN_PROGRESS', message: 'A release is being checked in this slot.' });
         publishing = true;
         try {
           const policyVersion = request.headers['x-cleared-policy-version'] ?? '';
           ensure(/^[a-f0-9]{64}$/.test(policyVersion), 'INVALID_BRIEF', 'Load the brand’s placement before publishing.');
-          const result = await publishBrandRelease({ destination, policyVersion, ...await handoff(request) });
-          send(response, 200, { status: result.status, committed: result.committed, outputSha256: result.record.outputSha256 });
+          const result = await publishBrandRelease({ destination, policyVersion, ...await handoff(request) }, { now });
+          const extension = result.record.extension;
+          send(response, 200, {
+            status: result.status,
+            committed: result.committed,
+            outputSha256: result.record.outputSha256,
+            ...(extension && { extension: {
+              status: brandReleaseStatus(extension, now()),
+              start: extension.placement.start,
+              endExclusive: extension.placement.endExclusive,
+            } }),
+          });
         } finally { publishing = false; }
       }
     } catch (error) {

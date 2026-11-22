@@ -5,12 +5,14 @@ import { ensure } from '../site/rights-scope.mjs';
 async function main() {
   const { values } = parseArgs({ options: {
     destination: { type: 'string' }, package: { type: 'string' }, video: { type: 'string' },
-    audio: { type: 'string' }, inspect: { type: 'boolean' },
+    audio: { type: 'string' }, file: { type: 'string' }, tx: { type: 'string' },
+    evidence: { type: 'string' }, authorization: { type: 'string' }, card: { type: 'string' }, inspect: { type: 'boolean' },
   } });
-  ensure(values.destination && (values.inspect ? !values.package && !values.video && !values.audio : values.package),
-    'INVALID_INPUT', 'Use --destination DIR with --package ZIP, or use --destination DIR --inspect.');
+  const { destination, inspect, ...inputs } = values;
+  ensure(destination && (inspect ? Object.keys(inputs).length === 0 : Boolean(inputs.package) !== Boolean(inputs.file)),
+    'INVALID_INPUT', 'Use --destination DIR with --package ZIP, --file MP4, or --inspect.');
   if (values.inspect) {
-    const release = await readBrandRelease(values.destination);
+    const release = await readBrandRelease(destination);
     console.log(JSON.stringify(release ? { status: release.status, record: release.record } : { status: 'empty' }));
     return;
   }

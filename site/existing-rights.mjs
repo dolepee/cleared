@@ -5,6 +5,7 @@ import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
 import { checkReleaseWindow, ensure as requireThat, normalizeRightsScope, plainObject, utcDay, VerificationError } from './rights-scope.mjs';
 
 export const EXISTING_RIGHTS_FORMAT = 'cleared.existing-rights/1';
+export const FINISHED_EXTENSION_FORMAT = 'cleared.finished-extension/1';
 export const COMPONENT_RIGHTS_FORMAT = 'cleared.component-rights/1';
 export const PAID_COMPONENT_RIGHTS_FORMAT = 'cleared.component-rights/2';
 const scopeFields = ['creator', 'licensee', 'channel', 'territory', 'agreementRef'];
@@ -23,10 +24,13 @@ function canonicalTerms(input) {
   return Object.freeze({ ...scope(input), assetHash: input.assetHash });
 }
 
-function message(terms) {
+function message(terms, format = EXISTING_RIGHTS_FORMAT) {
+  const extension = format === FINISHED_EXTENSION_FORMAT;
   return [
-    EXISTING_RIGHTS_FORMAT,
-    'I confirm that the referenced agreement covers this exact ad for the following campaign.',
+    format,
+    extension
+      ? 'I authorize this exact ad for the following campaign only after a finalized Cleared purchase matches the required terms.'
+      : 'I confirm that the referenced agreement covers this exact ad for the following campaign.',
     `Concordium testnet genesis: ${TESTNET_GENESIS}`,
     `Creator account: ${terms.creator}`,
     `Licensee: ${terms.licensee}`,
@@ -36,6 +40,7 @@ function message(terms) {
     `End date (UTC, exclusive): ${terms.endExclusive}`,
     `Agreement reference: ${terms.agreementRef}`,
     `Ad SHA-256: ${terms.assetHash}`,
+    ...(extension ? [`Required purchase terms SHA-256: ${terms.purchaseTermsDigest}`] : []),
   ].join('\n');
 }
 
@@ -197,6 +202,33 @@ export async function signExistingRights({ wallet, terms: input }, { client = cr
   const terms = canonicalTerms(input);
   const signature = await signRights(wallet, terms.creator, message(terms), client);
   return { format: EXISTING_RIGHTS_FORMAT, terms, signature };
+}
+
+function canonicalExtension(input) {
+  return Object.freeze({ ...canonicalTerms(input), purchaseTermsDigest: purchaseDigest(input.purchaseTermsDigest) });
+}
+
+export async function signFinishedExtension({ wallet, terms: input }, { client = createReadClient() } = {}) {
+  const terms = canonicalExtension(input);
+  const signature = await signRights(wallet, terms.creator, message(terms, FINISHED_EXTENSION_FORMAT), client);
+  return { format: FINISHED_EXTENSION_FORMAT, terms, signature };
+}
+
+export async function verifyFinishedExtension({ approval, scope: input, purchase }, { client = createReadClient() } = {}) {
+  requireThat(plainObject(approval) && approval.format === FINISHED_EXTENSION_FORMAT && plainObject(approval.terms),
+    'INVALID_PROOF', 'Supply the licensor’s signed, purchase-conditioned finished-ad extension.');
+  const intended = scope(input);
+  const terms = canonicalExtension(approval.terms);
+  const signature = canonicalSignature(approval.signature);
+  requireThat(scopeFields.every((key) => intended[key] === terms[key]) &&
+    intended.start === terms.start && intended.endExclusive === terms.endExclusive &&
+    purchase.creator === terms.creator && purchase.assetHash === terms.assetHash &&
+    purchase.termsDigest === terms.purchaseTermsDigest,
+  'SCOPE_MISMATCH', 'The signed extension differs from the brand’s expected licensor, exact placement or finalized purchase.');
+  // A purchase does not timestamp this separate statement. Check the current
+  // licensor credentials when the brand admits a new release.
+  const provenance = await verifySignature(terms.creator, message(terms, FINISHED_EXTENSION_FORMAT), signature, client);
+  return { ...terms, ...provenance };
 }
 
 export async function signComponentRights({ wallet, terms: input }, { client = createReadClient() } = {}) {
