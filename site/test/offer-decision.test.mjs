@@ -58,7 +58,7 @@ function encodeTerms(terms) {
 
 function fixture({
   comparisonFinalized = true, blockSubstitution = false, pending = false, mandate = {}, offer10 = {}, offer11 = {},
-  agencyNonce = buyerNonce, currentSellerNonce = sellerNonce,
+  agencyOwner = principal, agencyNonce = buyerNonce, currentSellerNonce = sellerNonce,
 } = {}) {
   const requests = [];
   const blocks = {
@@ -111,7 +111,7 @@ function fixture({
           return succeeded([Buffer.from([1]), u64(buyer ? agencyNonce : currentSellerNonce)]);
         }
         assert.equal(entrypoint, 'CIS-8004.agentOf');
-        return succeeded([Buffer.from([1, 8]), u64(token), addressBytes(buyer ? principal : creator),
+        return succeeded([Buffer.from([1, 8]), u64(token), addressBytes(buyer ? agencyOwner : creator),
           Buffer.from([0, 0, 0, Number(buyer)]), ...(buyer ? [addressBytes(delegate)] : []), Buffer.from([0])]);
       }
       assert.ok(ContractAddress.equals(contract, deployment.contract));
@@ -141,6 +141,14 @@ function fixture({
     },
   } };
 }
+
+test('uses the same agency account alias rule as the settled contract', async () => {
+  const agencyAlias = AccountAddress.getAlias(principal, 5);
+  assert.notEqual(display(agencyAlias), display(principal));
+  const result = await checkOfferDecision(request, fixture({ agencyOwner: agencyAlias }));
+  assert.equal(result.matches, true);
+  await assert.rejects(checkOfferDecision(request, fixture({ agencyOwner: creator })), { code: 'BUYER_AUTHORITY_CHANGED' });
+});
 
 test('reconstructs the paid choice and organic refusal at the finalized parent without a wallet', async () => {
   const { client, requests } = fixture();

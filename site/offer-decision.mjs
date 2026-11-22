@@ -1,3 +1,4 @@
+import { AccountAddress } from '@concordium/web-sdk';
 import { buildTerms, canonicalOfferIds, rankOffersAtSnapshot, readSellerAuthority } from './buyer.mjs';
 import { createReadClient, getFinalizedGrant, readMandate, readOffers, readSnapshot } from './chain.mjs';
 import { TRUSTED_DEPLOYMENTS } from './deployments.mjs';
@@ -56,7 +57,8 @@ export async function checkOfferDecision({ tx, offerIds, comparisonBlock } = {},
   await Promise.all(offers.map(({ terms }) => checkedDigest(terms)));
 
   const buyer = await readSellerAuthority(mandate.buyerTokenId, { block: snapshot.block, client });
-  ensure(buyer.status === 0 && buyer.owner === mandate.principal && buyer.wallet === mandate.agent &&
+  const sameAgency = AccountAddress.isAlias(AccountAddress.fromBase58(buyer.owner), AccountAddress.fromBase58(mandate.principal));
+  ensure(buyer.status === 0 && sameAgency && buyer.wallet === mandate.agent &&
     buyer.nonce === mandate.buyerWalletNonce,
   'BUYER_AUTHORITY_CHANGED', 'The registered agency and delegate did not match the mandate at the comparison block.');
   const capMicroCcd = mandate.maxPrice;
