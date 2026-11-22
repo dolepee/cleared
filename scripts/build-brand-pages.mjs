@@ -10,7 +10,8 @@ import { readBrandRelease } from './brand-release-store.mjs';
 
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const scripts = fileURLToPath(new URL('./', import.meta.url));
-const workerLimit = 64 * 1024 * 1024;
+// Leave isolate memory for the encoded module, decoder and full HTTP response.
+const embeddedCutLimit = 16 * 1024 * 1024;
 const usage = 'Usage: node scripts/build-brand-pages.mjs --destination <approved private slot> --out <new folder> [--test-cutover <ISO UTC timestamp>]';
 
 function releaseSnapshot(record, commit) {
@@ -30,8 +31,8 @@ export async function buildBrandPages({ destination, output, testCutover = null,
   const asset = stored.bytes;
   const release = releaseSnapshot(stored.record, commit);
   createBrandDelivery({ release, asset, cutover: testCutover });
-  ensure(Math.ceil(asset.length / 3) * 4 < workerLimit, 'PAGES_SIZE_LIMIT',
-    'The verified cut is too large to embed in a Cloudflare Pages Function.');
+  ensure(asset.length <= embeddedCutLimit, 'PAGES_SIZE_LIMIT',
+    'This Pages packager embeds finished cuts of up to 16 MiB.');
 
   // Inline the file so Pages has no static MP4 it can serve when the Function is unavailable.
   const { outputFiles } = await build({
@@ -59,7 +60,6 @@ export async function buildBrandPages({ destination, output, testCutover = null,
     platform: 'browser',
   });
   const bundle = outputFiles[0].contents;
-  ensure(bundle.length <= workerLimit, 'PAGES_SIZE_LIMIT', 'The compiled Function exceeds the Cloudflare Worker upload limit.');
   const dir = resolve(output);
   const stage = await mkdtemp(join(dirname(dir), '.cleared-pages-'));
   try {

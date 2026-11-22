@@ -75,9 +75,9 @@ function signedTestNode() {
   };
   return {
     client,
-    async approve(placement) {
+    async approve(placement, bytes = media) {
       const terms = await prepareExistingRights({
-        ...placement, creator: display(creator), agreementRef, file: new Blob([media]),
+        ...placement, creator: display(creator), agreementRef, file: new Blob([bytes]),
       });
       return signExistingRights({ wallet, terms }, { client });
     },
@@ -342,4 +342,17 @@ test('one paid adjacent window keeps the same delivery URL serving the original 
   assert.deepEqual(Buffer.from(await extendedFile.arrayBuffer()), media);
   clock = ms(extension.endExclusive);
   assert.equal((await extendedWorker.fetch(requestMedia)).status, 404);
+});
+
+test('Pages packaging refuses a verified cut beyond the embedded runtime memory budget', async (t) => {
+  const { destination, file, evidence, root, setEvidence } = await fixture(t, signedPolicy(originalPlacement));
+  const issuer = signedTestNode();
+  const oversized = Buffer.alloc(16 * 1024 * 1024 + 1);
+  await writeFile(file, oversized);
+  await setEvidence(await issuer.approve(originalPlacement, oversized));
+  await publishBrandRelease({ destination, file, evidence }, verificationWith(issuer.client));
+  await assert.rejects(buildBrandPages({
+    destination, output: join(root, 'pages'), commit: 'cd'.repeat(20),
+  }), { code: 'PAGES_SIZE_LIMIT' });
+  assert.ok(!(await readdir(root)).includes('pages'));
 });
