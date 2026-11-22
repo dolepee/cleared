@@ -361,6 +361,28 @@ export async function readSellerAuthority(agentTokenId, { block, client } = {}) 
   return { ...agent, agentTokenId: token.toString(), nonce: readU64(value).toString() };
 }
 
+async function checkSellerAuthority(terms, block, client) {
+  try {
+    const seller = await readSellerAuthority(terms.agentTokenId, { block, client });
+    return seller.status === 0 && seller.owner === terms.creator && seller.nonce === terms.expectedWalletNonce;
+  } catch (error) {
+    if (error.code === 'REGISTRY_RESPONSE') return false;
+    throw error;
+  }
+}
+
+export async function rankOffersAtSnapshot(brief, offers, { block, blockTimeMs, client }) {
+  const rankings = rankOffers(brief, offers, blockTimeMs);
+  const authorities = new Map();
+  for (const choice of rankings.choices) {
+    if (choice.reason !== 'eligible') continue;
+    const key = `${choice.terms.agentTokenId}:${choice.terms.expectedWalletNonce}`;
+    if (!authorities.has(key)) authorities.set(key, await checkSellerAuthority(choice.terms, block, client));
+    choice.authorityValid = authorities.get(key);
+  }
+  return rankOffers(brief, rankings.choices, blockTimeMs);
+}
+
 function entryFor(summary, entrypoint, contract) {
   return summary?.events?.find((entry) => entry?.tag === 'Updated' &&
     ContractAddress.equals(entry.address, contract) && ReceiveName.toString(entry.receiveName) === `cleared.${entrypoint}`);
@@ -472,28 +494,10 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     });
     return sign(wallet, account, deployment.contract, entrypoint, params, attached, record, beforeSend, maxExecutionEnergy);
   }
-  async function checkAuthority(terms, block) {
-    try {
-      const seller = await readSellerAuthority(terms.agentTokenId, { block, client });
-      return seller.status === 0 && seller.owner === terms.creator && seller.nonce === terms.expectedWalletNonce;
-    } catch (error) {
-      if (error.code === 'REGISTRY_RESPONSE') return false;
-      throw error;
-    }
-  }
-
   async function plan(brief, { offerIds } = {}) {
     const snapshot = await readSnapshot(readOptions);
     const offers = await availableOffers({ ...readOptions, block: snapshot.block }, offerIds);
-    const rankings = rankOffers(brief, offers, snapshot.blockTimeMs);
-    const candidates = new Map();
-    for (const item of rankings.choices) {
-      if (item.reason !== 'eligible') continue;
-      const key = `${item.terms.agentTokenId}:${item.terms.expectedWalletNonce}`;
-      if (!candidates.has(key)) candidates.set(key, await checkAuthority(item.terms, snapshot.block));
-      item.authorityValid = candidates.get(key);
-    }
-    return { ...rankOffers(brief, rankings.choices, snapshot.blockTimeMs), snapshot: snapshot.hash };
+    return { ...await rankOffersAtSnapshot(brief, offers, { ...snapshot, client }), snapshot: snapshot.hash };
   }
 
   async function publishOffer({ wallet, account, brief, agentTokenId, price, expiry, beforeApproval }) {

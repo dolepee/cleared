@@ -2,6 +2,7 @@ import { canonicalOfferIds, createBuyerActions, connectWallet, PurchaseError, sh
 import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
+import { checkOfferDecision } from './offer-decision.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights, signFinishedExtension } from './existing-rights.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
 import { openCompositionPackage, packageAssembly, packageCompositionHandoff, packageCompositionRelease, packageRelease } from './release-package.mjs';
@@ -42,6 +43,15 @@ const view = query.get('view');
 selectView(views.includes(view) ? view : 'campaign');
 const linkedTx = query.get('tx')?.toLowerCase();
 if (hashIsValid(linkedTx)) byId('release-form').elements.tx.value = linkedTx;
+const decisionForm = byId('offer-decision-form');
+const linkedOffers = query.get('offers');
+const linkedBlock = query.get('comparisonBlock')?.toLowerCase();
+if (hashIsValid(linkedTx)) decisionForm.elements.tx.value = linkedTx;
+if (linkedOffers && /^[0-9, ]{1,192}$/.test(linkedOffers)) {
+  decisionForm.elements.offerIds.value = linkedOffers;
+  if (hashIsValid(linkedTx) && view === 'release') byId('offer-decision').open = true;
+}
+if (hashIsValid(linkedBlock)) decisionForm.elements.comparisonBlock.value = linkedBlock;
 byId('buyer-token-field').hidden = !DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('fund-form').elements.buyerTokenId.required = DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('publish-offer').disabled = !purchasesAvailable;
@@ -871,6 +881,47 @@ handleForm('release-form', 'release-status', async (form) => {
   setNotice('release-status', mode === 'historical'
     ? 'The file matches the historical grant. Choose a current campaign to check release coverage.'
     : 'The supplied MP4 and campaign match the verified rights.');
+});
+
+let decisionRevision = 0;
+function clearOfferDecision() {
+  const result = byId('offer-decision-details');
+  result.hidden = true;
+  result.replaceChildren();
+}
+decisionForm.addEventListener('input', () => {
+  decisionRevision += 1;
+  clearOfferDecision();
+  setNotice('offer-decision-status');
+});
+handleForm('offer-decision-form', 'offer-decision-status', async (form) => {
+  clearOfferDecision();
+  const revision = decisionRevision;
+  const input = values(form);
+  let decision;
+  try {
+    decision = await checkOfferDecision({
+      tx: input.tx,
+      offerIds: input.offerIds.split(',').map((id) => id.trim()),
+      comparisonBlock: input.comparisonBlock || undefined,
+    });
+  } catch (error) {
+    if (revision === decisionRevision) throw error;
+    return;
+  }
+  if (revision !== decisionRevision) return;
+  const { grant, comparisonBlock, capMicroCcd, selectedOfferId, choices, matches } = decision;
+  details('offer-decision-details', [
+    ['Comparison block', comparisonBlock],
+    ['Mandate cap', formatCcd(capMicroCcd)],
+    ['Eligible choice', selectedOfferId ? `Offer ${selectedOfferId}` : 'No eligible offer'],
+    ['Finalized purchase', `Offer ${grant.offerId} · ${formatCcd(grant.paidMicroCcd)}`],
+    ...choices.map(({ id, price, channel, territory, reason }) =>
+      [`Offer ${id}`, `${formatCcd(price)} · ${channel} · ${territory} · ${reason}`]),
+  ]);
+  setNotice('offer-decision-status', matches
+    ? 'The supplied shortlist at this block matches the finalized purchase.'
+    : 'The supplied shortlist at this block does not match the finalized purchase.', !matches);
 });
 
 const packageButton = byId('download-release');
