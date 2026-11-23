@@ -896,6 +896,8 @@ async function verifyExtension(form) {
 }
 
 handleForm('extension-form', 'extension-status', verifyExtension);
+extensionSampleButton.disabled = false;
+extensionForm.querySelector('button[type="submit"]').disabled = false;
 const refuseExtensionSample = byId('refuse-extension-sample');
 refuseExtensionSample.addEventListener('click', action(refuseExtensionSample, 'extension-status', async () => {
   const territory = extensionForm.elements.territory;

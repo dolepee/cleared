@@ -4,6 +4,8 @@
 
 An agency has an existing paid-social ad and a whole-cut licensor who has already agreed to the exact extension, price, territory, brand and dates. The brand must be able to match that licensor and agreement against its own records. A commissioned cut can qualify if one counterparty controls or can sublicense all included rights for the placement. If an editor, label or performer retains a separate necessary right, use separately signed component permissions or resolve the missing permission before releasing. The pilot will test how often agencies have a usable preapproved extension.
 
+TikTok One documents extending advertising authorization for a specific existing video. The Visit Anaheim production agreement includes renewal terms for talent, an example of why a finished video can still carry separate underlying permissions. [TikTok One guidance](https://ads.tiktok.com/resources/help/article/how-to-use-spark-ad-recommendations-in-tiktok-one?lang=en) · [Visit Anaheim agreement, Schedule A](https://www.anaheim.net/DocumentCenter/View/70091/Tiger-House-Agreement)
+
 ## Who does what
 
 | Role | Action and responsibility |
@@ -16,7 +18,7 @@ An agency has an existing paid-social ad and a whole-cut licensor who has alread
 
 ## Identity and authority
 
-CIS-8004 supplies the registered agency and creator agent authority checked at settlement. The buyer mandate limits what the delegate may buy. The licensor’s signed statement and the brand’s pre-existing agreement supply the rights basis. Account key control and a registered Agent Card are the evidence this testnet release uses. A Verified by Concordium badge would add a separate Identity Provider claim about the person behind the agent. It would complement these checks. The current project does not issue or verify that badge.
+CIS-8004 supplies the registered agency and creator agent authority checked at settlement. The buyer mandate limits what the delegate may buy. The licensor’s signed statement and the brand’s pre-existing agreement supply the rights basis. Account key control and a registered Agent Card are the evidence this testnet release uses. The programme describes a badge backed by an identity-provider check as a way to assess the person behind the agent. Cleared does not claim that proof. [Concordium programme](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club) · [Badge verification reference](https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/concordium-badge.html)
 
 ## Release sequence
 

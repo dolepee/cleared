@@ -37,7 +37,7 @@
         <h2 id="extension-title">Verify a finished-ad extension</h2>
         <p class="panel-intro">Check the file and its paperwork against the brand’s own placement and Agent Card pin. Verification runs in your browser using read-only Concordium testnet data.</p>
         <div class="actions">
-          <button class="button" id="load-extension-sample" type="button" aria-describedby="extension-sample-help">Verify testnet example</button>
+          <button class="button" id="load-extension-sample" type="button" aria-describedby="extension-sample-help" disabled>Verify testnet example</button>
           <a class="text-link" href="/workspace/?view=creator">Sign a creator extension</a>
         </div>
         <p class="muted" id="extension-sample-help">Check a synthetic US paid-social extension with a finalized testnet purchase. No wallet needed.</p>
@@ -53,7 +53,7 @@
               <label class="field">Check purpose <select name="verificationMode"><option value="release">Check approved release window</option><option value="historical">Review historical evidence</option></select></label>
             </div>
           </fieldset>
-          <div class="actions"><button class="button button-primary" type="submit">Verify extension</button></div>
+          <div class="actions"><button class="button button-primary" type="submit" disabled>Verify extension</button></div>
         </form>
         <p class="notice" id="extension-status" role="status"></p>
       </div>
