@@ -4,6 +4,8 @@ Cleared lets an agency’s registered agent buy another approved window for an e
 
 Start with the [finished-ad testnet example](examples/testnet-extension/README.md) to check the exact MP4, the creator’s signed extension, the agency’s Agent Card and the finalized purchase from a clean checkout. The example uses a synthetic campaign and needs no wallet.
 
+The [brand workspace](https://cleared.dolepee.com/workspace/) can verify that example in one action and replay a refusal for a different territory. See the [mainnet rollout plan](docs/MAINNET.md) for the operator, licensing, identity and fee responsibilities.
+
 ## Campaign release website
 
 ```sh
