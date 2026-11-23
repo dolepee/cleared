@@ -895,7 +895,6 @@ async function verifyExtension(form) {
   extensionVideoUrl = URL.createObjectURL(result.file);
   byId('extension-video').src = extensionVideoUrl;
   byId('extension-explorer').href = explorer(purchase.tx);
-  byId('extension-badge').hidden = purchase.tx !== extensionSampleTx;
   byId('refuse-extension-sample').hidden = purchase.tx !== extensionSampleTx;
   byId('extension-result').hidden = false;
   setNotice('extension-status', mode === 'historical'
