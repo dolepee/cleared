@@ -18,7 +18,11 @@ TikTok One documents extending advertising authorization for a specific existing
 
 ## Identity and authority
 
-CIS-8004 supplies the registered agency and creator agent authority checked at settlement. The buyer mandate limits what the delegate may buy. The licensor’s signed statement and the brand’s pre-existing agreement supply the rights basis. Account key control and a registered Agent Card are the evidence this testnet release uses. The programme describes a badge backed by an identity-provider check as a way to assess the person behind the agent. Cleared does not claim that proof. [Concordium programme](https://www.concordium.com/article/concordium-trusted-agents-hackathon-encode-club) · [Badge verification reference](https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/concordium-badge.html)
+CIS-8004 supplies the registered agency and creator agent authority checked at settlement. The buyer mandate limits what the delegate may buy. The licensor’s signed statement and the brand’s pre-existing agreement supply the rights basis. The current badge resolves the active registry token, owner account and current Card integrity via Concordium’s Testnet resolver. The Card from the finalized purchase remains tied to its settlement block. A production identity-provider claim or a proof about a person’s attributes requires a separate credential presentation. [Current badge check](https://agent-registry-mcp.concordium.com/v1/check-badge/JyP9UiacwMYfLPy5bqkhG?network=testnet) · [Badge verification reference](https://docs.concordium.com/en/mainnet/technical-reference/agent-registry/concordium-badge.html)
+
+## Settlement
+
+Cleared settles native CCD through a funded mandate. The agency approves one exact placement and cap, the delegate exercises it, and a single transaction pays the licensor and records the matching grant. This lets the brand recover the grant after a lost response and lets the principal recover unused escrow. An x402 checkout could support a future distribution channel, with the same mandate, licence evidence and replay guarantees required of its settlement path.
 
 ## Release sequence
 
