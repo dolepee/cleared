@@ -1,0 +1,15 @@
+{
+  "mode": "finished-file",
+  "evidence": "signed",
+  "placement": {
+    "licensee": "North Brisa Matched Offer Trial",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-01",
+    "endExclusive": "2026-12-08"
+  },
+  "expected": {
+    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
+    "agreementRef": "synthetic-matched-offer-extension-20261122"
+  }
+}

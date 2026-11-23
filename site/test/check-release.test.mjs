@@ -37,9 +37,18 @@ test('composition package mode requires a separate brief and refuses legacy flag
   refused(['--package', 'cut.zip'], /Use --package and --brief/);
   refused(['--package', 'cut.zip', '--brief', 'brand.json', '--file', 'cut.mp4'], /Use --package and --brief/);
   refused(['--package', 'cut.zip', '--brief', 'brand.json', '--historical'], /current composition release/);
+  refused(['--package', 'cut.zip', '--brief', 'brand.json', '--card', 'agent.json'], /current composition release/);
   refused(['--file', 'cut.mp4', '--brief', 'brand.json'], /exactly one of --evidence or --tx/);
   refused(['--file', 'cut.mp4', '--brief', 'brand.json', '--tx', '00'.repeat(32), '--video', 'picture.mp4'],
     /Use --video and --audio with --package/);
+});
+
+test('finished-ad verification requires both signed authorization and Agent Card', () => {
+  const args = ['--file', 'cut.mp4', '--brief', 'brand.json', '--tx', '00'.repeat(32)];
+  const expected = /Use --file, --brief, --tx, --authorization and --card together/;
+  refused([...args, '--authorization', 'extension.json'], expected);
+  refused([...args, '--card', 'agent.json'], expected);
+  refused([...args, '--authorization', 'extension.json', '--card', 'agent.json', '--evidence', 'approval.json'], expected);
 });
 
 test('composition package mode bounds the brief and requires brand-owned expected agreements', async (t) => {

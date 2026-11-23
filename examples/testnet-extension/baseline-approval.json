@@ -1,0 +1,18 @@
+{
+  "format": "cleared.existing-rights/1",
+  "terms": {
+    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
+    "licensee": "North Brisa Matched Offer Trial",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-01",
+    "endExclusive": "2026-12-08",
+    "agreementRef": "synthetic-matched-offer-extension-20261122",
+    "assetHash": "1e91438edd47a5cf2f7c9dc29d6305257594b8f5d9812a357d834b265cbaed1d"
+  },
+  "signature": {
+    "0": {
+      "0": "edde9c340fc544a7850b35c773d605a6fd1540aa3530fe4c6c94db1d4854be95d99b4b47f21b0fd1085e5114f8a5ea19b845a5b227da73b5ea4db8791601b40c"
+    }
+  }
+}
