@@ -1,8 +1,8 @@
 # Cleared
 
-Cleared helps agencies clear a changed creative brief and deliver the final MP4 with rights evidence the brand can verify. The Concordium contract checks the creator’s registered agent before paying and recording a grant for the exact file and campaign scope.
+Cleared lets an agency’s registered agent buy another approved window for an existing ad. The brand verifies the finished MP4 and the signed terms, then extends that same file at the same destination. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
 
-This is the project’s canonical repository. The contract, application and reproducible tests enter through the implementation pull request.
+Start with the [finished-ad testnet example](examples/testnet-extension/README.md) to check the exact MP4, the creator’s signed extension, the agency’s Agent Card and the finalized purchase from a clean checkout. The example uses a synthetic campaign and needs no wallet.
 
 ## Campaign release website
 
@@ -110,6 +110,8 @@ node scripts/serve-brand-release.mjs --destination /path/to/brand-slot --operato
 Review the brand’s configured placement, choose the release ZIP and any separately delivered originals, then select **Check and release**. The same verification and one-release slot rules apply. The screen shows a refusal or the stored cut’s fingerprint, scheduled date or active playback. It serves no original source files. Keep the launch link local and stop the server after the trial.
 
 ### Schedule a finished ad with an extended licence
+
+To review a finished-ad extension without publishing it, give the brand’s paid placement, the finalized purchase hash, the file, the signed extension and the pinned Agent Card to `scripts/check-release.mjs`. Use `--historical` to inspect a past placement. The purchase and agent are checked at settlement and the separate creator signature is checked against current finalized credentials. See the [worked example](examples/testnet-extension/README.md).
 
 Start a finished-file release with `mode: "finished-file"`, `evidence: "signed"` and the brand’s original placement in the private slot’s `destination.json`. Pin the whole-cut licensor’s `expected.creator` and `expected.agreementRef`. Provide the MP4 and signed approval in the browser operator or use `--file finished.mp4 --evidence approval.json`.
 

@@ -10,7 +10,8 @@ async function media(input) {
 }
 
 export async function checkFinishedRelease({ file, tx, evidence, authorization, card, config }, {
-  verify = verifyEvidence, verifyAuthorization = verifyFinishedExtension, verifyAuthority = verifyFinishedReleaseAuthority, now,
+  verify = verifyEvidence, verifyAuthorization = verifyFinishedExtension, verifyAuthority = verifyFinishedReleaseAuthority,
+  now, mode = 'release',
 }) {
   const { placement, expected, evidence: evidenceKind } = config;
   const paid = evidenceKind === 'paid';
@@ -32,7 +33,7 @@ export async function checkFinishedRelease({ file, tx, evidence, authorization, 
     'Choose a nonempty finished MP4 within the supported size limit.');
   const bytes = Buffer.from(await input.arrayBuffer());
   const approval = evidence ? await parseEvidenceAttachment(await media(evidence)) : undefined;
-  const result = await verify({ ...scope, file: new Blob([bytes]), tx, evidence: approval }, { now });
+  const result = await verify({ ...scope, file: new Blob([bytes]), tx, evidence: approval }, { now, mode });
   ensure(result?.evidence === (paid ? PAID_EVIDENCE : SIGNED_EVIDENCE), 'UNEXPECTED_EVIDENCE',
     'The proof does not satisfy the brand’s evidence policy.');
 

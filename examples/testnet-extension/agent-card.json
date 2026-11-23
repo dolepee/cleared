@@ -1,0 +1,1 @@
+{"type":"https://eips.ethereum.org/EIPS/eip-8004#registration-v1","name":"Cleared Licence Agent","description":"Testnet paid-social buyer.","services":[],"registrations":[{"agentId":1324,"agentRegistry":"ccd:4221332d34e1694168c2a0c0b3fd0f27:contract:12802,0"}],"active":true,"supportedTrust":["concordium-id-backed"]}
