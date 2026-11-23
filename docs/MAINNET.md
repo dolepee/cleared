@@ -1,0 +1,26 @@
+# Cleared mainnet rollout
+
+## First eligible campaign
+
+An agency has an existing paid-social ad and a whole-cut licensor who has already agreed to the exact extension, price, territory, brand and dates. The brand must be able to match that licensor and agreement against its own records. A commissioned cut can qualify if one counterparty controls or can sublicense all included rights for the placement. If an editor, label or performer retains a separate necessary right, use separately signed component permissions or resolve the missing permission before releasing. The pilot will test how often agencies have a usable preapproved extension.
+
+## Who does what
+
+| Role | Action and responsibility |
+| --- | --- |
+| Cleared release operator | Deploy the reviewed Wasm release to Concordium mainnet, verify its module reference and production CIS-8004 registry address, and pin that deployment in the app and verifier. Publish the release and explorer references. |
+| Whole-cut licensor | Confirm the underlying agreement, sign the extra window for the exact file and offer, and publish the fixed-price offer. The creator account pays its offer transaction fee and receives the licence payout. |
+| Agency principal | Own and configure the registered buyer agent. Approve the exact payment mandate and fund escrow. The agency account pays the mandate transaction fee, and an optional cancellation or refund fee. |
+| Agency delegate | Compare eligible offers and exercise the agency’s open mandate. The delegate account pays the redemption fee. The runner quotes this fee and stops before signing if its fee budget or balance is insufficient. |
+| Brand release operator | Pin the licensor, agreement and Agent Card in its own placement policy. Verify the material using finalized reads, then approve the extension on the brand’s own destination before cutoff. The browser check itself uses no paid transaction. |
+
+## Identity and authority
+
+CIS-8004 supplies the registered agency and creator agent authority checked at settlement. The buyer mandate limits what the delegate may buy. The licensor’s signed statement and the brand’s pre-existing agreement supply the rights basis. Account key control and a registered Agent Card are the evidence this testnet release uses. A Verified by Concordium badge would add a separate Identity Provider claim about the person behind the agent. It would complement these checks. The current project does not issue or verify that badge.
+
+## Release sequence
+
+1. Run a real campaign extension on testnet with one agency and one brand. Record who normally has to approve the extension, elapsed time, any source-file restrictions and whether they would use the workflow again.
+2. Re-run deployment and credential checks against the intended mainnet registry and module. Audit escrow cancellation and rejection before operating with real funds. Validate state, finality and grant recovery, including retry without paying twice.
+3. Quote offer creation, mandate funding, redemption and any cancellation separately on mainnet. Set the agency’s and delegate’s fee ceilings before the first purchase. In the synthetic testnet run the creator received 0.65 test CCD and the redemption fee was 45.435205 test CCD. Use current mainnet pricing and measured energy for the production budget. Keep escrow, the licence price and fees distinct.
+4. Start with one scoped, capped campaign. Keep the signed and finalized grants available. The brand verifies the exact file and locale-independent UTC cutoff in its own release environment. Stop approval when scope or credentials disagree. Preserve the prior release, identify its cutoff, and reconcile any finalized transaction before retrying.

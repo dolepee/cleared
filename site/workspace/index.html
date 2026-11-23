@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#f6f6ed">
   <title>Campaign release workspace — Cleared</title>
-  <meta name="description" content="Review campaign usage, publish creator offers, and verify released MP4 files on Concordium testnet.">
+  <meta name="description" content="Verify a finished-ad extension using the exact MP4, creator signature, agency Agent Card and Concordium testnet purchase.">
   <link rel="canonical" href="https://cleared.dolepee.com/workspace/">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/style.css">
@@ -20,18 +20,64 @@
   <main class="frame workspace" id="content">
     <header class="workspace-heading">
       <h1>Campaign release</h1>
-      <p>Review creator offers, approve usage for a campaign, or check the file a brand received.</p>
+      <p>Verify an extra window for an existing ad, approve a creator offer, or clear a revised cut.</p>
     </header>
     <nav class="view-tabs" aria-label="Workspace">
-      <a href="/workspace/?view=cut" data-tab="cut">Prepare cut</a>
-      <a href="/workspace/" data-tab="campaign" aria-current="page">Campaign</a>
+      <a href="/workspace/" data-tab="extension" aria-current="page">Finished-ad extension</a>
+      <a href="/workspace/?view=campaign" data-tab="campaign">Campaign</a>
       <a href="/workspace/?view=creator" data-tab="creator">Creator offers</a>
-      <a href="/workspace/?view=release" data-tab="release">Verify release</a>
+      <a href="/workspace/?view=release" data-tab="release">Verify grant</a>
+      <a href="/workspace/?view=cut" data-tab="cut">Prepare cut</a>
       <a href="/workspace/?view=composition" data-tab="composition">Campaign revisions</a>
     </nav>
     <noscript><p class="notice" data-tone="error">Enable JavaScript to read and verify grants from Concordium.</p></noscript>
 
-    <section class="workspace-grid" data-view="campaign" aria-labelledby="campaign-title">
+    <section class="workspace-grid" data-view="extension" aria-labelledby="extension-title">
+      <div class="panel">
+        <h2 id="extension-title">Verify a finished-ad extension</h2>
+        <p class="panel-intro">Check the file and its paperwork against the brand’s own placement and Agent Card pin. Verification runs in your browser using read-only Concordium testnet data.</p>
+        <div class="actions">
+          <button class="button" id="load-extension-sample" type="button" aria-describedby="extension-sample-help">Verify testnet example</button>
+          <a class="text-link" href="/workspace/?view=creator">Sign a creator extension</a>
+        </div>
+        <p class="muted" id="extension-sample-help">Check a synthetic US paid-social extension with a finalized testnet purchase. No wallet needed.</p>
+        <form id="extension-form">
+          <fieldset>
+            <label class="field">Finished MP4 <input name="file" type="file" accept="video/mp4,.mp4" required></label>
+            <label class="field">Brand placement policy <input name="policy" type="file" accept="application/json,.json" required><small>Use the brand’s own policy, including the expected licensor and pinned agency Agent Card.</small></label>
+            <label class="field">Creator’s signed extension <input name="authorization" type="file" accept="application/json,.json" required></label>
+            <label class="field">Agency Agent Card <input name="card" type="file" accept="application/json,.json" required></label>
+            <label class="field">Finalized purchase hash <input name="tx" required spellcheck="false" autocomplete="off" maxlength="64" pattern="[0-9a-fA-F]{64}"></label>
+            <div class="fields">
+              <label class="field">Intended territory <select name="territory"><option value="">Use brand policy</option><option value="US">United States</option><option value="EU">European Union</option><option value="UK">United Kingdom</option><option value="NG">Nigeria</option></select></label>
+              <label class="field">Check purpose <select name="verificationMode"><option value="release">Check approved release window</option><option value="historical">Review historical evidence</option></select></label>
+            </div>
+          </fieldset>
+          <div class="actions"><button class="button button-primary" type="submit">Verify extension</button></div>
+        </form>
+        <p class="notice" id="extension-status" role="status"></p>
+      </div>
+      <aside class="panel" aria-labelledby="extension-result-title">
+        <h2 id="extension-result-title">Brand release check</h2>
+        <p class="panel-intro">An approved result connects the exact MP4 to the paid window, the creator’s signature and the agency’s registered delegate.</p>
+        <div id="extension-result" hidden>
+          <dl id="extension-details" class="records"></dl>
+          <video class="release-video" id="extension-video" controls playsinline preload="metadata" aria-label="Verified finished ad"></video>
+          <p class="muted">Playback previews the verified file. The brand activates its approved window in its own publishing destination.</p>
+          <div class="actions">
+            <a class="text-link" id="extension-explorer" target="_blank" rel="noopener noreferrer">View finalized purchase</a>
+          </div>
+        </div>
+        <div class="well" id="extension-sample-schedule" hidden>
+          <div class="actions">
+            <button class="button" id="refuse-extension-sample" type="button" hidden>Check EU placement</button>
+            <a class="text-link" href="https://judging-window.dolepee-cleared-brand-test.pages.dev/" target="_blank" rel="noopener noreferrer">Check the brand’s test release schedule</a>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <section class="workspace-grid" data-view="campaign" aria-labelledby="campaign-title" hidden>
       <div class="panel">
         <h2 id="campaign-title">Review usage rights</h2>
         <p class="panel-intro">Use the final MP4 and the brand’s intended scope. The wallet signs only after you approve a matching offer.</p>

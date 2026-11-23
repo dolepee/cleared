@@ -14,6 +14,7 @@ import { approvalKey, createApprovalJournal, purchaseScope } from './approval-jo
 import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-order.mjs';
 import { createRegistryActions } from './registry-actions.mjs';
 import { mountRegistrySetup } from './registry-setup-ui.mjs';
+import { checkFinishedRelease } from './check-finished-release.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -29,7 +30,7 @@ const approveFunding = byId('approve-funding');
 let fundingReview;
 let fundingRevision = 0;
 
-const views = ['campaign', 'creator', 'release', 'cut', 'composition'];
+const views = ['extension', 'campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
   for (const choice of views) {
     document.querySelector(`[data-view="${choice}"]`).hidden = view !== choice;
@@ -40,7 +41,7 @@ function selectView(view) {
 }
 
 const view = query.get('view');
-selectView(views.includes(view) ? view : 'campaign');
+selectView(views.includes(view) ? view : 'extension');
 const linkedTx = query.get('tx')?.toLowerCase();
 if (hashIsValid(linkedTx)) byId('release-form').elements.tx.value = linkedTx;
 const decisionForm = byId('offer-decision-form');
@@ -796,6 +797,113 @@ async function resume(group, record) {
 function refreshRecoveries() { for (const group of ['campaign', 'creator']) showRecoveries(group); }
 refreshRecoveries();
 window.addEventListener('storage', refreshRecoveries);
+
+const extensionForm = byId('extension-form');
+const extensionSampleTx = 'd47c0b3bf5836abc7f34e9cd3d066abd9136975a1f35207fee1696374faed2cb';
+const extensionSampleFiles = {
+  file: 'campaign.mp4',
+  policy: 'extension-policy.json',
+  authorization: 'extension-approval.json',
+  card: 'agent-card.json',
+};
+let extensionRevision = 0;
+let extensionVideoUrl;
+
+function clearExtension() {
+  byId('extension-result').hidden = true;
+  if (!extensionVideoUrl) return;
+  const player = byId('extension-video');
+  player.removeAttribute('src');
+  player.load();
+  URL.revokeObjectURL(extensionVideoUrl);
+  extensionVideoUrl = undefined;
+}
+
+extensionForm.addEventListener('input', () => {
+  extensionRevision += 1;
+  clearExtension();
+  setNotice('extension-status');
+});
+
+const extensionSampleButton = byId('load-extension-sample');
+extensionSampleButton.addEventListener('click', action(extensionSampleButton, 'extension-status', async () => {
+  const revision = extensionRevision;
+  const files = await Promise.all(Object.entries(extensionSampleFiles).map(async ([field, name]) => {
+    const response = await fetch(`/examples/testnet-extension/${name}`);
+    if (!response.ok) throw new Error('The testnet example could not be loaded. Try again shortly.');
+    const media = await response.blob();
+    return [field, new File([media], name, { type: media.type })];
+  }));
+  const policy = await parseEvidenceAttachment(files.find(([field]) => field === 'policy')[1]);
+  if (revision !== extensionRevision) return;
+  for (const [field, file] of files) {
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    extensionForm.elements[field].files = transfer.files;
+  }
+  extensionForm.elements.tx.value = extensionSampleTx;
+  extensionForm.elements.territory.value = '';
+  extensionForm.elements.verificationMode.value =
+    Date.now() >= Date.parse(`${policy.placement.endExclusive}T00:00:00Z`) ? 'historical' : 'release';
+  extensionForm.dispatchEvent(new Event('input', { bubbles: true }));
+  byId('extension-sample-schedule').hidden = false;
+  byId('refuse-extension-sample').hidden = true;
+  setNotice('extension-status', 'Verifying the synthetic handoff…');
+  await verifyExtension(extensionForm);
+}));
+
+async function verifyExtension(form) {
+  clearExtension();
+  const revision = ++extensionRevision;
+  const input = values(form);
+  const mode = input.verificationMode === 'historical' ? 'historical' : 'release';
+  let result;
+  try {
+    if (!input.policy || input.policy.size > 16 * 1024) throw new Error('Provide a brand placement policy of at most 16 KiB.');
+    const policy = await parseEvidenceAttachment(input.policy);
+    if (policy.mode !== 'finished-file' || policy.evidence !== 'paid') throw new Error('Use the brand’s paid finished-file policy.');
+    const config = input.territory ? { ...policy, placement: { ...policy.placement, territory: input.territory } } : policy;
+    result = await checkFinishedRelease({ ...input, config }, { mode });
+  } catch (error) {
+    if (revision !== extensionRevision) return;
+    const message = error.code ? `${error.code} · ${error.message}` : error.message;
+    setNotice('extension-status', message || 'The extension could not be verified.', true);
+    return;
+  }
+  if (revision !== extensionRevision) return;
+  const { placement, verification, outputSha256, issuerBlock } = result;
+  const [purchase] = result.purchases;
+  details('extension-details', [
+    ['Licensee', placement.licensee],
+    ['Scope', `${placement.channel} · ${placement.territory}`],
+    ['Extra window (UTC)', `${placement.start} to ${placement.endExclusive} (exclusive)`],
+    ['Creator agreement', verification.agreementRef],
+    ['Licence paid', formatCcd(purchase.paidMicroCcd)],
+    ['Agency delegate', `CIS-8004 #${verification.agent.buyerTokenId}`],
+    ['Agent Card SHA-256', verification.agent.cardSha256],
+    ['MP4 SHA-256', outputSha256],
+    ['Settlement block', verification.blockHash],
+    ['Issuer credential block', issuerBlock],
+  ]);
+  extensionVideoUrl = URL.createObjectURL(result.file);
+  byId('extension-video').src = extensionVideoUrl;
+  byId('extension-explorer').href = explorer(purchase.tx);
+  byId('refuse-extension-sample').hidden = purchase.tx !== extensionSampleTx;
+  byId('extension-result').hidden = false;
+  setNotice('extension-status', mode === 'historical'
+    ? 'Historical extension verified. Preview the matching MP4.'
+    : 'Extension verified for the approved window. Preview the matching MP4.');
+}
+
+handleForm('extension-form', 'extension-status', verifyExtension);
+const refuseExtensionSample = byId('refuse-extension-sample');
+refuseExtensionSample.addEventListener('click', action(refuseExtensionSample, 'extension-status', async () => {
+  const territory = extensionForm.elements.territory;
+  territory.value = 'EU';
+  territory.dispatchEvent(new Event('input', { bubbles: true }));
+  setNotice('extension-status', 'Checking the same purchase for EU use…');
+  await verifyExtension(extensionForm);
+}));
 
 function clearRelease() {
   states.release = null;

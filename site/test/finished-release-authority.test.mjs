@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { AccountAddress, BlockHash, ContractAddress, Parameter, ReceiveName, ReturnValue } from '@concordium/web-sdk';
-import { verifyFinishedReleaseAuthority } from '../../scripts/finished-release-authority.mjs';
+import { verifyFinishedReleaseAuthority } from '../finished-release-authority.mjs';
 import { TESTNET_REGISTRY } from '../deployments.mjs';
 
 const addressBytes = (value) => Buffer.alloc(32, value);
