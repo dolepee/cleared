@@ -826,12 +826,19 @@ extensionForm.addEventListener('input', () => {
 });
 
 const extensionSampleButton = byId('load-extension-sample');
-extensionSampleButton.addEventListener('click', action(extensionSampleButton, 'extension-status', async () => {
-  const revision = extensionRevision;
+async function checkExtensionExample({ territory = '', alterSignature = false } = {}) {
+  const revision = ++extensionRevision;
+  clearExtension();
   const files = await Promise.all(Object.entries(extensionSampleFiles).map(async ([field, name]) => {
     const response = await fetch(`/examples/testnet-extension/${name}`);
     if (!response.ok) throw new Error('The testnet example could not be loaded. Try again shortly.');
     const media = await response.blob();
+    if (field === 'authorization' && alterSignature) {
+      const example = await parseEvidenceAttachment(media);
+      const signature = example.signature['0']['0'];
+      example.signature['0']['0'] = (signature.startsWith('0') ? '1' : '0') + signature.slice(1);
+      return [field, new File([JSON.stringify(example)], 'altered-extension-approval.json', { type: 'application/json' })];
+    }
     return [field, new File([media], name, { type: media.type })];
   }));
   const policy = await parseEvidenceAttachment(files.find(([field]) => field === 'policy')[1]);
@@ -842,15 +849,15 @@ extensionSampleButton.addEventListener('click', action(extensionSampleButton, 'e
     extensionForm.elements[field].files = transfer.files;
   }
   extensionForm.elements.tx.value = extensionSampleTx;
-  extensionForm.elements.territory.value = '';
+  extensionForm.elements.territory.value = territory;
   extensionForm.elements.verificationMode.value =
     Date.now() >= Date.parse(`${policy.placement.endExclusive}T00:00:00Z`) ? 'historical' : 'release';
   extensionForm.dispatchEvent(new Event('input', { bubbles: true }));
   byId('extension-sample-schedule').hidden = false;
-  byId('refuse-extension-sample').hidden = true;
   setNotice('extension-status', 'Verifying the synthetic handoff…');
   await verifyExtension(extensionForm);
-}));
+}
+extensionSampleButton.addEventListener('click', action(extensionSampleButton, 'extension-status', () => checkExtensionExample()));
 
 async function verifyExtension(form) {
   clearExtension();
@@ -888,6 +895,7 @@ async function verifyExtension(form) {
   extensionVideoUrl = URL.createObjectURL(result.file);
   byId('extension-video').src = extensionVideoUrl;
   byId('extension-explorer').href = explorer(purchase.tx);
+  byId('extension-badge').hidden = purchase.tx !== extensionSampleTx;
   byId('refuse-extension-sample').hidden = purchase.tx !== extensionSampleTx;
   byId('extension-result').hidden = false;
   setNotice('extension-status', mode === 'historical'
@@ -899,13 +907,11 @@ handleForm('extension-form', 'extension-status', verifyExtension);
 extensionSampleButton.disabled = false;
 extensionForm.querySelector('button[type="submit"]').disabled = false;
 const refuseExtensionSample = byId('refuse-extension-sample');
-refuseExtensionSample.addEventListener('click', action(refuseExtensionSample, 'extension-status', async () => {
-  const territory = extensionForm.elements.territory;
-  territory.value = 'EU';
-  territory.dispatchEvent(new Event('input', { bubbles: true }));
-  setNotice('extension-status', 'Checking the same purchase for EU use…');
-  await verifyExtension(extensionForm);
-}));
+refuseExtensionSample.addEventListener('click', action(refuseExtensionSample, 'extension-status',
+  () => checkExtensionExample({ territory: 'EU' })));
+const refuseExampleSignature = byId('refuse-extension-signature');
+refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 'extension-status',
+  () => checkExtensionExample({ alterSignature: true })));
 
 function clearRelease() {
   states.release = null;
