@@ -8,7 +8,7 @@ import {
   AccountAddress, BlockHash, buildBasicAccountSigner, CcdAmount, ContractAddress, ModuleReference, Parameter,
   ReceiveName, ReturnValue, signMessage, TransactionHash,
 } from '@concordium/web-sdk';
-import { publishBrandRelease, readBrandRelease } from '../../scripts/brand-release-store.mjs';
+import { publishBrandRelease, readBrandPlacement, readBrandRelease } from '../../scripts/brand-release-store.mjs';
 import { buildBrandPages } from '../../scripts/build-brand-pages.mjs';
 import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs';
 import { encodeTerms, termsDigest } from '../../scripts/cleared-v2-codec.mjs';
@@ -348,6 +348,101 @@ test('one paid adjacent window keeps the same delivery URL serving the original 
   assert.deepEqual(Buffer.from(await extendedFile.arrayBuffer()), media);
   clock = ms(extension.endExclusive);
   assert.equal((await extendedWorker.fetch(requestMedia)).status, 404);
+});
+
+test('the brand can apply two independently purchased renewals to the same server under one preapproved policy', async (t) => {
+  const nextWeek = { ...extension, start: extension.endExclusive, endExclusive: '2026-12-22' };
+  const windows = [extension, nextWeek];
+  const transactions = ['c1'.repeat(32), 'c2'.repeat(32)];
+  const grants = transactions.map((tx, index) => finalizedPurchase(windows[index], tx));
+  const policy = { ...signedPolicy(originalPlacement), renewalAgent: { ...expectedAgent, internalLabel: 'brand-only' },
+    renewals: windows.map(({ endExclusive }, index) => ({ endExclusive, termsDigest: grants[index].digestHex })) };
+  const { destination, file, evidence, card, root, setEvidence } = await fixture(t, policy);
+  const issuer = signedTestNode();
+  const policyFile = join(destination, 'destination.json');
+  const originalPolicy = await readFile(policyFile);
+  const before = await readBrandPlacement(destination);
+  assert.equal(before.evidence, 'signed');
+  assert.equal(before.paidPolicy, undefined);
+  assert.deepEqual(before.renewal, { complete: false, approved: 0, total: 2 });
+
+  let clock = now;
+  const server = createBrandReleaseServer({ destination, now: () => clock });
+  const cutoff = ms(originalPlacement.endExclusive);
+  const nextCutoff = ms(extension.endExclusive);
+  const options = grants.map(({ client }) => ({
+    ...verificationWith(client), now: () => clock,
+    verifyAuthorization: (input) => verifyFinishedExtension(input, { client: issuer.client }),
+    verifyAuthority: async ({ grant, expected }) => {
+      assert.equal(grant.principal, expectedAgent.principal);
+      assert.deepEqual(expected, expectedAgent);
+      return { ...expectedAgent, delegate: display(delegate) };
+    },
+  }));
+  const requests = await Promise.all(windows.map(async (placement, index) => ({
+    destination, file, card, tx: transactions[index], policyVersion: before.version,
+    authorization: new Blob([JSON.stringify(await issuer.approveExtension(placement, grants[index].digestHex))]),
+  })));
+  await assert.rejects(publishBrandRelease(requests[0], options[0]), { code: 'MISSING_APPROVAL' });
+  await setEvidence(await issuer.approve(originalPlacement));
+  await publishBrandRelease({ destination, file, evidence, policyVersion: before.version }, verificationWith(issuer.client));
+  const storedFile = join(destination, 'approved-release');
+  const baseline = await readFile(storedFile);
+  const first = await readBrandPlacement(destination);
+  assert.equal(first.evidence, 'paid');
+  assert.equal(first.version, before.version);
+  assert.deepEqual(first.placement, extension);
+  assert.deepEqual(first.paidPolicy, {
+    mode: 'finished-file', evidence: 'paid', placement: extension,
+    expected: { creator: display(creator), agreementRef, termsDigest: grants[0].digestHex, agent: expectedAgent },
+  });
+
+  await assert.rejects(publishBrandRelease(requests[1], options[1]), { code: 'SCOPE_MISMATCH' });
+  const wrongTerritory = new Blob([JSON.stringify(await issuer.approveExtension({ ...extension, territory: 'EU' }, grants[0].digestHex))]);
+  await assert.rejects(publishBrandRelease({ ...requests[0], authorization: wrongTerritory }, options[0]), { code: 'SCOPE_MISMATCH' });
+  assert.deepEqual((await readdir(destination)).sort(), ['approved-release', 'destination.json']);
+  clock = cutoff;
+  assert.equal((await getDelivery(server)).statusCode, 404);
+  await assert.rejects(publishBrandRelease(requests[0], options[0]), { code: 'EXTENSION_TOO_LATE' });
+
+  clock = cutoff - 1;
+  assert.deepEqual((await getDelivery(server)).bytes, media);
+  const outcomes = await Promise.all([publishBrandRelease(requests[0], options[0]), publishBrandRelease(requests[0], options[0])]);
+  assert.equal(outcomes.filter(({ committed }) => committed).length, 1);
+  const second = await readBrandPlacement(destination);
+  assert.deepEqual(second.placement, nextWeek);
+  assert.deepEqual(second.paidPolicy.placement, nextWeek);
+  assert.equal(second.paidPolicy.expected.termsDigest, grants[1].digestHex);
+  clock = cutoff;
+  assert.deepEqual((await getDelivery(server)).bytes, media);
+
+  const altered = join(root, 'altered.mp4');
+  const substitute = Buffer.from(media);
+  substitute[substitute.length - 1] ^= 1;
+  await writeFile(altered, substitute);
+  await assert.rejects(publishBrandRelease({ ...requests[1], file: altered }, options[1]), { code: 'FILE_MISMATCH' });
+  const firstRecord = await readFile(join(destination, 'approved-extension'));
+  clock = nextCutoff;
+  assert.equal((await getDelivery(server)).statusCode, 404);
+  clock = nextCutoff - 1;
+  const renewed = await publishBrandRelease(requests[1], options[1]);
+  assert.equal(renewed.committed, true);
+  clock = nextCutoff;
+  assert.deepEqual((await getDelivery(server)).bytes, media);
+  const replay = await publishBrandRelease(requests[0], options[0]);
+  assert.equal(replay.committed, false);
+  assert.equal(replay.appliedExtension.purchases[0].tx, transactions[0]);
+  assert.deepEqual(renewed.record, replay.record);
+  assert.deepEqual(replay.record.purchases.map(({ tx }) => tx), transactions);
+  const complete = await readBrandPlacement(destination);
+  assert.deepEqual(complete.renewal, { complete: true, approved: 2, total: 2 });
+  assert.equal(complete.paidPolicy, undefined);
+  await assert.rejects(publishBrandRelease({ ...requests[1], tx: 'c3'.repeat(32) }, options[1]), { code: 'NO_PREAPPROVED_RENEWAL' });
+  assert.deepEqual(await readFile(policyFile), originalPolicy);
+  assert.deepEqual(await readFile(storedFile), baseline);
+  assert.deepEqual(await readFile(join(destination, 'approved-extension')), firstRecord);
+  clock = ms(nextWeek.endExclusive);
+  assert.equal((await getDelivery(server)).statusCode, 404);
 });
 
 test('Pages packaging refuses a verified cut beyond the embedded runtime memory budget', async (t) => {

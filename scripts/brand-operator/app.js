@@ -7,6 +7,8 @@ const feedback = element('publish-status');
 const video = element('cut');
 const evidenceInput = element('finished-evidence');
 const transactionInput = element('purchase-tx');
+const policyExport = element('policy-export');
+const downloadPolicy = element('download-policy');
 const incompleteCodes = new Set([
   'MISSING_RELEASE_FILE', 'MISSING_RELEASE_EVIDENCE', 'MISSING_AGENT_CARD', 'NOT_FINALIZED',
   'CHAIN_UNAVAILABLE', 'OPERATOR_UNAVAILABLE', 'PUBLISH_IN_PROGRESS',
@@ -14,6 +16,7 @@ const incompleteCodes = new Set([
 const releaseOutcome = { scheduled: 'Scheduled', active: 'Released', expired: 'Expired' };
 let policyVersion;
 let evidenceKind;
+let renewalPlan;
 let scheduleRefresh;
 let slotRequest = 0;
 
@@ -36,13 +39,16 @@ function showInputs(id, visible) {
 
 async function loadPlacement() {
   const note = element('placement-note');
+  submit.disabled = true;
+  policyVersion = undefined;
+  policyExport.hidden = true;
   if (!token) {
     note.textContent = 'Open the private operator link printed in your terminal.';
     return;
   }
   try {
     const policy = await read('./placement', { headers: operatorHeaders });
-    const { placement, video: pictureTerms, audio: soundtrackTerms, version, mode, evidence, creator } = policy;
+    const { placement, video: pictureTerms, audio: soundtrackTerms, version, mode, evidence, creator, renewal } = policy;
     const finished = mode === 'finished-file';
     const fields = Object.entries(placement);
     const expectedFields = finished ? [creator] : [...Object.values(pictureTerms), ...Object.values(soundtrackTerms)];
@@ -67,16 +73,45 @@ async function loadPlacement() {
     element('placement').hidden = false;
     element('expected').hidden = finished;
     element('finished-expected').hidden = !finished;
-    note.textContent = 'Loaded from the brand’s destination file.';
+    policyExport.hidden = !policy.paidPolicy;
+    note.textContent = renewal?.complete
+      ? 'The brand has applied every preapproved renewal for this slot.'
+      : renewal && evidence === 'paid'
+        ? `Ready for preapproved renewal ${renewal.approved + 1} of ${renewal.total}.`
+        : 'Loaded from the brand’s destination file.';
     evidenceKind = finished ? evidence : undefined;
     evidenceInput.required = evidenceKind === 'signed';
     showInputs('composition-inputs', !finished);
     showInputs('finished-inputs', finished);
     showInputs('paid-inputs', evidenceKind === 'paid');
+    renewalPlan = renewal;
     policyVersion = version;
-    submit.disabled = false;
+    submit.disabled = renewal?.complete ?? false;
   } catch (error) { note.textContent = error.message; }
 }
+
+downloadPolicy.addEventListener('click', async () => {
+  downloadPolicy.disabled = true;
+  try {
+    const { paidPolicy, version } = await read('./placement', { headers: operatorHeaders });
+    if (!paidPolicy || version !== policyVersion) {
+      await loadPlacement();
+      return;
+    }
+    const file = new Blob([JSON.stringify(paidPolicy, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `cleared-paid-placement-${paidPolicy.placement.start}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    element('placement-note').textContent = `Downloaded the paid placement policy for ${paidPolicy.placement.start} to before ${paidPolicy.placement.endExclusive} UTC.`;
+  } catch (error) {
+    element('placement-note').textContent = error.message;
+  } finally {
+    downloadPolicy.disabled = false;
+  }
+});
 
 async function refreshSlot() {
   const request = ++slotRequest;
@@ -169,6 +204,7 @@ form.addEventListener('submit', async (event) => {
   form.setAttribute('aria-busy', 'true');
   feedback.classList.remove('error');
   feedback.textContent = evidenceKind ? 'Checking the finished file and its release evidence…' : 'Checking the cut and its source permissions…';
+  let refreshPlan = false;
   try {
     const result = await read('./publish', {
       method: 'POST', body: new FormData(form),
@@ -176,6 +212,7 @@ form.addEventListener('submit', async (event) => {
     });
     feedback.textContent = publishFeedback(result);
     form.reset();
+    refreshPlan = Boolean(renewalPlan);
   } catch (error) {
     const message = error.code ? `${error.message} (${error.code})` : 'Could not confirm the release. Check the slot status before retrying.';
     showPublishProblem(!error.code || incompleteCodes.has(error.code) ? 'Incomplete' : 'Refused', message);
@@ -188,7 +225,8 @@ form.addEventListener('submit', async (event) => {
     }
   } finally {
     form.setAttribute('aria-busy', 'false');
-    submit.disabled = !policyVersion;
+    if (refreshPlan) await loadPlacement();
+    else submit.disabled = !policyVersion;
     await refreshSlot();
   }
 });

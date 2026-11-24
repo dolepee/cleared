@@ -135,7 +135,7 @@ export function createBrandOperator(destination, token, now) {
           const policyVersion = request.headers['x-cleared-policy-version'] ?? '';
           ensure(/^[a-f0-9]{64}$/.test(policyVersion), 'INVALID_BRIEF', 'Load the brand’s placement before publishing.');
           const result = await publishBrandRelease({ destination, policyVersion, ...await handoff(request) }, { now });
-          const extension = result.record.extension;
+          const extension = result.appliedExtension ?? result.record.extension;
           send(response, 200, {
             status: result.status,
             committed: result.committed,

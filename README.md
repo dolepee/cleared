@@ -19,7 +19,7 @@ Open `http://localhost:4173`. The site is static and reads Concordium testnet di
 
 - **Prepare cut.** Replace the soundtrack of a short H.264 MP4 with an AAC track. The assembly record lets a recipient reproduce the same bytes from the two supplied sources. Obtain rights for the resulting MP4 before releasing it.
 - **Creator offers.** Publish a scoped offer for the finished MP4 or sign a record covering rights the brand already holds. The signed record references the underlying agreement and is checked against the creator’s current finalized account keys.
-- **Campaign.** Check existing rights before funding a mandate. The buyer compares live offers against the asset, creator, licensee, channel, territory, dates and cap. The named delegate exercises an approved mandate.
+- **Campaign.** Check existing rights before funding a mandate. The buyer compares live offers against the asset, creator, licensee, channel, territory, dates and cap. For a finished-ad extension, it also checks the creator’s purchase-conditioned authorization and the brand’s independent release policy and Agent Card pin before escrow.
 - **Verify release.** Independently check a finalized grant or signed approval against the file and the brand’s own requirements. Export the approved MP4 with its evidence in one ZIP.
 
 Current releases require an unexpired campaign window. Historical verification is available for finalized purchase records and keeps release export disabled. A signed approval is checked against the creator’s latest finalized account keys again at download. The ZIP fingerprints the bytes it includes and records the finalized verification block. Paid receipts also identify the settlement deployment. To check an older package that predates those fields, supply its purchase transaction hash or the original signed approval directly and verify the campaign again.
@@ -115,6 +115,20 @@ Review the brand’s configured placement, choose the release ZIP and any separa
 
 To review a finished-ad extension without publishing it, give the brand’s paid placement, the finalized purchase hash, the file, the signed extension and the pinned Agent Card to `scripts/check-release.mjs`. Use `--historical` to inspect a past placement. The purchase and agent are checked at settlement and the separate creator signature is checked against current finalized credentials. See the [worked example](examples/testnet-extension/README.md).
 
+For a new purchase, open **Campaign** with the exact MP4, paid placement policy from the brand, signed creator extension, and agency Agent Card. Check rights, supply the named delegate, and set separate licence and network fee limits. The funding quote and delegate fee reserve must fit the agency’s network fee limit. The mandate expires no later than the start of the extension. Download the verified renewal order and fund the mandate from the agency’s wallet.
+
+The delegate inspects the funded mandate using the order and exact MP4. Inspection is read-only. Execution requires the registered delegate’s local signer and its own fee ceiling. The runner uses the lower of that ceiling and the reserve in the order, verifies the signed terms and Agent Card again, and recovers a matching finalized grant without another purchase.
+
+```sh
+node scripts/exercise-finished-mandate.mjs --deployment keyed-campaign-purchase \
+  --mandate "$mandate_id" --job cleared-renewal-order.json --file finished.mp4
+node scripts/exercise-finished-mandate.mjs --deployment keyed-campaign-purchase \
+  --mandate "$mandate_id" --job cleared-renewal-order.json --file finished.mp4 \
+  --execute --signer /private/delegate.json --max-fee-ccd "$delegate_fee_limit"
+```
+
+The release preflight checks the detached creator authorization and brand policy in Cleared. The contract enforces the funded mandate, registry authority, terms, deadline and licence cap. If verification fails after a finalized purchase, the delegate reports its original transaction and withholds the verified release result.
+
 Start a finished-file release with `mode: "finished-file"`, `evidence: "signed"` and the brand’s original placement in the private slot’s `destination.json`. Pin the whole-cut licensor’s `expected.creator` and `expected.agreementRef`. Provide the MP4 and signed approval in the browser operator or use `--file finished.mp4 --evidence approval.json`.
 
 Approve the additional window in that same destination before the original expires. The brand sets `evidence: "paid"`, the next adjacent placement dates and the expected licensor, agreement reference and terms digest. Pin the agency’s `principal`, `buyerTokenId` and `cardSha256` under `expected.agent` from the brand’s own records. Use a finished MP4 whose licensor can authorize the entire cut.
@@ -126,7 +140,9 @@ node scripts/publish-release.mjs --destination /path/to/brand-slot \
   --file finished.mp4 --tx "$purchase_hash" --authorization cleared-finished-extension.json --card agent-card.json
 ```
 
-The publisher verifies the finalized purchase and the agency’s Agent Card at its settlement block. It checks the licensor’s separate statement against current finalized account keys when the brand approves the extension. An accepted extension keeps the original record and bytes, adds one adjacent approved window, and continues serving the same `/campaign.mp4` URL. A refusal or incomplete handoff leaves the original schedule intact. This test destination supports one adjacent extension per finished-file slot.
+The publisher verifies the finalized purchase and the agency’s Agent Card at its settlement block. It checks the licensor’s separate statement against current finalized account keys when the brand approves the extension. An accepted extension keeps the original record and bytes and continues serving the same `/campaign.mp4` URL. A refusal or incomplete handoff leaves the original schedule intact.
+
+For successive renewals without editing the policy at each cutoff, keep the signed baseline in `destination.json` and add `renewalAgent` with the brand’s pinned `principal`, `buyerTokenId` and `cardSha256`. Add `renewals` in order, each with an `endExclusive` UTC date and the exact `termsDigest` preapproved by the brand. The first window starts at the baseline end and each later window starts at the preceding end. All windows use the baseline file, licensee, channel, territory, and creator agreement. Seed the signed baseline once and start the brand’s test server. In the private operator, select **Download paid placement policy** and give the resulting file to the agency through the brand’s trusted channel. The authenticated operator applies each valid handoff to the running server without redeploying. Passing `--policy-version` to the publisher also lets local brand automation bind a write to a reviewed policy. Retrying the same approved purchase makes no schedule change.
 
 ### Host the finished ad on the brand’s test site
 
@@ -139,7 +155,7 @@ wrangler pages deploy /path/to/new-pages-bundle --project-name "$brand_pages_pro
   --branch "$brand_pages_branch" --no-bundle
 ```
 
-When the brand approves a paid extension in the existing slot, build into another new folder and deploy to the same branch **before the original cutoff**. The next deployment keeps the project URL and the existing `/campaign.mp4` path. Check `/status` for the verified fingerprint, both window dates and the grant transaction. Playback uses real UTC by default and closes at the exclusive end. An ad downloaded during its window remains with its recipient.
+The standalone Pages snapshot supports one approved extension per finished-file slot. When the brand approves a paid extension there, build into another new folder and deploy to the same branch **before the original cutoff**. The next deployment keeps the project URL and the existing `/campaign.mp4` path. Check `/status` for the verified fingerprint, both window dates and the grant transaction. Playback uses real UTC by default and closes at the exclusive end. An ad downloaded during its window remains with its recipient.
 
 The packager reads the brand’s stored approval and checks the MP4 fingerprint again. The approval step above performs the live chain checks. The deployment includes only the finished file and the public delivery record. It stores the file inside the gated Function and rejects requests to static asset and operator paths. Use publicly shareable synthetic assets for this test. The territory shows the approved placement of the test and does not geolocate visitors. The packager accepts cuts up to 16 MiB to leave room for decoding and playback within the [Worker memory limit](https://developers.cloudflare.com/workers/platform/limits/#memory).
 

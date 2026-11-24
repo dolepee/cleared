@@ -49,24 +49,24 @@ async function readLocalCard(card) {
   return bytes;
 }
 
-export async function verifyFinishedReleaseAuthority({ grant, card, expected }, { client = createReadClient() } = {}) {
+export async function verifyAgentCardAuthority({ blockHash, principal, delegate, buyerTokenId, buyerWalletNonce, card, expected }, {
+  client = createReadClient(),
+} = {}) {
   ensure(plainObject(expected) && typeof expected.principal === 'string' && typeof expected.cardSha256 === 'string' &&
     hashPattern.test(expected.cardSha256) && typeof expected.buyerTokenId === 'string' &&
     uint64Pattern.test(expected.buyerTokenId) && BigInt(expected.buyerTokenId) < 2n ** 64n,
   'INVALID_BRIEF', 'Pin the agency principal, buyer agent token ID, and exact Agent Card SHA-256 in the brand destination.');
-  ensure(plainObject(grant) && typeof grant.blockHash === 'string' && hashPattern.test(grant.blockHash) &&
-    typeof grant.agent === 'string' && typeof grant.buyerWalletNonce === 'string' &&
-    uint64Pattern.test(grant.buyerWalletNonce) && grant.buyerTokenId === expected.buyerTokenId &&
-    grant.principal === expected.principal,
-  'AGENT_AUTHORITY_MISMATCH', 'The finalized settlement does not come from the agency and registered agent the brand expects.');
+  ensure(typeof blockHash === 'string' && hashPattern.test(blockHash) && typeof delegate === 'string' &&
+    (buyerWalletNonce === undefined || typeof buyerWalletNonce === 'string' && uint64Pattern.test(buyerWalletNonce)) &&
+    buyerTokenId === expected.buyerTokenId && principal === expected.principal,
+  'AGENT_AUTHORITY_MISMATCH', 'The agency and registered delegate must match the brand’s policy.');
 
   const cardBytes = await readLocalCard(card);
   const cardSha256 = await sha256Hex(cardBytes);
   ensure(cardSha256 === expected.cardSha256,
     'AGENT_CARD_MISMATCH', 'The supplied Agent Card differs from the card pinned by the brand.');
 
-  const buyerTokenId = grant.buyerTokenId;
-  const block = grant.blockHash;
+  const block = blockHash;
   const token = BigInt(buyerTokenId);
   const parameter = new Uint8Array(9);
   parameter[0] = 8;
@@ -75,9 +75,10 @@ export async function verifyFinishedReleaseAuthority({ grant, card, expected }, 
     readSellerAuthority(buyerTokenId, { block, client }),
     invokeBytes({ contract: TESTNET_REGISTRY, method: 'CIS-8004.agentOf', parameter, block, client }),
   ]);
-  const sameOwner = AccountAddress.isAlias(AccountAddress.fromBase58(authority.owner), AccountAddress.fromBase58(grant.principal));
-  ensure(authority.status === 0 && sameOwner && authority.wallet === grant.agent && authority.nonce === grant.buyerWalletNonce,
-    'AGENT_AUTHORITY_MISMATCH', 'The registry at the finalized settlement block does not match this agency and delegate.');
+  const sameOwner = AccountAddress.isAlias(AccountAddress.fromBase58(authority.owner), AccountAddress.fromBase58(principal));
+  ensure(authority.status === 0 && sameOwner && authority.wallet === delegate &&
+    (buyerWalletNonce === undefined || authority.nonce === buyerWalletNonce),
+  'AGENT_AUTHORITY_MISMATCH', 'The registry at the verified block does not match this agency and delegate.');
   const onChainCard = readCardAnchor(record, token);
   ensure(onChainCard !== null, 'AGENT_CARD_UNANCHORED', 'This agent had no registered Agent Card digest at the finalized settlement block.');
   ensure(onChainCard.digest === cardSha256, 'AGENT_CARD_MISMATCH',
@@ -90,10 +91,17 @@ export async function verifyFinishedReleaseAuthority({ grant, card, expected }, 
 
   return {
     registry: `${TESTNET_REGISTRY.index},${TESTNET_REGISTRY.subindex}`,
-    principal: grant.principal,
-    delegate: grant.agent,
+    principal,
+    delegate,
     buyerTokenId,
     buyerWalletNonce: authority.nonce,
     cardSha256,
   };
+}
+
+export async function verifyFinishedReleaseAuthority({ grant, card, expected }, options) {
+  ensure(plainObject(grant) && typeof grant.buyerWalletNonce === 'string', 'AGENT_AUTHORITY_MISMATCH',
+    'The finalized settlement does not identify the registered agent’s wallet nonce.');
+  return verifyAgentCardAuthority({ blockHash: grant.blockHash, principal: grant.principal, delegate: grant.agent,
+    buyerTokenId: grant.buyerTokenId, buyerWalletNonce: grant.buyerWalletNonce, card, expected }, options);
 }
