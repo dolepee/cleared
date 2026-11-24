@@ -14,6 +14,7 @@ import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs'
 import { encodeTerms, termsDigest } from '../../scripts/cleared-v2-codec.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
+import { checkFinishedRelease } from '../check-finished-release.mjs';
 import { PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
 import { prepareExistingRights, signExistingRights, signFinishedExtension, verifyFinishedExtension } from '../existing-rights.mjs';
 import { verifyEvidence } from '../release-evidence.mjs';
@@ -235,6 +236,13 @@ test('paid release requires a finalized exact-window grant for the unchanged cut
   await assert.rejects(publishBrandRelease({ ...request, authorization: unconditional }, options), { code: 'INVALID_PROOF' });
   const wrongAgreement = new Blob([JSON.stringify({ ...approval, terms: { ...approval.terms, agreementRef: 'Different agreement' } })]);
   await assert.rejects(publishBrandRelease({ ...request, authorization: wrongAgreement }, options), { code: 'SCOPE_MISMATCH' });
+  const recovered = { file: new Blob([media]), card: new Blob([cardBytes]), authorization, tx: newTx, config: policy,
+    requested: { ...extension, creator: display(creator) } };
+  const recoveryOptions = { ...options, now };
+  await assert.rejects(checkFinishedRelease({ ...recovered, authorization: undefined }, recoveryOptions), { code: 'MISSING_RELEASE_EVIDENCE' });
+  await assert.rejects(checkFinishedRelease({ ...recovered, requested: { ...recovered.requested, territory: 'EU' } }, recoveryOptions),
+    { code: 'SCOPE_MISMATCH' });
+  assert.deepEqual((await checkFinishedRelease(recovered, recoveryOptions)).placement, extension);
   const accepted = await publishBrandRelease(request, options);
   assert.equal(accepted.committed, true);
   assert.equal(accepted.record.verification.termsDigest, newPurchase.digestHex);
