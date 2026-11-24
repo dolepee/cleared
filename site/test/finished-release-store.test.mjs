@@ -225,6 +225,12 @@ test('paid release requires a finalized exact-window grant for the unchanged cut
   }), { code: 'SCOPE_MISMATCH' });
   assert.equal(await readBrandRelease(destination), null);
   const request = { destination, file, card, authorization, tx: newTx };
+  const followingWeek = { ...extension, start: extension.endExclusive, endExclusive: '2026-12-22' };
+  await setPolicy({ ...policy, placement: followingWeek });
+  await assert.rejects(publishBrandRelease(request, options), { code: 'SCOPE_MISMATCH' });
+  assert.equal(await readBrandRelease(destination), null);
+  await setPolicy(policy);
+
   const unconditional = new Blob([JSON.stringify(await issuer.approve(extension))]);
   await assert.rejects(publishBrandRelease({ ...request, authorization: unconditional }, options), { code: 'INVALID_PROOF' });
   const wrongAgreement = new Blob([JSON.stringify({ ...approval, terms: { ...approval.terms, agreementRef: 'Different agreement' } })]);
