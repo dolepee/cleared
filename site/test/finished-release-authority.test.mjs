@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { AccountAddress, BlockHash, ContractAddress, Parameter, ReceiveName, ReturnValue } from '@concordium/web-sdk';
-import { verifyFinishedReleaseAuthority } from '../finished-release-authority.mjs';
+import { verifyAgentCardAuthority, verifyFinishedReleaseAuthority } from '../finished-release-authority.mjs';
 import { TESTNET_REGISTRY } from '../deployments.mjs';
 
 const addressBytes = (value) => Buffer.alloc(32, value);
@@ -94,4 +94,15 @@ test('checks canonical inline card contents without fetching registry URLs', asy
   assert.equal(result.cardSha256, cardSha256);
   await assert.rejects(verifyFinishedReleaseAuthority(input, { client: registryClient({ uri: inline(cardText.trim()) }) }),
     { code: 'AGENT_CARD_MISMATCH' });
+});
+
+test('pre-funding uses the live delegate nonce and rejects replacement authority or a changed Card', async () => {
+  const pending = { principal: expected.principal, delegate: grant.agent, buyerTokenId: expected.buyerTokenId,
+    blockHash, expected, card };
+  assert.equal((await verifyAgentCardAuthority(pending, { client: registryClient() })).buyerWalletNonce, '3');
+  for (const [changes, code] of [[{ wallet: 9 }, 'AGENT_AUTHORITY_MISMATCH'], [{ digest: null }, 'AGENT_CARD_UNANCHORED']]) {
+    await assert.rejects(verifyAgentCardAuthority(pending, { client: registryClient(changes) }), { code });
+  }
+  await assert.rejects(verifyAgentCardAuthority({ ...pending, buyerWalletNonce: '2' }, { client: registryClient() }),
+    { code: 'AGENT_AUTHORITY_MISMATCH' });
 });

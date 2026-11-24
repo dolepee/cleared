@@ -214,7 +214,9 @@ export async function signFinishedExtension({ wallet, terms: input }, { client =
   return { format: FINISHED_EXTENSION_FORMAT, terms, signature };
 }
 
-export async function verifyFinishedExtension({ approval, scope: input, purchase }, { client = createReadClient() } = {}) {
+export async function verifyFinishedExtensionTerms({ approval, scope: input, assetHash, termsDigest }, {
+  client = createReadClient(), block,
+} = {}) {
   requireThat(plainObject(approval) && approval.format === FINISHED_EXTENSION_FORMAT && plainObject(approval.terms),
     'INVALID_PROOF', 'Supply the licensor’s signed, purchase-conditioned finished-ad extension.');
   const intended = scope(input);
@@ -222,13 +224,18 @@ export async function verifyFinishedExtension({ approval, scope: input, purchase
   const signature = canonicalSignature(approval.signature);
   requireThat(scopeFields.every((key) => intended[key] === terms[key]) &&
     intended.start === terms.start && intended.endExclusive === terms.endExclusive &&
-    purchase.creator === terms.creator && purchase.assetHash === terms.assetHash &&
-    purchase.termsDigest === terms.purchaseTermsDigest,
-  'SCOPE_MISMATCH', 'The signed extension differs from the brand’s expected licensor, exact placement or finalized purchase.');
-  // A purchase does not timestamp this separate statement. Check the current
-  // licensor credentials when the brand admits a new release.
-  const provenance = await verifySignature(terms.creator, message(terms, FINISHED_EXTENSION_FORMAT), signature, client);
+    assetHash === terms.assetHash && termsDigest === terms.purchaseTermsDigest,
+  'SCOPE_MISMATCH', 'The signed extension differs from the intended licensor, exact placement or purchase terms.');
+  const provenance = await verifySignature(terms.creator, message(terms, FINISHED_EXTENSION_FORMAT), signature, client, block);
   return { ...terms, ...provenance };
+}
+
+export async function verifyFinishedExtension({ approval, scope: input, purchase }, options) {
+  requireThat(purchase.creator === scope(input).creator, 'SCOPE_MISMATCH',
+    'The finalized purchase names a different licensor than the brand expects.');
+  // Settlement does not timestamp the separate statement. Verify using current keys.
+  return verifyFinishedExtensionTerms({ approval, scope: input, assetHash: purchase.assetHash,
+    termsDigest: purchase.termsDigest }, { client: options?.client });
 }
 
 export async function signComponentRights({ wallet, terms: input }, { client = createReadClient() } = {}) {

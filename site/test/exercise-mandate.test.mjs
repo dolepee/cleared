@@ -13,6 +13,7 @@ import { DEFAULT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '.
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { createJournal, runMandate } from '../../scripts/exercise-mandate.mjs';
+import { readFinishedPurchaseJob } from '../../scripts/exercise-finished-mandate.mjs';
 
 const delegate = AccountAddress.fromBuffer(Buffer.alloc(32, 7));
 const block = BlockHash.fromHexString('44'.repeat(32));
@@ -208,6 +209,48 @@ test('fee preflight fails closed before opening the signer or journaling', async
     await assert.rejects(runMandate(request, { ...options, client: preflightClient(simulate) }), { code });
   }
   assert.equal(await journal.read(mandateId), null);
+});
+
+test('finished-ad verification runs after fee preflight but before opening a signer or journaling', async (t) => {
+  const { journal } = await workspace(t);
+  let checks = 0;
+  const client = {
+    ...preflightClient(),
+    async getAccountInfo() {
+      return { accountAddress: delegate, accountThreshold: 1, accountNonce: SequenceNumber.create(1),
+        accountAvailableBalance: CcdAmount.fromCcd(1),
+        accountCredentials: { 0: { value: { contents: { credentialPublicKeys: { threshold: 1, keys: { 0: { verifyKey: '42'.repeat(32) } } } } } } },
+      };
+    },
+    async getNextAccountNonce() { return { nonce: SequenceNumber.create(1), allFinal: true }; },
+  };
+  for (const execute of [true, false]) {
+    await assert.rejects(runMandate({ ...explicitTarget, mandate: mandateId, execute, quoteFee: !execute,
+      signerPath: '/never/open', maxFee: '1' }, {
+      client, journal, ops: fakeOps(), async checkRedemption(value) {
+        ++checks;
+        assert.equal(value.block, block);
+        assert.equal(value.offerId, offerId);
+        assert.ok(value.feeQuote > 0n);
+        throw Object.assign(new Error('The signed extension expired'), { code: 'EXTENSION_TOO_LATE' });
+      },
+    }), { code: 'EXTENSION_TOO_LATE' });
+  }
+  assert.equal(checks, 2);
+  assert.equal(await journal.read(mandateId), null);
+});
+
+test('finished-ad job preserves the exact approved Card bytes and requires a real redemption reserve', async () => {
+  const card = '{"name":"Test agency"}\n';
+  const job = { format: 'cleared.finished-purchase/1', policy: { mode: 'finished-file', evidence: 'paid',
+    placement: {}, expected: { agent: {}, termsDigest: '42'.repeat(32) } }, authorization: {},
+    cardBase64: Buffer.from(card).toString('base64'), maxRedemptionFeeMicroCcd: '60000000' };
+  const read = readFinishedPurchaseJob(job);
+  assert.equal(await read.card.text(), card);
+  assert.equal(read.maxRedemptionFeeMicroCcd, 60_000_000n);
+  for (const changes of [{ cardBase64: `${job.cardBase64}\n` }, { maxRedemptionFeeMicroCcd: '0' }, { maxRedemptionFeeMicroCcd: '18446744073709551616' }]) {
+    assert.throws(() => readFinishedPurchaseJob({ ...job, ...changes }), { code: 'INVALID_FINISHED_JOB' });
+  }
 });
 
 test('execution checks available balance and the finalized account before loading a signer', async (t) => {

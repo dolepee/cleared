@@ -254,7 +254,7 @@ async function quoteRedemption({ client, deployment, account, payload, params, n
   return { sender, block, blockTimeMs, redemption, feeQuote };
 }
 
-async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now }) {
+async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now, checkRedemption }) {
   const { sender, block, blockTimeMs, redemption, feeQuote } = await quoteRedemption({
     client, deployment, account, payload, params, now,
   });
@@ -275,11 +275,12 @@ async function transaction({ client, deployment, account, mandate, payload, para
   const verifyKey = credential?.keys?.[0]?.verifyKey;
   requireThat(accountInfo.accountThreshold === 1 && credential?.threshold === 1 && typeof verifyKey === 'string',
     'SIGNER_KEY_MISMATCH');
+  await checkRedemption?.({ deployment, mandate, block, blockTimeMs, offerId: String(params[1]), feeQuote });
   requireThat(now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
-  const key = await signerFromFile(signerPath, account);
-  requireThat(verifyKey.toLowerCase() === key.publicKey, 'SIGNER_KEY_MISMATCH');
   const expiresAt = new Date(Math.floor(Math.min(now() + 120_000, Number(mandate.redeemBy)) / 1000) * 1000);
   requireThat(+expiresAt > now() + 5000, 'MANDATE_DEADLINE_TOO_CLOSE');
+  const key = await signerFromFile(signerPath, account);
+  requireThat(verifyKey.toLowerCase() === key.publicKey, 'SIGNER_KEY_MISMATCH');
   const tx = {
     header: { sender, nonce: nonce.nonce, expiry: TransactionExpiry.fromDate(expiresAt) },
     type: AccountTransactionType.Update,
@@ -315,7 +316,7 @@ async function reconcile(record, ops, wait, attempts) {
 
 export async function runMandate({ mandate: id, deployment: deploymentId, execute = false, retry = false,
   quoteFee = false, signerPath, maxFee, offerIds }, {
-  client = createReadClient(), ops, journal, prepare = transaction,
+  client = createReadClient(), ops, journal, prepare = transaction, checkRedemption,
   now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = true, deployments = TRUSTED_DEPLOYMENTS,
 } = {}) {
   const mandateId = canonicalId(id);
@@ -358,13 +359,16 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
       const offerId = walletRequest(deployment, mandateId, record.agent, address, type, payload, params);
       if (!execute) {
         const quote = quoteFee && await quoteRedemption({ client, deployment, account: address, payload, params, now });
+        if (quote) await checkRedemption?.({ deployment, mandate: record, block: quote.block, blockTimeMs: quote.blockTimeMs,
+          offerId, feeQuote: quote.feeQuote });
         throw new Planned(offerId, quote ? quote.feeQuote.toString() : undefined);
       }
       requireThat(executionEnabled && supportsExecution(deployment), 'CAMPAIGN_PURCHASE_GUARD_REQUIRED');
       requireThat(maxFee !== undefined, 'NETWORK_FEE_BUDGET_REQUIRED');
       const maxFeeMicroCcd = parseCcd(maxFee);
       requireThat(maxFeeMicroCcd > 0n, 'NETWORK_FEE_BUDGET_REQUIRED');
-      const signed = await prepare({ client, deployment, account: address, mandate: record, payload, params, signerPath, maxFeeMicroCcd, now });
+      const signed = await prepare({ client, deployment, account: address, mandate: record, payload, params, signerPath,
+        maxFeeMicroCcd, now, checkRedemption });
       requireThat(HASH.test(signed.hash) && signed.hash !== prior?.txHash, 'INVALID_SIGNED_TRANSACTION');
       const submission = {
         network: 'testnet', ...target, mandateId, offerId,

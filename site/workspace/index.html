@@ -102,7 +102,7 @@
     <section class="workspace-grid" data-view="campaign" aria-labelledby="campaign-title" hidden>
       <div class="panel">
         <h2 id="campaign-title">Review usage rights</h2>
-        <p class="panel-intro">Use the final MP4 and the brand’s intended scope. The wallet signs only after you approve a matching offer.</p>
+        <p class="panel-intro">Check what the existing licence covers. For an extension, compare offers and verify the brand’s release policy before funding a mandate.</p>
         <form id="campaign-form">
           <fieldset>
             <label class="field">File to license <input type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" name="file" required></label>
@@ -120,6 +120,12 @@
               <label class="field">Rights evidence JSON <input name="authorization" type="file" accept="application/json,.json"></label>
               <label class="field">Agreement reference <input name="agreementRef" autocomplete="off" placeholder="As recorded in your agreement"></label>
             </details>
+            <fieldset id="finished-purchase-evidence">
+              <legend>Buy another window for a finished ad</legend>
+              <label class="field">Brand’s paid placement policy <input name="renewalPolicy" type="file" accept="application/json,.json"><small>Use the policy supplied independently by the brand.</small></label>
+              <label class="field">Creator’s signed extension <input name="renewalAuthorization" type="file" accept="application/json,.json"></label>
+              <label class="field">Agency Agent Card <input name="renewalCard" type="file" accept="application/json,.json"></label>
+            </fieldset>
             <details class="evidence-options"><summary>Compare specific offers</summary>
               <label class="field">Offer IDs <input name="offerIds" autocomplete="off" placeholder="e.g. 17, 22, 31"><small>Use the comma-separated IDs shared by the creator.</small></label>
             </details>
@@ -135,10 +141,18 @@
               <label class="field">Delegate account <input name="delegate" required autocomplete="off" spellcheck="false" placeholder="Agent’s Concordium testnet address"><small>This account can exercise the mandate once. The agency funds the cap and receives unused escrow.</small></label>
               <label class="field" id="buyer-token-field" hidden>Buyer’s registry agent ID <input name="buyerTokenId" inputmode="numeric" pattern="[0-9]+"><small>The agency must own this active agent, with the delegate set as its registered wallet.</small></label>
             </fieldset>
+            <fieldset id="finished-fee-limits" hidden>
+              <legend>Network fee limits</legend>
+              <label class="field">Maximum funding and redemption fees · test CCD <input name="maxNetworkFees" inputmode="decimal"><small>Combined limit across the agency and delegate accounts. The licence cap is separate.</small></label>
+              <label class="field">Reserve for the delegate’s redemption fee · test CCD <input name="maxRedemptionFee" inputmode="decimal"><small>The delegate checks the actual fee after funding and stops above this limit.</small></label>
+            </fieldset>
             <div class="actions"><button type="submit" class="button button-outline">Check funding cost</button></div>
             <dl id="funding-cost" class="records" hidden></dl>
             <div class="actions"><button id="approve-funding" type="button" class="button button-dark" hidden>Authorize in wallet</button></div>
           </form>
+        </div>
+        <div class="actions" id="finished-order-actions" hidden>
+          <button class="button button-outline" id="download-finished-order" type="button">Download verified renewal order</button>
         </div>
       </div>
       <aside class="panel" aria-labelledby="decision-title">
@@ -211,7 +225,7 @@
           </div>
           <div class="well" id="delegate-handoff" hidden>
             <h3>Pass the mandate to the registered delegate</h3>
-            <p>The delegate can inspect the mandate and settle one matching offer using its own signer and fee budget.</p>
+            <p id="delegate-handoff-help">Give the delegate the verified renewal order and exact MP4. The delegate rechecks the signed extension and fee before settlement.</p>
             <div class="actions"><button class="button button-outline" type="button" id="copy-delegate-command">Copy inspection command</button></div>
           </div>
         </div>

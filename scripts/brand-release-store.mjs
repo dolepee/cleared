@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
-import { link, lstat, open, unlink } from 'node:fs/promises';
+import { constants, openAsBlob } from 'node:fs';
+import { link, lstat, open, readdir, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { MAX_RELEASE_FILE_BYTES } from '../site/limits.mjs';
-import { checkReleaseWindow, ensure, plainObject, utcDay } from '../site/rights-scope.mjs';
+import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay } from '../site/rights-scope.mjs';
+import { parseEvidenceAttachment, RELEASE_PACKET_FORMAT } from '../site/release-evidence.mjs';
 import { releaseWindowStatus } from './brand-delivery.mjs';
 import { checkCompositionPackage, readReleaseConfig } from './check-composition-package.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
@@ -13,7 +14,11 @@ const MAX_RECORD_BYTES = 16 * 1024;
 const PREFIX_BYTES = 4;
 const STORE = 'approved-release';
 const EXTENSION = 'approved-extension';
+const MAX_RENEWALS = 24;
+const hashPattern = /^[a-f0-9]{64}$/;
+const placementFields = ['licensee', 'channel', 'territory', 'start', 'endExclusive'];
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const extensionName = (index) => index === 0 ? EXTENSION : `${EXTENSION}-${index + 1}`;
 
 async function brandRoot(destination) {
   const root = resolve(destination);
@@ -29,14 +34,65 @@ async function brandConfig(root) {
   return readReleaseConfig(path);
 }
 
+function renewalPolicies(config) {
+  if (!Object.hasOwn(config, 'renewals')) return null;
+  ensure(config.mode === 'finished-file' && config.evidence === 'signed' &&
+    Array.isArray(config.renewals) && config.renewals.length > 0 && config.renewals.length <= MAX_RENEWALS,
+  'INVALID_BRIEF', `Preapprove up to ${MAX_RENEWALS} adjacent paid renewals alongside the signed baseline.`);
+  const { renewalAgent: agent } = config;
+  ensure(plainObject(agent) && typeof agent.principal === 'string' && typeof agent.buyerTokenId === 'string' &&
+    /^(0|[1-9]\d{0,19})$/.test(agent.buyerTokenId) && BigInt(agent.buyerTokenId) < 2n ** 64n &&
+    typeof agent.cardSha256 === 'string' && hashPattern.test(agent.cardSha256),
+  'INVALID_BRIEF', 'Pin the agency and its exact Agent Card in the renewal policy.');
+  const original = normalizeRightsScope({
+    ...config.placement, creator: config.expected?.creator, agreementRef: config.expected?.agreementRef,
+  }, { requireAgreement: true });
+  const { creator, agreementRef } = original;
+  const { creator: principal } = normalizeRightsScope({ ...original, creator: agent.principal });
+  const agentPin = { principal, buyerTokenId: agent.buyerTokenId, cardSha256: agent.cardSha256 };
+  const placement = Object.fromEntries(placementFields.map((name) => [name, original[name]]));
+  const baseline = { ...config, placement, expected: { creator, agreementRef } };
+  let start = original.endExclusive;
+  const renewals = config.renewals.map((entry) => {
+    ensure(plainObject(entry) && typeof entry.termsDigest === 'string' && hashPattern.test(entry.termsDigest),
+      'INVALID_BRIEF', 'Pin one exact purchase terms fingerprint for each preapproved renewal.');
+    const { endExclusive } = normalizeRightsScope({ ...original, start, endExclusive: entry.endExclusive });
+    const policy = { mode: 'finished-file', evidence: 'paid', placement: { ...placement, start, endExclusive },
+      expected: { creator, agreementRef, termsDigest: entry.termsDigest, agent: agentPin } };
+    start = endExclusive;
+    return policy;
+  });
+  return { baseline, renewals };
+}
+
+function checkRenewalProgress(plan, original, extensions) {
+  const { placement, expected } = plan.baseline;
+  ensure(original.verification?.kind === 'signed' && original.verification.creator === expected.creator &&
+    original.verification.agreementRef === expected.agreementRef &&
+    placementFields.every((key) => original.placement[key] === placement[key]) &&
+    extensions.every((record, index) => record.placement.endExclusive === plan.renewals[index]?.placement.endExclusive &&
+      record.verification.termsDigest === plan.renewals[index]?.expected.termsDigest),
+  'DESTINATION_CHANGED', 'Keep the signed baseline and accepted windows in the brand’s renewal policy.');
+}
+
 export async function readBrandPlacement(destination) {
-  const config = await brandConfig(await brandRoot(destination));
-  const { placement, expected } = config;
+  const root = await brandRoot(destination);
+  const config = await brandConfig(root);
+  const plan = renewalPolicies(config);
+  const original = plan && await readStoredRelease(root);
+  const extensions = original ? await readExtensions(root, original.record) : [];
+  if (original) checkRenewalProgress(plan, original.record, extensions);
+  const next = original ? plan.renewals[extensions.length] : plan?.baseline;
+  const complete = Boolean(original && !next);
+  const current = next ?? (complete ? plan.renewals.at(-1) : config);
+  const { placement, expected } = current;
   ensure(plainObject(placement), 'INVALID_BRIEF', 'Provide a placement in the brand’s destination.json.');
   const fields = (value, keys) => Object.fromEntries(keys.map((key) => [key, typeof value?.[key] === 'string' ? value[key] : '']));
   if (config.mode === 'finished-file') return {
-    mode: config.mode, evidence: config.evidence, creator: expected?.creator,
-    placement: fields(placement, ['licensee', 'channel', 'territory', 'start', 'endExclusive']),
+    mode: config.mode, evidence: current.evidence, creator: expected?.creator,
+    placement: fields(placement, placementFields),
+    ...(plan && { renewal: { complete, approved: extensions.length, total: plan.renewals.length } }),
+    ...(original && next && { paidPolicy: next }),
     version: sha256(JSON.stringify(config)),
   };
   return {
@@ -74,7 +130,7 @@ async function readStoredRelease(root) {
       'INVALID_RELEASE_RECORD', 'The publication record cannot be read.');
     const record = JSON.parse(stored.subarray(PREFIX_BYTES, mediaStart).toString('utf8'));
     const bytes = stored.subarray(mediaStart);
-    ensure(plainObject(record) && record.format === FORMAT && plainObject(record.placement) &&
+    ensure(plainObject(record) && record.format === FORMAT && plainObject(record.placement) && Array.isArray(record.purchases) &&
       record.outputSha256 === sha256(bytes), 'INVALID_RELEASE_RECORD', 'The stored cut does not match its approved fingerprint.');
     return { record, bytes };
   } finally { await handle.close(); }
@@ -84,11 +140,12 @@ export async function readBrandRelease(destination, { now = Date.now() } = {}) {
   const root = await brandRoot(destination);
   const release = await readStoredRelease(root);
   if (!release) return null;
-  const extension = await readExtension(root, release.record);
+  const extensions = await readExtensions(root, release.record);
+  const extension = extensions.at(-1);
   const record = extension ? {
     ...release.record,
     placement: { ...release.record.placement, endExclusive: extension.placement.endExclusive },
-    purchases: [...release.record.purchases, ...extension.purchases],
+    purchases: [...release.record.purchases, ...extensions.flatMap(({ purchases }) => purchases)],
     extension,
   } : release.record;
   return { bytes: release.bytes, record, status: brandReleaseStatus(record, now) };
@@ -104,8 +161,8 @@ function assertExtension(original, next) {
   'EXTENSION_MISMATCH', 'An extension must buy the next adjacent window for the same finished file, licensor and placement.');
 }
 
-async function readExtension(root, original) {
-  const handle = await open(join(root, EXTENSION), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error) => {
+async function readExtension(root, original, index) {
+  const handle = await open(join(root, extensionName(index)), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error) => {
     if (error.code === 'ENOENT') return null;
     throw error;
   });
@@ -119,11 +176,28 @@ async function readExtension(root, original) {
     const extension = JSON.parse(data.toString('utf8'));
     ensure(plainObject(extension) && extension.format === FORMAT && plainObject(extension.placement) &&
       Array.isArray(extension.purchases) && extension.purchases.length === 1 &&
+      typeof extension.purchases[0]?.tx === 'string' && hashPattern.test(extension.purchases[0].tx) &&
       Date.parse(extension.verifiedAt) < Number(utcDay(original.placement.endExclusive)),
     'INVALID_RELEASE_RECORD', 'The approved extension is invalid or was recorded after the original window ended.');
     assertExtension(original, extension);
     return extension;
   } finally { await handle.close(); }
+}
+
+async function readExtensions(root, original) {
+  const names = (await readdir(root)).filter((name) => name === EXTENSION || name.startsWith(`${EXTENSION}-`));
+  ensure(names.length <= MAX_RENEWALS, 'INVALID_RELEASE_RECORD', 'Too many approved renewal records.');
+  const extensions = [];
+  const settled = new Set(original.purchases.map(({ tx }) => tx));
+  for (let index = 0; index < names.length; index += 1) {
+    ensure(names.includes(extensionName(index)), 'INVALID_RELEASE_RECORD', 'The approved renewal sequence is incomplete.');
+    const record = await readExtension(root, extensions.at(-1) ?? original, index);
+    ensure(record && !settled.has(record.purchases[0].tx),
+      'INVALID_RELEASE_RECORD', 'The approved renewal history repeats a purchase or is unavailable.');
+    extensions.push(record);
+    settled.add(record.purchases[0].tx);
+  }
+  return extensions;
 }
 
 function finalizedClock(components) {
@@ -168,6 +242,20 @@ async function verifyComposition(input, check) {
   };
 }
 
+async function selectRenewal(plan, original, extensions, { tx, authorization, card, evidence }) {
+  if (!tx && !authorization && !card) return { config: plan.baseline };
+  ensure(original, 'MISSING_APPROVAL', 'Approve the brand’s signed baseline before accepting a paid renewal.');
+  const attachment = typeof evidence === 'string' ? await openAsBlob(evidence) : evidence;
+  const packet = attachment && await parseEvidenceAttachment(attachment);
+  const reference = tx ?? (packet?.format === RELEASE_PACKET_FORMAT ? packet.purchaseTx : undefined);
+  const purchaseTx = typeof reference === 'string' ? reference.trim().toLowerCase() : null;
+  const retryIndex = extensions.findIndex((record) => record.purchases[0].tx === purchaseTx);
+  const index = retryIndex < 0 ? extensions.length : retryIndex;
+  const config = plan.renewals[index];
+  ensure(config, 'NO_PREAPPROVED_RENEWAL', 'The brand did not preapprove another renewal for this slot.');
+  return { config, index, previous: extensions[index], predecessor: extensions[index - 1] ?? original };
+}
+
 export async function publishBrandRelease({ destination, package: path, video, audio, file, tx, evidence, authorization, card, policyVersion }, {
   check = checkCompositionPackage, verify, verifyAuthorization, verifyAuthority, now = Date.now,
 } = {}) {
@@ -179,12 +267,19 @@ export async function publishBrandRelease({ destination, package: path, video, a
   ensure(finished || config.mode === undefined, 'INVALID_BRIEF', 'Use a supported brand destination policy mode.');
   ensure(finished ? !path && !video && !audio : path && !file && !tx && !evidence && !authorization && !card,
     'INVALID_INPUT', 'Use the release inputs required by the brand’s destination policy.');
+  const plan = renewalPolicies(config);
+  const original = (await readStoredRelease(root))?.record;
+  const extensions = original && finished ? await readExtensions(root, original) : [];
+  if (original && plan) checkRenewalProgress(plan, original, extensions);
+  const next = plan ? await selectRenewal(plan, original, extensions, { tx, authorization, card, evidence })
+    : { config, index: 0, previous: extensions[0], predecessor: original };
   const { bytes, outputSha256, placement, purchases, verification, issuerBlock, chainTimeMs } = finished
-    ? await checkFinishedRelease({ file, tx, evidence, authorization, card, config }, { verify, verifyAuthorization, verifyAuthority, now: now() })
+    ? await checkFinishedRelease({ file, tx, evidence, authorization, card, config: next.config }, {
+      verify, verifyAuthorization, verifyAuthority, now: now(), ...(plan && next.previous && { mode: 'historical' }),
+    })
     : await verifyComposition({ package: path, config, video, audio }, check);
   ensure(bytes.length > 0 && bytes.length <= MAX_RELEASE_FILE_BYTES && sha256(bytes) === outputSha256,
     'OUTPUT_CHANGED', 'The cut changed after verification. Nothing was published.');
-  const original = (await readStoredRelease(root))?.record;
   const approval = {
     format: FORMAT, outputSha256, placement, purchases,
     ...(verification && { verification }), ...(issuerBlock && { issuerBlock }),
@@ -196,18 +291,18 @@ export async function publishBrandRelease({ destination, package: path, video, a
   }
   const extending = Boolean(original && finished && verification.kind === 'paid');
   if (extending) {
-    assertExtension(original, approval);
-    const previous = await readExtension(root, original);
-    if (sameApproval(previous, approval)) {
+    assertExtension(next.predecessor, approval);
+    if (sameApproval(next.previous, approval)) {
       const stored = await readBrandRelease(root, { now: Math.max(now(), chainTimeMs) });
-      return { status: stored.status, committed: false, record: stored.record };
+      return { status: stored.status, committed: false, record: stored.record, appliedExtension: next.previous };
     }
+    ensure(!next.previous, 'DESTINATION_OCCUPIED', 'This renewal already has a different approved handoff.');
   }
   const beforeCommit = async () => {
     ensure(JSON.stringify(await brandConfig(root)) === JSON.stringify(config), 'DESTINATION_CHANGED',
       'The destination policy changed during verification. Run the check again.');
-    if (extending) ensure(BigInt(Math.max(now(), chainTimeMs)) < utcDay(original.placement.endExclusive),
-      'EXTENSION_TOO_LATE', 'Approve the extension before the original release window ends.');
+    if (extending) ensure(BigInt(Math.max(now(), chainTimeMs)) < utcDay(next.predecessor.placement.endExclusive),
+      'EXTENSION_TOO_LATE', 'Approve the extension before the current release window ends.');
     checkReleaseWindow(utcDay(placement.endExclusive), { now: now(), chainTimeMs });
   };
   const metadata = Buffer.from(JSON.stringify(approval));
@@ -215,8 +310,9 @@ export async function publishBrandRelease({ destination, package: path, video, a
   const prefix = Buffer.alloc(PREFIX_BYTES);
   prefix.writeUInt32BE(metadata.length);
   const data = extending ? metadata : Buffer.concat([prefix, metadata, bytes]);
-  const committed = await commit(root, extending ? EXTENSION : STORE, approval, data, beforeCommit,
-    async () => extending ? readExtension(root, original) : (await readStoredRelease(root))?.record);
+  const committed = await commit(root, extending ? extensionName(next.index) : STORE, approval, data, beforeCommit,
+    async () => extending ? readExtension(root, next.predecessor, next.index) : (await readStoredRelease(root))?.record);
   const stored = await readBrandRelease(root, { now: Math.max(now(), chainTimeMs) });
-  return { status: stored.status, committed, record: stored.record };
+  const appliedExtension = extending && (committed ? approval : await readExtension(root, next.predecessor, next.index));
+  return { status: stored.status, committed, record: stored.record, ...(appliedExtension && { appliedExtension }) };
 }

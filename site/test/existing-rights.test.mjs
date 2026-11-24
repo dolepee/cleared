@@ -3,10 +3,12 @@ import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { AccountAddress, BlockHash, buildBasicAccountSigner, signMessage } from '@concordium/web-sdk';
 import { unzipSync } from 'fflate';
+import { buildTerms, validateBrief } from '../buyer.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import {
-  EXISTING_RIGHTS_FORMAT, prepareExistingRights, signExistingRights, verifyExistingRights as verifySignedApproval,
+  EXISTING_RIGHTS_FORMAT, prepareExistingRights, signExistingRights, signFinishedExtension, verifyExistingRights as verifySignedApproval,
 } from '../existing-rights.mjs';
+import { checkFinishedPurchase } from '../finished-purchase.mjs';
 import { parseEvidenceAttachment, verifyEvidence } from '../release-evidence.mjs';
 import { packageAssembly, packageRelease } from '../release-package.mjs';
 
@@ -66,7 +68,7 @@ function wallet(signer = original.signer, chain = TESTNET_GENESIS) {
     signMessage: async (address, message) => {
       assert.equal(address, creator);
       assert.match(message, /Agreement reference: Production agreement 24-B §7/);
-      assert.match(message, /Ad SHA-256: [0-9a-f]{64}$/);
+      assert.match(message, /^Ad SHA-256: [0-9a-f]{64}$/m);
       return signMessage(AccountAddress.fromBase58(address), message, signer);
     },
   };
@@ -76,6 +78,37 @@ async function sign() {
   const terms = await prepareExistingRights(scope);
   return signExistingRights({ wallet: wallet(), terms }, { client: nodeClient() });
 }
+
+test('finished purchases verify the signed, exact extension before escrow and at the same exclusive cutoff as release', async () => {
+  const { file, creator, agreementRef, ...placement } = scope;
+  const original = await prepareExistingRights(scope);
+  const terms = await buildTerms(await validateBrief(original), '123', '7');
+  const approval = await signFinishedExtension({ wallet: wallet(), terms: { ...original, purchaseTermsDigest: terms.termsDigest } },
+    { client: nodeClient() });
+  const tampered = structuredClone(approval);
+  tampered.signature[0][0] = `${tampered.signature[0][0][0] === '0' ? '1' : '0'}${tampered.signature[0][0].slice(1)}`;
+  const start = Date.parse(`${scope.start}T00:00:00Z`);
+  const input = { file, terms, placement, expected: { creator, agreementRef }, redeemBy: String(start),
+    authorization: new Blob([JSON.stringify(approval)]) };
+  const verified = await checkFinishedPurchase(input, { client: nodeClient(), now });
+  assert.equal(verified.assetHash, original.assetHash);
+  assert.equal(verified.purchaseTermsDigest, terms.termsDigest);
+  assert.equal(verified.blockHash, BlockHash.toHexString(block));
+  for (const [changes, code] of [
+    [{ authorization: undefined }, 'MISSING_RELEASE_EVIDENCE'],
+    [{ authorization: tampered }, 'INVALID_SIGNATURE'],
+    [{ file: new Blob(['replaced ad']) }, 'FILE_MISMATCH'],
+    [{ placement: { ...placement, territory: 'EU' } }, 'SCOPE_MISMATCH'],
+    [{ terms: { ...terms, termsDigest: '12'.repeat(32) } }, 'SCOPE_MISMATCH'],
+    [{ expected: { creator, agreementRef: 'Different agreement' } }, 'SCOPE_MISMATCH'],
+    [{ redeemBy: start + 1 }, 'EXTENSION_DEADLINE_AFTER_START'],
+    [{ redeemBy: now }, 'EXTENSION_TOO_LATE'],
+  ]) await assert.rejects(checkFinishedPurchase({ ...input, ...changes }, { client: nodeClient(), now }), { code });
+  await assert.rejects(checkFinishedPurchase(input, { client: nodeClient({ credentials: rotated }), now }),
+    { code: 'INVALID_SIGNATURE' });
+  await assert.rejects(checkFinishedPurchase(input, { client: nodeClient({ blockTimeMs: start }), now }),
+    { code: 'EXTENSION_TOO_LATE' });
+});
 
 test('signs exact ad and scope using the SDK account-message format, then checks finalized keys', async () => {
   const evidence = JSON.parse(JSON.stringify(await sign()));

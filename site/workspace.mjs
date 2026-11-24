@@ -1,4 +1,4 @@
-import { canonicalOfferIds, createBuyerActions, connectWallet, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
+import { canonicalOfferIds, createBuyerActions, connectWallet, parseCcd, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
 import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
@@ -15,6 +15,8 @@ import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-
 import { createRegistryActions } from './registry-actions.mjs';
 import { mountRegistrySetup } from './registry-setup-ui.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
+import { checkFinishedPurchase } from './finished-purchase.mjs';
+import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -29,6 +31,7 @@ const fundForm = byId('fund-form');
 const approveFunding = byId('approve-funding');
 let fundingReview;
 let fundingRevision = 0;
+let finishedOrder;
 
 const views = ['extension', 'campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
@@ -273,6 +276,7 @@ function listOffers(plan) {
 
 function clearCampaign() {
   clearFundingReview();
+  supplyFinishedOrder(null);
   states.campaign = null;
   states.covered = null;
   byId('offer-list').hidden = true;
@@ -287,6 +291,26 @@ byId('campaign-form').addEventListener('input', () => {
   setNotice('campaign-status');
 });
 
+const renewalPolicyField = byId('campaign-form').elements.renewalPolicy;
+renewalPolicyField.addEventListener('change', async () => {
+  const file = renewalPolicyField.files[0];
+  if (!file || activeSourceReview) return;
+  const revision = states.campaignRevision;
+  try {
+    const policy = await parseEvidenceAttachment(file);
+    if (revision !== states.campaignRevision || renewalPolicyField.files[0] !== file) return;
+    if (policy?.mode !== 'finished-file' || policy.evidence !== 'paid' || !policy.placement || !policy.expected?.creator) {
+      throw new Error('Choose the brand’s paid finished-ad placement policy.');
+    }
+    const { form } = renewalPolicyField;
+    for (const key of ['licensee', 'channel', 'territory', 'start', 'endExclusive']) form.elements[key].value = policy.placement[key] ?? '';
+    form.elements.creator.value = policy.expected.creator;
+    setNotice('campaign-status', 'Brand placement loaded. Confirm the scope and enter the agency’s licence cap.');
+  } catch (error) {
+    if (revision === states.campaignRevision) setNotice('campaign-status', error.message, true);
+  }
+});
+
 handleForm('campaign-form', 'campaign-status', async (form) => {
   clearCampaign();
   const revision = states.campaignRevision;
@@ -295,7 +319,8 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   validateLicenceFile(input.file);
   if (source && (await hashCampaignFile(input.file) !== source.assetHash || input.creator !== source.creator ||
       Object.entries(source.request.placement).some(([field, value]) => input[field] !== value) ||
-      input.cap !== source.fixedCap || input.existingTx || input.authorization)) {
+      input.cap !== source.fixedCap || input.existingTx || input.authorization ||
+      input.renewalPolicy || input.renewalAuthorization || input.renewalCard)) {
     throw new Error('The source or placement changed. Return to the campaign revision and verify it again.');
   }
   let covered;
@@ -321,6 +346,13 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
   if (source) brief.termsDigest = source.termsDigest;
+  const policy = await parseEvidenceAttachment(input.renewalPolicy);
+  if (policy) {
+    if (policy.mode !== 'finished-file' || policy.evidence !== 'paid' || !hashIsValid(policy.expected?.termsDigest)) {
+      throw new Error('Choose the brand’s paid finished-ad placement policy.');
+    }
+    brief.termsDigest = policy.expected.termsDigest;
+  }
   const offerIds = source ? [source.offerId] : parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;
@@ -330,12 +362,50 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     setNotice('campaign-status', 'Ask the creator for a matching offer before authorizing payment.', true);
     return;
   }
-  states.campaign = { brief, plan, offerIds, source };
+  let renewal;
+  if (!source) {
+    validateMedia(input.file);
+    if (!policy || !input.renewalAuthorization || !input.renewalCard) {
+      throw new Error('Before funding, provide the brand policy, creator’s signed extension and agency Agent Card.');
+    }
+    const { placement, expected } = policy;
+    if (!expected?.agent || !placement) throw new Error('The brand policy must pin the placement and licensed agency agent.');
+    const authorization = await parseEvidenceAttachment(input.renewalAuthorization);
+    const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runStart));
+    renewal = { policy, authorization, file: input.file, card: input.renewalCard, terms: plan.selected.terms };
+    await validateFinishedOrder(renewal, redeemBy);
+    if (revision !== states.campaignRevision || source !== activeSourceReview) return;
+  }
+  states.campaign = { brief, plan, offerIds, source, renewal };
+  byId('finished-fee-limits').hidden = !renewal;
+  if (renewal) fundForm.elements.buyerTokenId.value = renewal.policy.expected.agent.buyerTokenId;
   const quote = `Offer ${plan.selected.id} currently matches at ${formatCcd(plan.selected.price)}. The mandate authorizes one exact-scope offer up to ${formatCcd(brief.capMicroCcd)}. Network fees are separate.`;
-  byId('decision-summary').textContent = scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
+  byId('decision-summary').textContent = renewal ? `Creator authorization and brand policy match. ${quote}` :
+    scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
   byId('fund-controls').hidden = !purchasesAvailable;
   setNotice('campaign-status', purchasesAvailable ? '' : 'Offer comparison is available. Funding opens on the updated testnet deployment.');
 });
+
+async function validateFinishedOrder({ policy, authorization, file, card, terms }, redeemBy, funding) {
+  const { placement, expected } = policy;
+  const proof = await checkFinishedPurchase({ file, authorization, placement, expected, terms, redeemBy });
+  if (funding) await verifyAgentCardAuthority({
+    blockHash: proof.blockHash, principal: expected.agent.principal, delegate: funding.delegate,
+    buyerTokenId: funding.buyerTokenId, card, expected: expected.agent,
+  });
+}
+
+function supplyFinishedOrder(order) {
+  finishedOrder = order;
+  byId('finished-order-actions').hidden = !order;
+}
+
+const downloadFinishedOrder = byId('download-finished-order');
+downloadFinishedOrder.addEventListener('click', action(downloadFinishedOrder, 'campaign-status', () => {
+  if (!finishedOrder) throw new Error('Review the funding and redemption fees before downloading the renewal order.');
+  download(new Blob([JSON.stringify(finishedOrder, null, 2)], { type: 'application/json' }), 'cleared-renewal-order.json');
+  setNotice('campaign-status', 'Renewal order downloaded. Keep it with the exact MP4 for the named delegate.');
+}));
 
 const coveredButton = byId('download-covered');
 coveredButton.addEventListener('click', action(coveredButton, 'campaign-status', async () => {
@@ -361,33 +431,62 @@ function clearFundingReview() {
 
 fundForm.addEventListener('input', () => {
   clearFundingReview();
+  supplyFinishedOrder(null);
   setNotice('campaign-status');
 });
 
 handleForm('fund-form', 'campaign-status', async (form) => {
   clearFundingReview();
+  supplyFinishedOrder(null);
   if (!purchasesAvailable) throw new Error('Funding requires the updated testnet deployment.');
   const current = states.campaign;
   if (!current) throw new Error('Check the current campaign and offers first.');
-  const { brief, plan, source } = current;
+  const { brief, plan, source, renewal } = current;
   const fundingFields = values(form);
   const revision = fundingRevision;
   const stillCurrent = () => states.campaign === current && fundingRevision === revision;
-  const { account } = await getWallet(source?.agency);
+  const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runStart));
+  let reserve;
+  let feeLimit;
+  if (renewal) {
+    reserve = parseCcd(fundingFields.maxRedemptionFee || '0');
+    feeLimit = parseCcd(fundingFields.maxNetworkFees || '0');
+    if (reserve <= 0n || reserve > feeLimit) throw new Error('Set a positive redemption fee reserve within the total network fee limit.');
+    await validateFinishedOrder(renewal, redeemBy, fundingFields);
+    if (!stillCurrent()) return;
+  }
+  const account = renewal ? renewal.policy.expected.agent.principal : (await getWallet(source?.agency)).account;
   if (!stillCurrent()) return;
-  const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(source ? brief.runStart : brief.runEnd));
   const quote = await buyer.quoteMandateFunding({ account, ...fundingFields, brief, plan, redeemBy });
   if (!stillCurrent()) return;
+  const networkFees = renewal ? BigInt(quote.feeMicroCcd) + reserve : null;
   details('funding-cost', [
     ['Agency account', account],
     ['Agency escrow', formatCcd(quote.capMicroCcd)],
     ['Estimated funding fee', `Up to ${formatCcd(quote.feeMicroCcd)} at current testnet rates`],
-    ['Total funds needed', formatCcd(quote.requiredMicroCcd)],
+    ['Agency funds needed', formatCcd(quote.requiredMicroCcd)],
     ['Available agency funds', formatCcd(quote.availableMicroCcd)],
+    ...(renewal ? [
+      ['Delegate’s redemption fee ceiling', formatCcd(reserve)],
+      ['Total network fees allowed for this order', formatCcd(networkFees)],
+      ['Maximum agency and delegate outlay', formatCcd(BigInt(quote.capMicroCcd) + networkFees)],
+      ['Redeem by (UTC)', new Date(redeemBy).toISOString()],
+    ] : []),
   ]);
   if (!quote.canAfford) {
     setNotice('campaign-status', 'This agency has insufficient test CCD for both escrow and funding fees.', true);
     return;
+  }
+  if (renewal && networkFees > feeLimit) {
+    setNotice('campaign-status', 'Funding and the redemption reserve exceed the approved network fee limit.', true);
+    return;
+  }
+  if (renewal) {
+    const { policy, authorization, card } = renewal;
+    const cardBase64 = btoa(Array.from(new Uint8Array(await card.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
+    if (!stillCurrent()) return;
+    supplyFinishedOrder({ format: 'cleared.finished-purchase/1', policy, authorization, cardBase64,
+      maxRedemptionFeeMicroCcd: reserve.toString() });
   }
   fundingReview = { account, current, fundingFields, stillCurrent, redeemBy, maxFundingFeeMicroCcd: quote.feeMicroCcd };
   approveFunding.hidden = false;
@@ -452,7 +551,12 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
   const outcome = await withWalletAction('campaign', {
     description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent, relatedPurchaseKeys,
   }, (beforeApproval, beforeSend) => buyer.fundMandate({
-    ...useWallet, ...fundingFields, brief, plan, redeemBy, beforeApproval, beforeSend, maxFundingFeeMicroCcd,
+    ...useWallet, ...fundingFields, brief, plan, redeemBy,
+    beforeApproval: async (intent) => {
+      if (current.renewal) await validateFinishedOrder(current.renewal, redeemBy, fundingFields);
+      return beforeApproval(intent);
+    },
+    beforeSend, maxFundingFeeMicroCcd,
   }));
   if (outcome?.status === 'finalized') {
     if (states.mandate?.id === outcome.id && states.mandate.deployment === DEFAULT_DEPLOYMENT.id &&
@@ -516,11 +620,15 @@ async function showMandate(id, deployment) {
     ['Escrow cap', formatCcd(mandate.maxPrice)],
     ['State', mandate.refunded ? 'Refunded' : mandate.redeemedOffer !== null ? `Redeemed · offer ${mandate.redeemedOffer}` : expired ? 'Expired' : 'Open'],
   ]);
-  byId('redeem-button').hidden = !canRedeem;
-  byId('mandate-offer-field').hidden = !canRedeem;
+  const sourceMandate = activeSourceReview?.termsDigest === mandate.terms.termsDigest;
+  byId('redeem-button').hidden = !canRedeem || !sourceMandate;
+  byId('mandate-offer-field').hidden = !canRedeem || !sourceMandate;
   byId('cancel-button').hidden = !isOpen || !deployment.buyerAuthority;
   byId('refund-button').hidden = !isOpen || !expired || deployment.buyerAuthority;
   byId('delegate-handoff').hidden = !canRedeem;
+  byId('delegate-handoff-help').textContent = sourceMandate
+    ? 'The delegate can inspect the source mandate and settle one matching offer with its own signer and fee budget.'
+    : 'For a finished-ad extension, use the verified renewal order and exact MP4. For a source purchase, reopen its campaign revision.';
   byId('mandate-controls').hidden = false;
   setNotice('mandate-status');
 }
@@ -533,9 +641,14 @@ handleForm('mandate-form', 'mandate-status', (form) => {
 
 const copyDelegate = byId('copy-delegate-command');
 copyDelegate.addEventListener('click', action(copyDelegate, 'mandate-status', async () => {
-  if (!states.mandate || byId('delegate-handoff').hidden) throw new Error('Look up an open mandate first.');
-  const offerArguments = (redemptionOfferIds() ?? []).map((id) => ` --offer-id ${id}`).join('');
-  const command = `node scripts/exercise-mandate.mjs --deployment ${states.mandate.deployment} --mandate ${states.mandate.id}${offerArguments}`;
+  const mandate = states.mandate;
+  if (!mandate || byId('delegate-handoff').hidden) throw new Error('Look up an open mandate first.');
+  const reference = `--deployment ${mandate.deployment} --mandate ${mandate.id}`;
+  const sourceMandate = activeSourceReview?.termsDigest === mandate.terms.termsDigest;
+  const offerArguments = sourceMandate ? (redemptionOfferIds() ?? []).map((id) => ` --offer-id ${id}`).join('') : '';
+  const command = sourceMandate
+    ? `node scripts/exercise-mandate.mjs ${reference}${offerArguments}`
+    : `node scripts/exercise-finished-mandate.mjs ${reference} --job cleared-renewal-order.json --file finished.mp4`;
   if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(command);
   else { setNotice('mandate-status', command); return; }
   setNotice('mandate-status', 'Inspection command copied. It reads this mandate without signing.');
@@ -547,13 +660,17 @@ for (const kind of ['redeem', 'refund', 'cancel']) {
     const mandate = states.mandate;
     if (!mandate) throw new Error('Look up the mandate first.');
     const deployment = selectDeployment(mandate.deployment);
+    const source = activeSourceReview;
     if (kind === 'redeem' && (!purchasesAvailable || deployment !== PURCHASE_DEPLOYMENT)) {
       throw new Error('Redemption requires a mandate on the updated testnet deployment.');
+    }
+    if (kind === 'redeem' && source?.termsDigest !== mandate.terms.termsDigest) {
+      throw new Error('Use the verified renewal order with the delegate command for this mandate.');
     }
     const offerText = mandateOfferField.value;
     const offerIds = kind === 'redeem' ? redemptionOfferIds() : undefined;
     const checkSelection = () => {
-      if (states.mandate !== mandate || (kind === 'redeem' && mandateOfferField.value !== offerText)) {
+      if (states.mandate !== mandate || (kind === 'redeem' && (activeSourceReview !== source || mandateOfferField.value !== offerText))) {
         throw new Error('The selected mandate or offers changed. Check them before approving.');
       }
     };
@@ -1418,6 +1535,7 @@ function openSourceReview(source) {
   form.elements.offerIds.value = source.offerId;
   form.elements.offerIds.readOnly = true;
   activeSourceReview = source;
+  byId('finished-purchase-evidence').hidden = true;
   form.dispatchEvent(new Event('input', { bubbles: true }));
   byId('return-to-revision').hidden = false;
   selectView('campaign');
@@ -1511,6 +1629,7 @@ handleForm('source-plan-form', 'source-plan-status', async (form) => {
 
 function resetSourceReview() {
   activeSourceReview = undefined;
+  byId('finished-purchase-evidence').hidden = false;
   const form = byId('campaign-form');
   form.reset();
   form.elements.cap.readOnly = false;
