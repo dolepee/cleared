@@ -323,6 +323,23 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
       input.renewalPolicy || input.renewalAuthorization || input.renewalCard)) {
     throw new Error('The source or placement changed. Return to the campaign revision and verify it again.');
   }
+  const policy = await parseEvidenceAttachment(input.renewalPolicy);
+  if (policy && (policy.mode !== 'finished-file' || policy.evidence !== 'paid' || !hashIsValid(policy.expected?.termsDigest))) {
+    throw new Error('Choose the brand’s paid finished-ad placement policy.');
+  }
+  if (input.existingTx && (policy || input.renewalAuthorization || input.renewalCard)) {
+    validateMedia(input.file);
+    if (!policy || !input.renewalAuthorization || !input.renewalCard) {
+      throw new Error('To reuse this renewal, provide the brand policy, creator’s signed extension and agency Agent Card.');
+    }
+    await checkFinishedRelease({ file: input.file, tx: input.existingTx, authorization: input.renewalAuthorization,
+      card: input.renewalCard, config: policy, requested: input }, {});
+    if (revision !== states.campaignRevision) return;
+    byId('decision-summary').textContent = 'The finalized grant and creator’s signed extension cover the brand’s approved placement.';
+    setNotice('campaign-status', 'Finished-ad renewal verified · 0 CCD in new licence payments.');
+    byId('campaign-status').append(' ', transactionLink(input.existingTx.toLowerCase()));
+    return;
+  }
   let covered;
   let scopeChanged = false;
   try {
@@ -346,13 +363,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
   const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
   if (source) brief.termsDigest = source.termsDigest;
-  const policy = await parseEvidenceAttachment(input.renewalPolicy);
-  if (policy) {
-    if (policy.mode !== 'finished-file' || policy.evidence !== 'paid' || !hashIsValid(policy.expected?.termsDigest)) {
-      throw new Error('Choose the brand’s paid finished-ad placement policy.');
-    }
-    brief.termsDigest = policy.expected.termsDigest;
-  }
+  if (policy) brief.termsDigest = policy.expected.termsDigest;
   const offerIds = source ? [source.offerId] : parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;

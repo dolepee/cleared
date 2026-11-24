@@ -4,7 +4,7 @@ import { verifyFinishedExtension } from './existing-rights.mjs';
 import { ensure, normalizeRightsScope, plainObject, utcDay } from './rights-scope.mjs';
 import { verifyFinishedReleaseAuthority } from './finished-release-authority.mjs';
 
-export async function checkFinishedRelease({ file, tx, evidence, authorization, card, config }, {
+export async function checkFinishedRelease({ file, tx, evidence, authorization, card, config, requested }, {
   verify = verifyEvidence, verifyAuthorization = verifyFinishedExtension, verifyAuthority = verifyFinishedReleaseAuthority,
   now, mode = 'release',
 }) {
@@ -23,6 +23,11 @@ export async function checkFinishedRelease({ file, tx, evidence, authorization, 
 
   const scope = normalizeRightsScope({ ...placement, creator: expected.creator, agreementRef: expected.agreementRef },
     { requireAgreement: true });
+  if (requested !== undefined) {
+    const intended = normalizeRightsScope({ ...requested, agreementRef: expected.agreementRef }, { requireAgreement: true });
+    ensure(Object.keys(scope).every((key) => scope[key] === intended[key]), 'SCOPE_MISMATCH',
+      'The campaign brief differs from the brand’s approved placement or licensor.');
+  }
   ensure(file.size > 0 && file.size <= MAX_RELEASE_FILE_BYTES, 'INVALID_INPUT',
     'Choose a nonempty finished MP4 within the supported size limit.');
   const approval = await parseEvidenceAttachment(evidence);
