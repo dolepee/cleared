@@ -1,0 +1,21 @@
+{
+  "mode": "finished-file",
+  "evidence": "paid",
+  "placement": {
+    "licensee": "North Brisa Discovery Trial",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-12",
+    "endExclusive": "2026-12-19"
+  },
+  "expected": {
+    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
+    "agreementRef": "synthetic-catalogue-discovery-20261124",
+    "termsDigest": "ddbeee21fb761c4481f85d32ae6cfc6578d282a37b68782e165b1f0fb2c54802",
+    "agent": {
+      "principal": "4hVyNr439Eup7Q2ipxjL6TpTkeaRgdTLTTZzMoNsUgByXG3Jyh",
+      "buyerTokenId": "1324",
+      "cardSha256": "21654f1ae8220a1eee25e0a62710aff673c640708cbee01f5da54b435f55685f"
+    }
+  }
+}

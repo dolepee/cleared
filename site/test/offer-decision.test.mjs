@@ -29,6 +29,7 @@ const brief = {
 };
 const paidTerms = await buildTerms(brief, sellerToken, sellerNonce);
 const organicTerms = await buildTerms({ ...brief, channel: 'organic' }, sellerToken, sellerNonce);
+const otherLicenseeTerms = await buildTerms({ ...brief, licensee: '26'.repeat(32) }, sellerToken, sellerNonce);
 const request = { tx, offerIds: ['10', '11'] };
 
 function u64(value) {
@@ -58,7 +59,7 @@ function encodeTerms(terms) {
 
 function fixture({
   comparisonFinalized = true, blockSubstitution = false, pending = false, mandate = {}, offer10 = {}, offer11 = {},
-  agencyOwner = principal, agencyNonce = buyerNonce, currentSellerNonce = sellerNonce,
+  agencyOwner = principal, agencyNonce = buyerNonce, currentSellerNonce = sellerNonce, catalogue = false,
 } = {}) {
   const requests = [];
   const blocks = {
@@ -67,6 +68,9 @@ function fixture({
     [settled]: { parentHash: parent, height: 10n, time: settlementTime },
   };
   const offers = {
+    ...(catalogue && Object.fromEntries(Array.from({ length: 10 }, (_, id) =>
+      [id, { terms: paidTerms, price: 900000n, active: true }]))),
+    ...(catalogue && { '0': { terms: otherLicenseeTerms, price: 100000n, active: true } }),
     '10': { terms: organicTerms, price: 400000n, active: true, ...offer10 },
     '11': { terms: paidTerms, price: 650000n, active: true, ...offer11 },
     '12': { terms: paidTerms, price: 600000n, active: true },
@@ -179,6 +183,22 @@ test('allows an earlier finalized comparison and reports a different reconstruct
   assert.equal(noEligible.selectedOfferId, null);
   assert.equal(noEligible.choices[1].reason, 'creator authority changed');
   assert.equal(noEligible.matches, false);
+});
+
+test('discovers the full finalized catalogue and finds a cheaper eligible offer omitted by a shortlist', async () => {
+  const { client, requests } = fixture({ catalogue: true });
+  const result = await checkOfferDecision({ tx, comparisonBlock: earlier, discover: true }, { client });
+  assert.equal(result.choices.length, 13);
+  assert.equal(result.choices[0].reason, 'different licensee');
+  assert.deepEqual(result.placementOfferIds, result.choices.slice(1).map(({ id }) => id));
+  assert.equal(result.choices.find(({ id }) => id === '10')?.reason, 'wrong channel');
+  assert.ok(result.placementOfferIds.includes('10'));
+  assert.equal(result.grant.offerId, '11');
+  assert.equal(result.selectedOfferId, '12');
+  assert.equal(result.matches, false);
+  assert.ok(requests.filter(([name]) => name === 'cleared.getOffer' || name.startsWith('CIS-8004.'))
+    .every(([, block]) => block === earlier));
+  await assert.rejects(checkOfferDecision({ ...request, discover: true }, { client }), { code: 'INVALID_INPUT' });
 });
 
 test('refuses incomplete shortlists, substituted blocks and unavailable historical state', async () => {

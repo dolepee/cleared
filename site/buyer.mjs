@@ -421,7 +421,7 @@ export function canonicalOfferIds(offerIds) {
   return ids;
 }
 
-async function availableOffers(options, offerIds) {
+export async function availableOffers(options, offerIds) {
   let requested = canonicalOfferIds(offerIds);
   if (requested === undefined) {
     const count = await countRecords(async (id) => (await readOffers([id], options))[0]);
