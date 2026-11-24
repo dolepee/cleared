@@ -801,10 +801,20 @@ window.addEventListener('storage', refreshRecoveries);
 const extensionForm = byId('extension-form');
 const extensionSampleTx = 'd47c0b3bf5836abc7f34e9cd3d066abd9136975a1f35207fee1696374faed2cb';
 const extensionSampleFiles = {
-  file: 'campaign.mp4',
-  policy: 'extension-policy.json',
-  authorization: 'extension-approval.json',
-  card: 'agent-card.json',
+  file: '/examples/testnet-extension/campaign.mp4',
+  policy: '/examples/testnet-extension/extension-policy.json',
+  authorization: '/examples/testnet-extension/extension-approval.json',
+  card: '/examples/testnet-extension/agent-card.json',
+};
+const agentReplayExample = {
+  tx: '210a97d3d23c712afad54fb8704c80522d2e6ab210baa1a3bc6b342adf2003ba',
+  comparisonBlock: 'e439e8f46ab44a41396105e53a07d1e996a9bda51201efd4d35989fca9c7f96e',
+  files: {
+    file: extensionSampleFiles.file,
+    policy: '/examples/testnet-agent-replay/extension-policy.json',
+    authorization: '/examples/testnet-agent-replay/extension-approval.json',
+    card: '/agents/licence-agent-1324-v2.json',
+  },
 };
 let extensionRevision = 0;
 let extensionVideoUrl;
@@ -826,6 +836,21 @@ extensionForm.addEventListener('input', () => {
 });
 
 const extensionSampleButton = byId('load-extension-sample');
+async function loadExtensionFiles(paths, { alterSignature = false } = {}) {
+  return Object.fromEntries(await Promise.all(Object.entries(paths).map(async ([field, path]) => {
+    const response = await fetch(path);
+    if (!response.ok) throw new Error('The testnet example could not be loaded. Try again shortly.');
+    const media = await response.blob();
+    if (field === 'authorization' && alterSignature) {
+      const example = await parseEvidenceAttachment(media);
+      const signature = example.signature['0']['0'];
+      example.signature['0']['0'] = (signature.startsWith('0') ? '1' : '0') + signature.slice(1);
+      return [field, new File([JSON.stringify(example)], 'altered-extension-approval.json', { type: 'application/json' })];
+    }
+    return [field, new File([media], path.split('/').at(-1), { type: media.type })];
+  })));
+}
+
 async function checkExtensionExample({ territory = '', alterSignature = false, followingWeek = false } = {}) {
   const revision = ++extensionRevision;
   clearExtension();
@@ -834,18 +859,7 @@ async function checkExtensionExample({ territory = '', alterSignature = false, f
   let approvedEnd;
   let requestedWindow;
   try {
-    files = Object.fromEntries(await Promise.all(Object.entries(extensionSampleFiles).map(async ([field, name]) => {
-      const response = await fetch(`/examples/testnet-extension/${name}`);
-      if (!response.ok) throw new Error('The testnet example could not be loaded. Try again shortly.');
-      const media = await response.blob();
-      if (field === 'authorization' && alterSignature) {
-        const example = await parseEvidenceAttachment(media);
-        const signature = example.signature['0']['0'];
-        example.signature['0']['0'] = (signature.startsWith('0') ? '1' : '0') + signature.slice(1);
-        return [field, new File([JSON.stringify(example)], 'altered-extension-approval.json', { type: 'application/json' })];
-      }
-      return [field, new File([media], name, { type: media.type })];
-    })));
+    files = await loadExtensionFiles(extensionSampleFiles, { alterSignature });
     const policy = await parseEvidenceAttachment(files.policy);
     approvedEnd = Date.parse(`${policy.placement.endExclusive}T00:00:00Z`);
     if (followingWeek) {
@@ -932,6 +946,58 @@ refuseExtensionWindow.addEventListener('click', action(refuseExtensionWindow, 'e
 const refuseExampleSignature = byId('refuse-extension-signature');
 refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 'extension-status',
   () => checkExtensionExample({ alterSignature: true })));
+
+const agentReplayButton = byId('replay-testnet-decision');
+let agentReplayVideoUrl;
+agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
+  const resultPanel = byId('agent-replay-result');
+  const replayVideo = byId('agent-replay-video');
+  resultPanel.hidden = true;
+  replayVideo.hidden = true;
+  if (agentReplayVideoUrl) {
+    replayVideo.removeAttribute('src');
+    replayVideo.load();
+    URL.revokeObjectURL(agentReplayVideoUrl);
+    agentReplayVideoUrl = undefined;
+  }
+  const { tx, comparisonBlock, files } = agentReplayExample;
+  const [decision, brand] = await Promise.allSettled([
+    checkOfferDecision({ tx, comparisonBlock, discover: true }),
+    loadExtensionFiles(files).then(async ({ policy, ...handoff }) =>
+      checkFinishedRelease({ ...handoff, tx, config: await parseEvidenceAttachment(policy) }, { mode: 'historical' })),
+  ]);
+  if (decision.status === 'rejected') throw decision.reason;
+  const { grant, comparisonTimeMs, capMicroCcd, choices, placementOfferIds, selectedOfferId, matches } = decision.value;
+  const placementOffers = choices.filter(({ id }) => placementOfferIds.includes(id));
+  details('agent-replay-details', [
+    ...(brand.status === 'fulfilled' ? [['Licensee', brand.value.placement.licensee]] : []),
+    ['Requested placement', `${grant.channel} · ${grant.territory}`],
+    ['Requested window (UTC)', `${grant.runStart} to ${grant.runEnd} (exclusive)`],
+    ['Agency spending cap', formatCcd(capMicroCcd)],
+    ['Offers checked on chain', String(choices.length)],
+    ['Offers shown', `${placementOffers.length} for this file, licensee, territory and dates`],
+    ...placementOffers.map(({ id, price, channel, reason }) =>
+      [`Offer ${id}`, `${formatCcd(price)} · ${channel} · ${id === selectedOfferId ? 'selected' : reason}`]),
+    ['Finalized payment', `Offer ${grant.offerId} · ${formatCcd(grant.paidMicroCcd)}`],
+    ['Comparison time (UTC)', new Date(comparisonTimeMs).toISOString()],
+    ['Comparison block', decision.value.comparisonBlock],
+  ]);
+  byId('agent-replay-payment').href = explorer(grant.tx);
+  if (brand.status === 'fulfilled') {
+    setNotice('agent-replay-brand-status', 'Verified the exact MP4, licensor’s signed extension and pinned Agent Card against this payment. The player previews the verified file.');
+    agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
+    replayVideo.src = agentReplayVideoUrl;
+    replayVideo.hidden = false;
+  } else {
+    const error = brand.reason;
+    setNotice('agent-replay-brand-status', error.code ? `${error.code} · ${error.message}` : error.message, true);
+  }
+  resultPanel.hidden = false;
+  setNotice('agent-replay-status', matches
+    ? 'The reconstructed choice matches the finalized purchase.'
+    : 'The reconstructed decision differs from the finalized purchase.', !matches);
+}));
+agentReplayButton.disabled = false;
 
 function clearRelease() {
   states.release = null;

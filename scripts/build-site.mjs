@@ -19,6 +19,8 @@ const assets = {
   'examples/testnet-extension/extension-policy.json': 'examples/testnet-extension/extension-policy.json',
   'examples/testnet-extension/extension-approval.json': 'examples/testnet-extension/extension-approval.json',
   'examples/testnet-extension/agent-card.json': 'examples/testnet-extension/agent-card.json',
+  'examples/testnet-agent-replay/extension-policy.json': 'examples/testnet-agent-replay/extension-policy.json',
+  'examples/testnet-agent-replay/extension-approval.json': 'examples/testnet-agent-replay/extension-approval.json',
   'site/agents/licence-agent-1324-v1.json': 'agents/licence-agent-1324-v1.json',
   'site/agents/licence-agent-1324-v2.json': 'agents/licence-agent-1324-v2.json',
   'docs/MAINNET.md': 'mainnet-plan.txt',
@@ -36,6 +38,7 @@ await mkdir(paths('build/site/workspace/'), { recursive: true });
 await mkdir(paths('build/site/assets/'), { recursive: true });
 await mkdir(paths('build/site/licenses/'), { recursive: true });
 await mkdir(paths('build/site/examples/testnet-extension/'), { recursive: true });
+await mkdir(paths('build/site/examples/testnet-agent-replay/'), { recursive: true });
 await mkdir(paths('build/site/agents/'), { recursive: true });
 await Promise.all(Object.entries(assets).map(([from, to]) => cp(paths(from), paths(`build/site/${to}`))));
 await writeFile(paths('build/site/404.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found — Cleared</title><p>Page not found. <a href="/">Return to Cleared</a>.</p></html>\n');
