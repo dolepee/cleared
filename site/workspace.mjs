@@ -826,10 +826,10 @@ extensionForm.addEventListener('input', () => {
 });
 
 const extensionSampleButton = byId('load-extension-sample');
-async function checkExtensionExample({ territory = '', alterSignature = false } = {}) {
+async function checkExtensionExample({ territory = '', alterSignature = false, followingWeek = false } = {}) {
   const revision = ++extensionRevision;
   clearExtension();
-  const files = await Promise.all(Object.entries(extensionSampleFiles).map(async ([field, name]) => {
+  const files = Object.fromEntries(await Promise.all(Object.entries(extensionSampleFiles).map(async ([field, name]) => {
     const response = await fetch(`/examples/testnet-extension/${name}`);
     if (!response.ok) throw new Error('The testnet example could not be loaded. Try again shortly.');
     const media = await response.blob();
@@ -840,18 +840,24 @@ async function checkExtensionExample({ territory = '', alterSignature = false } 
       return [field, new File([JSON.stringify(example)], 'altered-extension-approval.json', { type: 'application/json' })];
     }
     return [field, new File([media], name, { type: media.type })];
-  }));
-  const policy = await parseEvidenceAttachment(files.find(([field]) => field === 'policy')[1]);
+  })));
+  const policy = await parseEvidenceAttachment(files.policy);
+  const approvedEnd = Date.parse(`${policy.placement.endExclusive}T00:00:00Z`);
+  if (followingWeek) {
+    const approvedStart = Date.parse(`${policy.placement.start}T00:00:00Z`);
+    policy.placement.start = policy.placement.endExclusive;
+    policy.placement.endExclusive = new Date(approvedEnd + (approvedEnd - approvedStart)).toISOString().slice(0, 10);
+    files.policy = new File([JSON.stringify(policy)], 'following-week-policy.json', { type: 'application/json' });
+  }
   if (revision !== extensionRevision) return;
-  for (const [field, file] of files) {
+  for (const [field, file] of Object.entries(files)) {
     const transfer = new DataTransfer();
     transfer.items.add(file);
     extensionForm.elements[field].files = transfer.files;
   }
   extensionForm.elements.tx.value = extensionSampleTx;
   extensionForm.elements.territory.value = territory;
-  extensionForm.elements.verificationMode.value =
-    Date.now() >= Date.parse(`${policy.placement.endExclusive}T00:00:00Z`) ? 'historical' : 'release';
+  extensionForm.elements.verificationMode.value = Date.now() >= approvedEnd ? 'historical' : 'release';
   extensionForm.dispatchEvent(new Event('input', { bubbles: true }));
   byId('extension-sample-schedule').hidden = false;
   setNotice('extension-status', 'Verifying the synthetic handoff…');
@@ -908,6 +914,9 @@ extensionForm.querySelector('button[type="submit"]').disabled = false;
 const refuseExtensionSample = byId('refuse-extension-sample');
 refuseExtensionSample.addEventListener('click', action(refuseExtensionSample, 'extension-status',
   () => checkExtensionExample({ territory: 'EU' })));
+const refuseExtensionWindow = byId('refuse-extension-window');
+refuseExtensionWindow.addEventListener('click', action(refuseExtensionWindow, 'extension-status',
+  () => checkExtensionExample({ followingWeek: true })));
 const refuseExampleSignature = byId('refuse-extension-signature');
 refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 'extension-status',
   () => checkExtensionExample({ alterSignature: true })));
