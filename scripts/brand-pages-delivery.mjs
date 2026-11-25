@@ -14,7 +14,20 @@ function midnight(date) {
   return time;
 }
 
-function playbackPage({ status, phase, territory, channel, simulatedAt, clockMode, tx }) {
+export function projectedCutoffAt(cutover, clockRate) {
+  const projected = cutover === null ? null : Date.parse(cutover);
+  if (cutover !== null && (typeof cutover !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(cutover) ||
+      !Number.isFinite(projected) || asIso(projected) !== cutover.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'))) {
+    throw new TypeError('Invalid projected UTC cutoff.');
+  }
+  if (!Number.isSafeInteger(clockRate) || clockRate < 1 || clockRate > 86_400 || (cutover === null && clockRate !== 1)) {
+    throw new TypeError('Invalid synthetic delivery clock rate.');
+  }
+  return projected;
+}
+
+function playbackPage({ status, phase, territory, channel, simulatedAt, clockMode, tx, publicPath }) {
   const labels = { scheduled: 'Scheduled', baseline: 'Original window active',
     extension: 'Extension active', expired: 'Release expired' };
   return `<!doctype html>
@@ -34,14 +47,14 @@ function playbackPage({ status, phase, territory, channel, simulatedAt, clockMod
     <h1>Cleared brand release test</h1>
     <p>${labels[phase]} · ${escapeText(territory)} ${escapeText(channel)}</p>
     <p>${clockMode === 'real-utc' ? 'Release time' : 'Simulated release time'} <time datetime="${simulatedAt}">${simulatedAt}</time></p>
-    ${status === 'active' ? '<video controls playsinline preload="metadata" aria-label="Approved test ad" src="/campaign.mp4"></video>' : ''}
-    <p><a href="/status">Read the release status</a>${tx ? ` · <a href="https://ccdexplorer.io/testnet/transaction/${tx}">Check the Concordium grant</a>` : ''}</p>
+    ${status === 'active' ? `<video controls playsinline preload="metadata" aria-label="Approved test ad" src="${publicPath}/campaign.mp4"></video>` : ''}
+    <p><a href="${publicPath}/status">Read the release status</a>${tx ? ` · <a href="https://ccdexplorer.io/testnet/transaction/${tx}">Check the Concordium grant</a>` : ''}</p>
   </main>
 </body>
 </html>`;
 }
 
-export function createBrandDelivery({ release, asset, readAsset, cutover = null, clockRate = 1, now = Date.now }) {
+export function createBrandDelivery({ release, asset, readAsset, cutover = null, clockRate = 1, now = Date.now, publicPath = '' }) {
   // The build checks the bytes against the brand verifier's stored fingerprint.
   const { commit, sha256, tx, start, originalEnd, endExclusive, territory, channel } = release;
   const startAt = midnight(start);
@@ -54,13 +67,9 @@ export function createBrandDelivery({ release, asset, readAsset, cutover = null,
     throw new TypeError('Invalid verified release snapshot.');
   }
 
-  const wallClockCutover = cutover === null ? originalEndAt : Date.parse(cutover);
-  if (cutover !== null && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(cutover) ||
-      !Number.isFinite(wallClockCutover) || asIso(wallClockCutover) !== cutover.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'))) {
-    throw new TypeError('Invalid projected UTC cutoff.');
-  }
-  if (!Number.isSafeInteger(clockRate) || clockRate < 1 || clockRate > 86_400 || (cutover === null && clockRate !== 1)) {
-    throw new TypeError('Invalid synthetic delivery clock rate.');
+  const wallClockCutover = projectedCutoffAt(cutover, clockRate) ?? originalEndAt;
+  if (publicPath !== '' && !/^\/campaigns\/[a-z0-9-]{3,48}$/.test(publicPath)) {
+    throw new TypeError('Invalid campaign route.');
   }
   const clockMode = cutover === null ? 'real-utc' : clockRate === 1 ? 'synthetic-utc-offset' : 'synthetic-utc-accelerated';
   const etag = `"${sha256}"`;
@@ -99,7 +108,7 @@ export function createBrandDelivery({ release, asset, readAsset, cutover = null,
     if (!media) {
       headers.set('Content-Type', 'text/html; charset=utf-8');
       headers.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
-      return new Response(playbackPage({ status, phase, simulatedAt, clockMode, territory, channel, tx }), { headers });
+      return new Response(playbackPage({ status, phase, territory, channel, tx, simulatedAt, clockMode, publicPath }), { headers });
     }
     if (status !== 'active') return new Response(null, { status: 404, headers });
 

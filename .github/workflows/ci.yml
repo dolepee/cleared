@@ -98,3 +98,4 @@ jobs:
       - run: npm ci
       - run: npm run test:site
       - run: npm run build:site
+      - run: node scripts/build-hosted-brand.mjs
