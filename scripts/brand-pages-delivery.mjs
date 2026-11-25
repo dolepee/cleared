@@ -56,14 +56,15 @@ function playbackPage({ status, phase, territory, channel, simulatedAt, clockMod
 
 export function createBrandDelivery({ release, asset, readAsset, cutover = null, clockRate = 1, now = Date.now, publicPath = '' }) {
   // The build checks the bytes against the brand verifier's stored fingerprint.
-  const { commit, sha256, tx, start, originalEnd, endExclusive, territory, channel } = release;
+  const { commit, sha256, tx, start, originalEnd, endExclusive, territory, channel, renewalPolicySha256 } = release;
   const startAt = midnight(start);
   const originalEndAt = midnight(originalEnd);
   const endAt = midnight(endExclusive);
   const validGrant = originalEndAt === endAt ? tx === null : hex(tx, 64);
   if (startAt >= originalEndAt || originalEndAt > endAt ||
       (!(asset instanceof Uint8Array && asset.length > 0) && typeof readAsset !== 'function') ||
-      !hex(commit, 40) || !hex(sha256, 64) || !validGrant || !scopeField(territory) || !scopeField(channel)) {
+      !hex(commit, 40) || !hex(sha256, 64) || !validGrant || !scopeField(territory) || !scopeField(channel) ||
+      (renewalPolicySha256 !== undefined && !hex(renewalPolicySha256, 64))) {
     throw new TypeError('Invalid verified release snapshot.');
   }
 
@@ -75,6 +76,7 @@ export function createBrandDelivery({ release, asset, readAsset, cutover = null,
   const etag = `"${sha256}"`;
   const statusDetails = { clockMode, commit, sha256, tx, start, originalEnd, endExclusive, territory, channel,
     wallClockCutover: asIso(wallClockCutover), wallClockExpiry: asIso(wallClockCutover + Math.ceil((endAt - originalEndAt) / clockRate)),
+    ...(renewalPolicySha256 !== undefined && { renewalPolicySha256 }),
     ...(clockRate !== 1 && { clockRate }) };
 
   return (request) => {
@@ -103,6 +105,7 @@ export function createBrandDelivery({ release, asset, readAsset, cutover = null,
     headers.set('X-Cleared-Channel', encodeURIComponent(channel));
 
     if (url.pathname === '/status') {
+      if (publicPath) headers.set('Access-Control-Allow-Origin', '*');
       return Response.json({ status, phase, simulatedAt, ...statusDetails }, { headers });
     }
     if (!media) {

@@ -109,8 +109,11 @@ export function createHostedBrand({ fixture, storage, readFile, readCard, checkB
     }
     const record = await readRecord();
     if (!record) return new Response(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+    const renewalPolicySha256 = publicPath && url.pathname === '/status'
+      ? await sha256Hex(new TextEncoder().encode(JSON.stringify(renewalPolicy))) : undefined;
     const release = { commit, sha256: assetHash, tx: record.tx, start: baseline.start, originalEnd: baseline.endExclusive,
-      endExclusive: record.tx ? next.endExclusive : baseline.endExclusive, channel: baseline.channel, territory: baseline.territory };
+      endExclusive: record.tx ? next.endExclusive : baseline.endExclusive, channel: baseline.channel,
+      territory: baseline.territory, renewalPolicySha256 };
     return createBrandDelivery({ release, cutover, clockRate, now, publicPath,
       readAsset: async () => (await verifiedAsset()).bytes })(request);
   }

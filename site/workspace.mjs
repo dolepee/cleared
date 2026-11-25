@@ -17,6 +17,7 @@ import { mountRegistrySetup } from './registry-setup-ui.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
+import { checkRenewalPublisher, readRenewalRequest } from './renewal-request.mjs';
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -29,9 +30,13 @@ const hashIsValid = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.tes
 const journal = () => createApprovalJournal(localStorage);
 const fundForm = byId('fund-form');
 const approveFunding = byId('approve-funding');
+const campaignForm = byId('campaign-form');
+const renewalRequestField = byId('renewal-request-file');
+const renewalRequestRelease = byId('renewal-request-release');
 let fundingReview;
 let fundingRevision = 0;
 let finishedOrder;
+let importedRenewalRequest;
 
 const views = ['extension', 'campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
@@ -285,13 +290,60 @@ function clearCampaign() {
   byId('decision-summary').textContent = 'Check the brief to see which offer matches the file, location, dates and budget.';
 }
 
-byId('campaign-form').addEventListener('input', () => {
+function showRenewalRequest() {
+  byId('renewal-request-controls').hidden = Boolean(activeSourceReview);
+  byId('renewal-request-actions').hidden = !renewalRequestField.files[0];
+  byId('finished-purchase-evidence').hidden = Boolean(importedRenewalRequest || activeSourceReview);
+  renewalRequestRelease.hidden = !importedRenewalRequest;
+  if (importedRenewalRequest) renewalRequestRelease.href = importedRenewalRequest.request.releaseUrl;
+  else renewalRequestRelease.removeAttribute('href');
+}
+
+const requestLoaded = 'Brand placement loaded. Add the exact MP4 and the agency’s licence cap.';
+campaignForm.addEventListener('input', () => {
   states.campaignRevision += 1;
   clearCampaign();
   setNotice('campaign-status');
+  if (importedRenewalRequest?.file !== renewalRequestField.files[0]) importedRenewalRequest = undefined;
+  showRenewalRequest();
+  if (!renewalRequestField.files[0] || importedRenewalRequest) {
+    renewalRequestField.removeAttribute('aria-invalid');
+    const message = importedRenewalRequest ? requestLoaded : '';
+    if (byId('renewal-request-status').textContent !== message) setNotice('renewal-request-status', message);
+  }
 });
 
-const renewalPolicyField = byId('campaign-form').elements.renewalPolicy;
+renewalRequestField.addEventListener('change', async () => {
+  const file = renewalRequestField.files[0];
+  campaignForm.dispatchEvent(new Event('input', { bubbles: true }));
+  if (!file || activeSourceReview) return;
+  renewalRequestField.removeAttribute('aria-invalid');
+  setNotice('renewal-request-status', 'Reading the brand renewal request…');
+  try {
+    const request = await readRenewalRequest(file);
+    if (renewalRequestField.files[0] !== file || activeSourceReview) return;
+    for (const key of ['creator', 'licensee', 'channel', 'territory', 'start', 'endExclusive']) {
+      campaignForm.elements[key].value = request.scope[key];
+    }
+    for (const key of ['existingTx', 'authorization', 'agreementRef', 'renewalPolicy', 'renewalAuthorization', 'renewalCard', 'offerIds']) {
+      campaignForm.elements[key].value = '';
+    }
+    importedRenewalRequest = { file, request };
+    campaignForm.dispatchEvent(new Event('input', { bubbles: true }));
+  } catch (error) {
+    if (renewalRequestField.files[0] !== file || activeSourceReview) return;
+    renewalRequestField.setAttribute('aria-invalid', 'true');
+    setNotice('renewal-request-status', error.message, true);
+  }
+});
+
+byId('clear-renewal-request').addEventListener('click', () => {
+  renewalRequestField.value = '';
+  campaignForm.dispatchEvent(new Event('input', { bubbles: true }));
+  renewalRequestField.focus();
+});
+
+const renewalPolicyField = campaignForm.elements.renewalPolicy;
 renewalPolicyField.addEventListener('change', async () => {
   const file = renewalPolicyField.files[0];
   if (!file || activeSourceReview) return;
@@ -316,28 +368,53 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   const revision = states.campaignRevision;
   const input = values(form);
   const source = activeSourceReview;
+  const request = importedRenewalRequest?.request;
+  if (input.renewalRequest && importedRenewalRequest?.file !== input.renewalRequest) {
+    throw new Error('Import a readable brand renewal request or clear the selected file.');
+  }
   validateLicenceFile(input.file);
   if (source && (await hashCampaignFile(input.file) !== source.assetHash || input.creator !== source.creator ||
       Object.entries(source.request.placement).some(([field, value]) => input[field] !== value) ||
       input.cap !== source.fixedCap || input.existingTx || input.authorization ||
-      input.renewalPolicy || input.renewalAuthorization || input.renewalCard)) {
+      input.renewalPolicy || input.renewalAuthorization || input.renewalCard || request)) {
     throw new Error('The source or placement changed. Return to the campaign revision and verify it again.');
   }
-  const policy = await parseEvidenceAttachment(input.renewalPolicy);
+  const policy = request?.policy ?? await parseEvidenceAttachment(input.renewalPolicy);
   if (policy && (policy.mode !== 'finished-file' || policy.evidence !== 'paid' || !hashIsValid(policy.expected?.termsDigest))) {
     throw new Error('Choose the brand’s paid finished-ad placement policy.');
   }
-  if (input.existingTx && (policy || input.renewalAuthorization || input.renewalCard)) {
+  const card = request?.card ?? input.renewalCard;
+  const authorization = request ? new Blob([JSON.stringify(request.authorization)], { type: 'application/json' }) : input.renewalAuthorization;
+  let assetHash;
+  let publisher;
+  if (request) {
     validateMedia(input.file);
-    if (!policy || !input.renewalAuthorization || !input.renewalCard) {
+    if (input.existingTx || input.authorization) throw new Error('Clear other evidence to use the brand’s renewal request.');
+    setNotice('renewal-request-status', 'Checking the approved ad and placement against the brand publisher…');
+    try {
+      assetHash = await sha256Hex(await input.file.arrayBuffer());
+      publisher = await checkRenewalPublisher(request, { scope: input, assetHash });
+    } catch (error) {
+      if (revision !== states.campaignRevision) return;
+      setNotice('renewal-request-status');
+      throw error;
+    }
+    if (revision !== states.campaignRevision) return;
+    setNotice('renewal-request-status', publisher.tx ? 'The brand publisher reports a grant. Verifying it on Concordium…' :
+      'Brand publisher checked. It is waiting for a matching finalized grant.');
+  }
+  const existingTx = publisher?.tx ?? input.existingTx;
+  if (existingTx && (policy || authorization || card)) {
+    validateMedia(input.file);
+    if (!policy || !authorization || !card) {
       throw new Error('To reuse this renewal, provide the brand policy, creator’s signed extension and agency Agent Card.');
     }
-    await checkFinishedRelease({ file: input.file, tx: input.existingTx, authorization: input.renewalAuthorization,
-      card: input.renewalCard, config: policy, requested: input }, {});
+    await checkFinishedRelease({ file: input.file, tx: existingTx, authorization, card, config: policy, requested: input }, {});
     if (revision !== states.campaignRevision) return;
+    if (request) setNotice('renewal-request-status', 'The brand publisher applied the verified grant.');
     byId('decision-summary').textContent = 'The finalized grant and creator’s signed extension cover the brand’s approved placement.';
     setNotice('campaign-status', 'Finished-ad renewal verified · 0 CCD in new licence payments.');
-    byId('campaign-status').append(' ', transactionLink(input.existingTx.toLowerCase()));
+    byId('campaign-status').append(' ', transactionLink(existingTx.toLowerCase()));
     return;
   }
   let covered;
@@ -361,7 +438,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   if (!input.cap) throw new Error(scopeChanged
     ? 'The supplied evidence does not cover this file and scope. Set a cap to compare new offers.'
     : 'Set a cap to look for a new licence, or supply evidence of existing rights.');
-  const brief = await validateBrief({ ...input, assetHash: await sha256Hex(await input.file.arrayBuffer()) });
+  const brief = await validateBrief({ ...input, assetHash: assetHash ?? await sha256Hex(await input.file.arrayBuffer()) });
   if (source) brief.termsDigest = source.termsDigest;
   if (policy) brief.termsDigest = policy.expected.termsDigest;
   const offerIds = source ? [source.offerId] : parseOfferIds(input.offerIds);
@@ -376,14 +453,14 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   let renewal;
   if (!source) {
     validateMedia(input.file);
-    if (!policy || !input.renewalAuthorization || !input.renewalCard) {
+    if (!policy || !authorization || !card) {
       throw new Error('Before funding, provide the brand policy, creator’s signed extension and agency Agent Card.');
     }
     const { placement, expected } = policy;
     if (!expected?.agent || !placement) throw new Error('The brand policy must pin the placement and licensed agency agent.');
-    const authorization = await parseEvidenceAttachment(input.renewalAuthorization);
+    const signed = request?.authorization ?? await parseEvidenceAttachment(authorization);
     const redeemBy = Math.min(Date.now() + hours, Number(plan.selected.expiry), Number(brief.runStart));
-    renewal = { policy, authorization, file: input.file, card: input.renewalCard, terms: plan.selected.terms };
+    renewal = { policy, authorization: signed, file: input.file, card, terms: plan.selected.terms, request };
     await validateFinishedOrder(renewal, redeemBy);
     if (revision !== states.campaignRevision || source !== activeSourceReview) return;
   }
@@ -397,8 +474,12 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   setNotice('campaign-status', purchasesAvailable ? '' : 'Offer comparison is available. Funding opens on the updated testnet deployment.');
 });
 
-async function validateFinishedOrder({ policy, authorization, file, card, terms }, redeemBy, funding) {
+async function validateFinishedOrder({ policy, authorization, file, card, terms, request }, redeemBy, funding) {
   const { placement, expected } = policy;
+  if (request && funding) {
+    const publisher = await checkRenewalPublisher(request, { scope: { ...placement, creator: expected.creator }, assetHash: terms.assetHash });
+    if (publisher.tx) throw new Error('The brand has already applied a grant. Check rights again before funding.');
+  }
   const proof = await checkFinishedPurchase({ file, authorization, placement, expected, terms, redeemBy });
   if (funding) await verifyAgentCardAuthority({
     blockHash: proof.blockHash, principal: expected.agent.principal, delegate: funding.delegate,
