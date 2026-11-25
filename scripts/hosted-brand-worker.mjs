@@ -8,7 +8,10 @@ import { reconcileFinishedRenewal } from '../site/brand-reconcile.mjs';
 import { TESTNET_NODE } from '../site/chain.mjs';
 import { checkFinishedRelease } from '../site/check-finished-release.mjs';
 import { verifyEvidence } from '../site/release-evidence.mjs';
+import { verifyFinishedExtensionTerms } from '../site/existing-rights.mjs';
 import { createHostedBrand } from './hosted-brand.mjs';
+import { CAMPAIGN_SLUG, createHostedCampaign } from './hosted-brand-campaign.mjs';
+import { setupPage, setupScript } from './hosted-brand-setup.mjs';
 
 const operators = new Map([
   ['/operator/initialize', 'initialize'],
@@ -17,7 +20,12 @@ const operators = new Map([
 const publicPaths = new Set(['/', '/status', '/campaign.mp4']);
 const noStore = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Robots-Tag': 'noindex, nofollow' };
 const response = (value, status) => Response.json(value, { status, headers: noStore });
+const notFound = () => new Response(null, { status: 404, headers: noStore });
+const methodNotAllowed = (allow) => new Response(null, { status: 405, headers: { ...noStore, Allow: allow } });
 const encoder = new TextEncoder();
+const campaignSetupPath = /^\/operator\/campaigns\/([^/]+)$/;
+const campaignDeliveryPath = /^\/campaigns\/([^/]+)(\/|\/status|\/campaign\.mp4)?$/;
+const maxSetupBytes = 18 * 1024 * 1024;
 
 function readClient() {
   const { protocol, hostname, port } = new URL(TESTNET_NODE);
@@ -47,6 +55,48 @@ function slot(env) {
   return env.BRAND_SLOT.get(env.BRAND_SLOT.idFromName('finished-ad'));
 }
 
+function checkBaseline(input, options) {
+  const client = readClient();
+  return checkFinishedRelease(input, { ...options, verify: (proof, scope) => verifyEvidence(proof, { ...scope, client }) });
+}
+
+const checkRenewal = (input, options) => reconcileFinishedRenewal(input, { ...options, client: readClient() });
+
+function requestError(error) {
+  const code = error?.code ?? 'BRAND_UNAVAILABLE';
+  if (code === 'RENEWAL_NOT_SETTLED') return response({ code }, 202);
+  if (['RENEWAL_CUTOFF_PASSED', 'BASELINE_NOT_INITIALIZED', 'RENEWAL_CONFLICT', 'BRAND_POLICY_CHANGED'].includes(code)) {
+    return response({ code }, 409);
+  }
+  if (code === 'SETUP_TOO_LARGE') return response({ code }, 413);
+  const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE'].includes(code);
+  return response({ code }, unavailable ? 503 : 422);
+}
+
+async function setupForm(request) {
+  const type = request.headers.get('Content-Type') ?? '';
+  if (!request.body || !/^multipart\/form-data\s*;/i.test(type)) {
+    throw Object.assign(new Error('Expected campaign files.'), { code: 'INVALID_SETUP_FORM' });
+  }
+  const advertisedLength = Number(request.headers.get('Content-Length'));
+  let received = 0;
+  if (advertisedLength <= maxSetupBytes) {
+    const bounded = request.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > maxSetupBytes) throw new Error('Campaign setup exceeds the upload limit.');
+        controller.enqueue(chunk);
+      },
+    }));
+    try {
+      return await new Response(bounded, { headers: { 'Content-Type': type } }).formData();
+    } catch (error) {
+      if (received <= maxSetupBytes) throw Object.assign(error, { code: 'INVALID_SETUP_FORM' });
+    }
+  }
+  throw Object.assign(new Error('Campaign setup exceeds the upload limit.'), { code: 'SETUP_TOO_LARGE' });
+}
+
 async function hasBody(request) {
   if (!request.body) return false;
   const reader = request.body.getReader();
@@ -70,11 +120,7 @@ export class BrandSlot extends DurableObject {
     this.brand = createHostedBrand({
       fixture: { commit: env.BRAND_SOURCE_COMMIT, baselinePolicy, baselineApproval, renewalPolicy, renewalAuthorization },
       storage: ctx.storage, readFile: () => read('private-campaign.mp4'), readCard: () => read('private-agent-card.json'),
-      checkBaseline: (input, options) => {
-        const client = readClient();
-        return checkFinishedRelease(input, { ...options, verify: (proof, scope) => verifyEvidence(proof, { ...scope, client }) });
-      },
-      checkRenewal: (input, options) => reconcileFinishedRenewal(input, { ...options, client: readClient() }),
+      checkBaseline, checkRenewal,
       cutover: env.BRAND_TEST_CUTOVER ?? null, clockRate: Number(env.BRAND_TEST_CLOCK_RATE ?? 1),
     });
   }
@@ -85,29 +131,87 @@ export class BrandSlot extends DurableObject {
       if (action) return response(await this.brand[action](), 200);
       return await this.brand.fetch(request);
     } catch (error) {
-      const code = error?.code ?? 'BRAND_UNAVAILABLE';
       if (!action) return new Response(null, { status: 503, headers: noStore });
-      if (code === 'RENEWAL_NOT_SETTLED') return response({ code }, 202);
-      if (['RENEWAL_CUTOFF_PASSED', 'BASELINE_NOT_INITIALIZED', 'RENEWAL_CONFLICT', 'BRAND_POLICY_CHANGED'].includes(code)) {
-        return response({ code }, 409);
-      }
-      const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE'].includes(code);
-      return response({ code }, unavailable ? 503 : 422);
+      return requestError(error);
     }
+  }
+}
+
+export class BrandCampaign extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    const slug = ctx.id.name;
+    const testClocks = env.BRAND_CAMPAIGN_TEST_CLOCKS;
+    const clocks = testClocks === undefined ? {} : JSON.parse(testClocks);
+    const clock = Object.hasOwn(clocks, slug) ? clocks[slug] : null;
+    this.campaign = createHostedCampaign({ storage: ctx.storage, commit: env.BRAND_SOURCE_COMMIT, slug,
+      cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline, checkRenewal,
+      checkAuthorization: (input) => verifyFinishedExtensionTerms(input, { client: readClient() }) });
+  }
+
+  async fetch(request) {
+    const setup = new URL(request.url).pathname === '/setup';
+    try {
+      if (setup) {
+        const campaign = this.ctx.id.name;
+        const result = await this.campaign.setup(await setupForm(request));
+        return response({ campaign, path: `/campaigns/${campaign}/`, ...result }, 200);
+      }
+      return await this.campaign.fetch(request);
+    } catch (error) {
+      return setup ? requestError(error) : new Response(null, { status: 503, headers: noStore });
+    }
+  }
+
+  async alarm() {
+    const result = await this.campaign.alarm();
+    if (result?.committed) console.log('Campaign renewal applied', { campaign: this.ctx.id.name, tx: result.tx });
+    else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
   }
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.href.includes('?')) return new Response(null, { status: 404, headers: noStore });
+    if (url.href.includes('?')) return notFound();
+    if (url.pathname === '/brand-setup/' || url.pathname === '/brand-setup/app.js') {
+      if (request.method !== 'GET') return methodNotAllowed('GET');
+      return url.pathname.endsWith('/app.js') ? setupScript() : setupPage();
+    }
+    const setup = campaignSetupPath.exec(url.pathname);
+    if (setup && CAMPAIGN_SLUG.test(setup[1])) {
+      if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return notFound();
+      if (request.method !== 'POST') return methodNotAllowed('POST');
+      return env.BRAND_CAMPAIGN.getByName(setup[1]).fetch(new Request('https://brand.internal/setup', {
+        method: 'POST', body: request.body, headers: {
+          'Content-Type': request.headers.get('Content-Type') ?? '',
+          ...(request.headers.has('Content-Length') && { 'Content-Length': request.headers.get('Content-Length') }),
+        },
+      }));
+    }
+    const delivery = campaignDeliveryPath.exec(url.pathname);
+    if (delivery && CAMPAIGN_SLUG.test(delivery[1])) {
+      const [, slug, path] = delivery;
+      if (!path) {
+        if (request.method !== 'GET') return methodNotAllowed('GET');
+        return new Response(null, { status: 308, headers: { ...noStore, Location: `/campaigns/${slug}/` } });
+      }
+      const allow = path === '/campaign.mp4' ? 'GET, HEAD' : 'GET';
+      if (request.method !== 'GET' && !(path === '/campaign.mp4' && request.method === 'HEAD')) return methodNotAllowed(allow);
+      const headers = new Headers();
+      for (const name of ['Range', 'If-Range']) {
+        const value = request.headers.get(name);
+        if (value !== null) headers.set(name, value);
+      }
+      return env.BRAND_CAMPAIGN.getByName(slug).fetch(new Request(`https://brand.internal${path}`, { method: request.method, headers }));
+    }
     if (operators.has(url.pathname)) {
-      if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return new Response(null, { status: 404, headers: noStore });
-      if (request.method !== 'POST') return new Response(null, { status: 405, headers: { ...noStore, Allow: 'POST' } });
+      if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return notFound();
+      if (request.method !== 'POST') return methodNotAllowed('POST');
       if (await hasBody(request)) return response({ code: 'OPERATOR_BODY_UNSUPPORTED' }, 400);
       return slot(env).fetch(new Request(`https://brand.internal${url.pathname}`, { method: 'POST' }));
     }
-    if (!publicPaths.has(url.pathname)) return new Response(null, { status: 404, headers: noStore });
+    if (!publicPaths.has(url.pathname)) return notFound();
     return slot(env).fetch(request);
   },
   async scheduled(_controller, env) {

@@ -169,6 +169,14 @@ Run `node scripts/build-hosted-brand.mjs` to check the pinned fixtures and build
 
 For an isolated synthetic timing test set `BRAND_TEST_CUTOVER` to an ISO UTC time and `BRAND_TEST_CLOCK_RATE` to an integer clock speed. Public status shows the projected clock and expiry. Use the normal calendar by leaving both unset. These controls are deployment configuration for the synthetic trial. A playback request cannot change either value.
 
+### Set up another campaign from the brand workspace
+
+Open `/brand-setup/` on the brand's own Worker and enter the operator key. Choose a new campaign slug, the approved finished MP4, the brand's baseline and renewal policies, the corresponding signed creator permissions, and the pinned agency Agent Card. Setup checks the exact file and signed permissions before opening the slot. The policies, signatures, Agent Card, and upload are private. The finished ad is served at `/campaigns/<slug>/campaign.mp4` during its approved release windows. Use publicly shareable synthetic media on test hosts.
+
+Each campaign stores its own baseline and runs a scheduled grant lookup. View `/campaigns/<slug>/status` for the current window and the finalized grant, if any. The original window stays in effect while a qualifying grant is absent. A public request can read release state and media. Setup requires the operator credential and a new slug.
+
+Use the real UTC calendar for ordinary campaigns. A validation deployment can set `BRAND_CAMPAIGN_TEST_CLOCKS` to a JSON object that maps named synthetic slugs to `{ "cutover": "<UTC instant>", "rate": 2400 }`. The projected time is visible in the status and page, and the projection applies only to those slots.
+
 ### Run a revision job
 
 In **Campaign revisions**, price the missing permissions, enter the agency funding account, and select **Download agent work order**. The work order records the revised cut, expected agreements, offers and licence ceiling. The originals stay with the participants and travel through a channel the agency and delegate are permitted to use.

@@ -14,7 +14,13 @@
     "run_worker_first": true
   },
   "durable_objects": {
-    "bindings": [{ "name": "BRAND_SLOT", "class_name": "BrandSlot" }]
+    "bindings": [
+      { "name": "BRAND_SLOT", "class_name": "BrandSlot" },
+      { "name": "BRAND_CAMPAIGN", "class_name": "BrandCampaign" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BrandSlot"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["BrandSlot"] },
+    { "tag": "v2", "new_sqlite_classes": ["BrandCampaign"] }
+  ]
 }
