@@ -12,6 +12,7 @@ import { publishBrandRelease, readBrandPlacement, readBrandRelease } from '../..
 import { buildBrandPages } from '../../scripts/build-brand-pages.mjs';
 import { createBrandReleaseServer } from '../../scripts/serve-brand-release.mjs';
 import { encodeTerms, termsDigest } from '../../scripts/cleared-v2-codec.mjs';
+import { reconcileFinishedRenewal } from '../brand-reconcile.mjs';
 import { encodePurchaseCall } from '../buyer.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { checkFinishedRelease } from '../check-finished-release.mjs';
@@ -155,6 +156,90 @@ function verificationWith(client) {
     verify: (request, options) => verifyEvidence(request, { ...options, client }),
   };
 }
+
+test('brand reconciles a finalized signed renewal by agency and exact scope without transaction or offer IDs', async () => {
+  const tx = '91'.repeat(32);
+  const purchase = finalizedPurchase(extension, tx);
+  const issuer = signedTestNode();
+  const approval = await issuer.approveExtension(extension, purchase.digestHex);
+  const policy = { mode: 'finished-file', evidence: 'paid', placement: extension,
+    expected: { creator: display(creator), agreementRef, termsDigest: purchase.digestHex, agent: expectedAgent } };
+  const config = { config: policy, file: new Blob([media]), authorization: new Blob([JSON.stringify(approval)]), card: new Blob([cardBytes]) };
+  const byScope = Buffer.concat([AccountAddress.toBuffer(principal), encodeTerms({
+    creator: display(creator), agentTokenId: '0', expectedWalletNonce: '0', assetHash: digest(media),
+    licensee: digest(extension.licensee), channel: extension.channel, territory: extension.territory,
+    runStart: ms(extension.start), runEnd: ms(extension.endExclusive),
+  })]);
+  const ages = [-86_400_000, -60_000, -900, -500, -400, -300, -200, -100, 0, 0, 200, 400, 600, 800, 1000, 1200];
+  const hashes = ages.map((_, index) => index === 0 ? genesisBlock : index === 8 ? settlementBlock
+    : BlockHash.fromHexString(index.toString(16).padStart(2, '0').repeat(32)));
+  const blocks = ages.map((age, index) => ({ finalized: true, blockHash: hashes[index],
+    blockParent: hashes[index - 1] ?? genesisBlock, blockSlotTime: new Date(now + age), blockHeight: BigInt(index) }));
+  let head = blocks[8];
+  const success = (bytes) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(bytes) });
+  let indexed = false;
+  let open = false;
+  let settlementLookups = 0;
+  const client = {
+    ...purchase.client,
+    getConsensusStatus: async () => ({ ...await purchase.client.getConsensusStatus(), lastFinalizedBlock: head.blockHash }),
+    getBlocksAtHeight: async (height) => [hashes[Number(height)]],
+    getBlockInfo: async (hash) => hash ? blocks.find(({ blockHash }) => BlockHash.equals(hash, blockHash)) : head,
+    getAccountInfo: issuer.client.getAccountInfo,
+    async *getBlockTransactionEvents(block) {
+      settlementLookups += 1;
+      assert.equal(block, settlementBlock);
+      const { outcome } = await purchase.client.getBlockItemStatus(TransactionHash.fromHexString(tx));
+      yield outcome.summary;
+    },
+    async invokeContract(request, block) {
+      const method = ReceiveName.toString(request.method);
+      if (method === 'cleared.getMandateByPurchase') {
+        assert.equal(block, head.blockHash);
+        assert.deepEqual(Buffer.from(Parameter.toBuffer(request.parameter)), byScope);
+        return success(indexed ? Buffer.concat([Buffer.of(1), u64(5)]) : Buffer.of(0));
+      }
+      if (method === 'CIS-8004.agentOf') {
+        assert.ok(ContractAddress.equals(request.contract, TESTNET_REGISTRY));
+        return success(Buffer.concat([Buffer.of(8), u64(expectedAgent.buyerTokenId), AccountAddress.toBuffer(principal),
+          Buffer.of(1), text('https://example.com/agency.json'), Buffer.of(1), Buffer.from(expectedAgent.cardSha256, 'hex'),
+          Buffer.of(0, 1), AccountAddress.toBuffer(delegate), Buffer.of(0)]));
+      }
+      if (method === 'CIS-8004.getAgentWalletNonce') return success(u64(3));
+      assert.notEqual(method, 'cleared.getOffer');
+      assert.ok(block === settlementBlock || block === head.blockHash);
+      const result = await purchase.client.invokeContract(request, settlementBlock);
+      if (method === 'cleared.getMandate' && open) {
+        const bytes = ReturnValue.toBuffer(result.returnValue);
+        return success(Buffer.concat([bytes.subarray(0, -26), Buffer.of(0), bytes.subarray(-17)]));
+      }
+      return result;
+    },
+  };
+
+  const recover = (overrides = {}) => reconcileFinishedRenewal({ ...config, ...overrides }, { client, now });
+  await assert.rejects(recover({ authorization: undefined }), { code: 'MISSING_RELEASE_EVIDENCE' });
+  await assert.rejects(recover(), { code: 'RENEWAL_NOT_SETTLED' });
+  indexed = open = true;
+  await assert.rejects(recover(), { code: 'RENEWAL_NOT_SETTLED' });
+  assert.equal(settlementLookups, 0);
+  open = false;
+  await assert.rejects(recover({ config: { ...policy, expected: { ...policy.expected, termsDigest: 'ff'.repeat(32) } } }),
+    { code: 'RENEWAL_MANDATE_MISMATCH' });
+  await assert.rejects(recover({ card: new Blob(['{"name":"Different agent"}']) }), { code: 'AGENT_CARD_MISMATCH' });
+  const corrupted = { ...approval, terms: { ...approval.terms, agreementRef: 'Another contract' } };
+  await assert.rejects(recover({ authorization: new Blob([JSON.stringify(corrupted)]) }), { code: 'SCOPE_MISMATCH' });
+  assert.equal((await recover()).tx, tx);
+  // Recovery must also find the exact earlier block when several finalized
+  // blocks report the grant's timestamp and historical cadence varies.
+  head = blocks.at(-1);
+  const result = await recover();
+  assert.equal(result.tx, tx);
+  assert.equal(result.outputSha256, digest(media));
+  assert.deepEqual(result.placement, extension);
+  assert.equal(result.verification.agent.cardSha256, expectedAgent.cardSha256);
+  assert.equal(result.purchases[0].paidMicroCcd, '650000');
+});
 
 test('a new signed window releases the same finished file, while the old signature cannot extend it', async (t) => {
   const policy = signedPolicy(extension);

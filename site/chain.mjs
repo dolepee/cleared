@@ -295,7 +295,7 @@ export async function readMandate(id, options = {}) {
   return mandate;
 }
 
-export async function recoverMandateGrant(mandate, { client, snapshot }) {
+export async function recoverMandateGrant(mandate, { client, snapshot, findSettlementBlock }) {
   const pin = deploymentById(snapshot.deployment);
   ensure(mandate.deployment === pin.id && mandate.redeemedOffer !== null && !mandate.refunded,
     'INVALID_PROOF', 'The finalized mandate has no settled grant.');
@@ -311,7 +311,9 @@ export async function recoverMandateGrant(mandate, { client, snapshot }) {
   // granted_at is the contract's block slot time. Look up that finalized
   // block instead of scanning transactions across the delegate's history.
   const time = new Date(Number(grant.grantedAt));
-  const block = await query(() => client.findFirstFinalizedBlockNoLaterThan(time, 0n, snapshot.blockHeight));
+  const block = await query(() => findSettlementBlock
+    ? findSettlementBlock(time, { client, snapshot })
+    : client.findFirstFinalizedBlockNoLaterThan(time, 0n, snapshot.blockHeight));
   ensure(block?.finalized && +block.blockSlotTime === +time, 'RECOVERY_UNAVAILABLE',
     'The node could not locate the finalized settlement block.');
   const parameter = toHex(concatenate([u64(mandateId), u64(offerId)]));

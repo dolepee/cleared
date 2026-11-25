@@ -243,10 +243,9 @@ function schemaTerms(terms) {
   };
 }
 
-function canonicalTerms(terms) {
+function termsFields(terms) {
   return concat([
-    encoder.encode('CLEAREDTERMS1\n'), Uint8Array.of(1), accountBytes(terms.creator), u64(terms.agentTokenId),
-    u64(terms.expectedWalletNonce), hexBytes(terms.assetHash), hexBytes(terms.licensee),
+    accountBytes(terms.creator), u64(terms.agentTokenId), u64(terms.expectedWalletNonce), hexBytes(terms.assetHash), hexBytes(terms.licensee),
     stringBytes(terms.channel), stringBytes(terms.territory), u64(terms.runStart), u64(terms.runEnd),
   ]);
 }
@@ -257,7 +256,7 @@ export async function buildTerms(brief, agentTokenId, walletNonce) {
     agentTokenId: uint64(agentTokenId, 'seller agent ID').toString(),
     expectedWalletNonce: uint64(walletNonce, 'wallet nonce').toString(),
   };
-  return { ...terms, termsDigest: await sha256Hex(canonicalTerms(terms)) };
+  return { ...terms, termsDigest: await sha256Hex(concat([encoder.encode('CLEAREDTERMS1\n'), Uint8Array.of(1), termsFields(terms)])) };
 }
 
 function serialized(entrypoint, params) {
@@ -483,6 +482,61 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
   throw new PurchaseError('RECOVERY_UNAVAILABLE', 'Could not identify a unique record for this transaction. Keep the transaction reference.');
 }
 
+async function indexedPurchaseMandate(principal, terms, { deployment, client, block }) {
+  const indexedId = await readIndexedMandate({ deployment, client, block, principal,
+    termsBytes: concat([termsFields(terms), hexBytes(terms.termsDigest)]),
+  });
+  if (indexedId === null) return null;
+  const mandate = await readMandate(indexedId, { client, deployment: deployment.id, block });
+  // The chain’s purchase key normalizes principal and creator aliases and
+  // excludes the seller’s token and nonce. Their rotation cannot hide escrow.
+  requireThat(mandate && accountsMatch(mandate.principal, principal) && accountsMatch(mandate.terms.creator, terms.creator) &&
+    sameBrief({ ...mandate.terms, creator: terms.creator }, terms), 'INVALID_RESPONSE',
+  'The indexed mandate does not match this agency and purchase scope.');
+  return mandate.refunded ? null : mandate;
+}
+
+export async function findPurchaseMandate({ account, offerId, brief, expectedTermsDigest }, {
+  client = createReadClient(), deployment = DEFAULT_DEPLOYMENT, findSettlementBlock,
+} = {}) {
+  requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
+  const readOptions = { client, deployment: deployment.id };
+  requireThat(deployment.purchaseIndex === true, 'PURCHASE_INDEX_UNAVAILABLE',
+    'Choose a Cleared deployment with indexed purchase history.');
+  requireThat((offerId === undefined) !== (brief === undefined), 'INVALID_INPUT',
+    'Choose one published offer or supply its validated purchase scope.');
+  const principal = address(account, 'agency account address');
+  const digest = hashField(expectedTermsDigest, 'the signed offer terms');
+  const id = offerId === undefined ? null : uint64(offerId, 'offer ID');
+  let exact;
+  if (brief !== undefined) {
+    const validated = await validateBrief({ ...brief, licensee: brief?.licenseeName });
+    requireThat(sameBrief(validated, brief), 'INVALID_INPUT', 'Use a validated purchase scope.');
+    // The index only uses scope, so this read remains possible after the
+    // purchased offer is sold or drops out of the active catalogue.
+    exact = await buildTerms(validated, 0n, 0n);
+  }
+  const snapshot = await readSnapshot(readOptions);
+  const { block } = snapshot;
+  if (id !== null) {
+    const offer = await readOffer(id, { ...readOptions, block });
+    requireThat(offer?.terms.termsDigest === digest, 'OFFER_CHANGED',
+      'The referenced offer does not match the signed purchase terms.');
+    exact = offer.terms;
+    const checked = await buildTerms(exact, exact.agentTokenId, exact.expectedWalletNonce);
+    requireThat(checked.termsDigest === digest, 'INVALID_RESPONSE', 'The published offer does not match its terms fingerprint.');
+  }
+  const mandate = await indexedPurchaseMandate(principal, exact, { deployment, client, block });
+  if (!mandate) return null;
+  const termsMatch = mandate.terms.termsDigest === digest;
+  if (!termsMatch || mandate.redeemedOffer === null) return { ...mandate, termsMatch };
+  const grant = await recoverMandateGrant(mandate, { client, snapshot, findSettlementBlock });
+  requireThat(grant.principal === mandate.principal && grant.agent === mandate.agent &&
+    grant.termsDigest === mandate.terms.termsDigest, 'INVALID_PROOF',
+  'The recovered grant does not match the indexed agency mandate.');
+  return { ...mandate, termsMatch, txHash: grant.tx };
+}
+
 export function createBuyerActions(client = createReadClient(), deployment = DEFAULT_DEPLOYMENT) {
   requireThat(TRUSTED_DEPLOYMENTS.includes(deployment), 'WRONG_CONTRACT', 'Choose an installed Cleared deployment.');
   const readOptions = { client, deployment: deployment.id };
@@ -528,57 +582,6 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     return { token_id: tokenId, wallet_nonce: BigInt(authority.nonce) };
   }
 
-  async function indexedPurchaseMandate(principal, terms, block) {
-    const indexedId = await readIndexedMandate({ deployment, client, block, principal,
-      termsBytes: Parameter.toBuffer(serializeTypeValue(schemaTerms(terms), termsSchema.buffer, true)),
-    });
-    if (indexedId === null) return null;
-    const mandate = await readMandate(indexedId, { ...readOptions, block });
-    // The chain’s purchase key normalizes principal and creator aliases and
-    // excludes the seller’s token and nonce. Their rotation cannot hide escrow.
-    requireThat(mandate && accountsMatch(mandate.principal, principal) && accountsMatch(mandate.terms.creator, terms.creator) &&
-      sameBrief({ ...mandate.terms, creator: terms.creator }, terms), 'INVALID_RESPONSE',
-    'The indexed mandate does not match this agency and purchase scope.');
-    return mandate.refunded ? null : mandate;
-  }
-
-  async function findPurchaseMandate({ account, offerId, brief, expectedTermsDigest }) {
-    requireThat(deployment.purchaseIndex === true, 'PURCHASE_INDEX_UNAVAILABLE',
-      'Choose a Cleared deployment with indexed purchase history.');
-    requireThat((offerId === undefined) !== (brief === undefined), 'INVALID_INPUT',
-      'Choose one published offer or supply its validated purchase scope.');
-    const principal = address(account, 'agency account address');
-    const digest = hashField(expectedTermsDigest, 'the signed offer terms');
-    const id = offerId === undefined ? null : uint64(offerId, 'offer ID');
-    let exact;
-    if (brief !== undefined) {
-      const validated = await validateBrief({ ...brief, licensee: brief?.licenseeName });
-      requireThat(sameBrief(validated, brief), 'INVALID_INPUT', 'Use a validated purchase scope.');
-      // The index only uses scope, so this read remains possible after the
-      // purchased offer is sold or drops out of the active catalogue.
-      exact = await buildTerms(validated, 0n, 0n);
-    }
-    const snapshot = await readSnapshot(readOptions);
-    const { block } = snapshot;
-    if (id !== null) {
-      const offer = await readOffer(id, { ...readOptions, block });
-      requireThat(offer?.terms.termsDigest === digest, 'OFFER_CHANGED',
-        'The referenced offer does not match the signed purchase terms.');
-      exact = offer.terms;
-      const checked = await buildTerms(exact, exact.agentTokenId, exact.expectedWalletNonce);
-      requireThat(checked.termsDigest === digest, 'INVALID_RESPONSE', 'The published offer does not match its terms fingerprint.');
-    }
-    const mandate = await indexedPurchaseMandate(principal, exact, block);
-    if (!mandate) return null;
-    const termsMatch = mandate.terms.termsDigest === digest;
-    if (!termsMatch || mandate.redeemedOffer === null) return { ...mandate, termsMatch };
-    const grant = await recoverMandateGrant(mandate, { client, snapshot });
-    requireThat(grant.principal === mandate.principal && grant.agent === mandate.agent &&
-      grant.termsDigest === mandate.terms.termsDigest, 'INVALID_PROOF',
-    'The recovered grant does not match the indexed agency mandate.');
-    return { ...mandate, termsMatch, txHash: grant.tx };
-  }
-
   async function prepareFunding({ account, delegate, buyerTokenId, brief, plan: selection, redeemBy }) {
     const principal = address(account, 'agency account address');
     const agent = address(delegate, 'delegate account address');
@@ -595,7 +598,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     requireThat(deadline > BigInt(blockTimeMs) && deadline <= BigInt(chosen.expiry) && deadline <= brief.runEnd,
       'INVALID_INPUT', 'The redemption deadline must be in the future and within the approved offer and campaign.');
     if (deployment.purchaseIndex === true) {
-      const existing = await indexedPurchaseMandate(principal, chosen.terms, block);
+      const existing = await indexedPurchaseMandate(principal, chosen.terms, { deployment, client, block });
       if (existing) throw new PurchaseError('PURCHASE_EXISTS',
         `Mandate ${existing.id} already funds or settles this exact scope. Look it up before approving.`);
     }
@@ -858,5 +861,8 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
     return resolve(checked);
   }
 
-  return { plan, publishOffer, findPurchaseMandate, quoteMandateFunding, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval };
+  return {
+    plan, publishOffer, findPurchaseMandate: (input) => findPurchaseMandate(input, { client, deployment }),
+    quoteMandateFunding, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval,
+  };
 }

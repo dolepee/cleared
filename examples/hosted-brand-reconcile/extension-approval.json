@@ -1,0 +1,19 @@
+{
+  "format": "cleared.finished-extension/1",
+  "terms": {
+    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
+    "licensee": "North Brisa Guarded Renewal",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-09",
+    "endExclusive": "2026-12-16",
+    "agreementRef": "synthetic-guarded-renewal-20261124",
+    "assetHash": "1e91438edd47a5cf2f7c9dc29d6305257594b8f5d9812a357d834b265cbaed1d",
+    "purchaseTermsDigest": "47b2420452fb092556690b05c19015f432cd260c524e52a7d8092908fae02c69"
+  },
+  "signature": {
+    "0": {
+      "0": "6ec5fb9d961e737e9275f37ff20ad09bbf07d26ada4c4c23c0b2836a7ca54611b13d4f649e1da449bca4fbbb3f666c2c4fc733ff26a417e7da01793dec07bb0c"
+    }
+  }
+}
