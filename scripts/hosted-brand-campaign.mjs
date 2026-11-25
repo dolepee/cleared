@@ -16,6 +16,7 @@ const storageBatch = 64;
 const firstCheckMs = 20_000;
 const checkIntervalMs = 5 * 60_000;
 const chainRetryIntervalMs = 30_000;
+const finalReviewWindowMs = 2 * 60_000;
 const setupKey = 'campaign-setup';
 const cardKey = 'campaign-card';
 const proofFields = ['baselinePolicy', 'baselineApproval', 'renewalPolicy', 'renewalAuthorization'];
@@ -158,9 +159,12 @@ export function createHostedCampaign({ storage, commit, slug, cutover = null, cl
       if (error?.code === 'RENEWAL_CUTOFF_PASSED') return { state: 'closed', committed: false, tx: null };
       if (!retryableProofErrors.has(error?.code)) throw error;
       const checkedAt = now();
-      if (checkedAt < deadline(setup.originalEnd)) {
-        const delay = error.code === 'CHAIN_UNAVAILABLE' ? chainRetryIntervalMs : checkIntervalMs;
-        await storage.setAlarm(Math.min(checkedAt + delay, deadline(setup.originalEnd)));
+      const cutoff = deadline(setup.originalEnd);
+      if (checkedAt < cutoff) {
+        const finalReviewStarts = cutoff - finalReviewWindowMs;
+        const nextCheck = error.code === 'CHAIN_UNAVAILABLE' || checkedAt >= finalReviewStarts
+          ? checkedAt + chainRetryIntervalMs : Math.min(checkedAt + checkIntervalMs, finalReviewStarts);
+        await storage.setAlarm(Math.min(nextCheck, cutoff));
       }
       return { state: 'pending', code: error.code, committed: false, tx: null };
     }

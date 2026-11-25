@@ -171,7 +171,9 @@ For an isolated synthetic timing test set `BRAND_TEST_CUTOVER` to an ISO UTC tim
 
 ### Set up another campaign from the brand workspace
 
-Open `/brand-setup/` on the brand's own Worker and enter the operator key. Choose a new campaign slug, the approved finished MP4, the brand's baseline and renewal policies, the corresponding signed creator permissions, and the pinned agency Agent Card. Setup checks the exact file and signed permissions before opening the slot. The policies, signatures, Agent Card, and upload are private. The finished ad is served at `/campaigns/<slug>/campaign.mp4` during its approved release windows. Use publicly shareable synthetic media on test hosts.
+In **Campaign**, open **Set up brand release** on the brand's own Worker. The brand operator enters the approved placement, dates, licensor, agreement, and agency agent. Supply the exact MP4, both signed creator permissions and the pinned Agent Card. Setup checks these inputs before opening the slot. Download the agency renewal request from the verified setup and send it with the finished MP4 to the agency. The publisher keeps the signed records private and serves the MP4 at `/campaigns/<slug>/campaign.mp4` during its approved release windows. Use publicly shareable synthetic media on test hosts.
+
+The agency imports the brand renewal request in **Campaign**, supplies the same MP4 and sets its own spending and network fee limits. Cleared verifies the request against the publisher's read-only status before proceeding with offer selection and funding. The finished-ad mandate and delegate still use the configured Concordium Testnet deployment. The publisher finds the finalized grant after settlement.
 
 Each campaign stores its own baseline and runs a scheduled grant lookup. View `/campaigns/<slug>/status` for the current window and the finalized grant, if any. The original window stays in effect while a qualifying grant is absent. A public request can read release state and media. Setup requires the operator credential and a new slug.
 

@@ -122,7 +122,12 @@ test('a new hosted campaign persists its verified baseline and applies one grant
   assert.equal(storage.nextAlarm(), cutoff - 40_000);
   assert.deepEqual(await app.setup(form()), { state: 'baseline', tx: null, committed: false });
   assert.equal(checkCount(), 0);
-  assert.equal((await status(app)).tx, null);
+  const pendingResponse = await request(app, '/status');
+  assert.equal(pendingResponse.headers.get('Access-Control-Allow-Origin'), '*');
+  const pending = await pendingResponse.json();
+  assert.equal(pending.tx, null);
+  assert.equal(pending.renewalPolicySha256, hash(JSON.stringify(attachments.renewalPolicy)));
+  assert.equal(pending.policy, undefined);
 
   const restarted = factory();
   const page = await (await request(restarted, '/')).text();
@@ -130,6 +135,7 @@ test('a new hosted campaign persists its verified baseline and applies one grant
   assert.match(page, /href="\/campaigns\/spring-ad\/status"/);
   const before = await request(restarted, '/campaign.mp4');
   assert.equal(before.status, 200);
+  assert.equal(before.headers.get('Access-Control-Allow-Origin'), null);
   assert.equal(hash(new Uint8Array(await before.arrayBuffer())), assetHash);
   setTime(storage.nextAlarm());
   assert.deepEqual(await storage.fireAlarm(restarted), { state: 'renewal', tx, committed: true });
@@ -139,6 +145,7 @@ test('a new hosted campaign persists its verified baseline and applies one grant
 
   setTime(cutoff);
   assert.equal((await status(restarted)).phase, 'extension');
+  assert.equal((await status(restarted)).renewalPolicySha256, pending.renewalPolicySha256);
   const after = await request(restarted, '/campaign.mp4', { headers: { Range: 'bytes=65530-65543' } });
   assert.equal(after.status, 206);
   assert.equal(after.headers.get('ETag'), before.headers.get('ETag'));
@@ -154,7 +161,7 @@ for (const code of ['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH', 'SCOPE_MI
     const baseline = storage.dump();
     setProof(Object.assign(new Error(code), { code }));
     assert.deepEqual(await storage.fireAlarm(app), { state: 'pending', code, tx: null, committed: false });
-    assert.equal(storage.nextAlarm(), cutoff);
+    assert.equal(storage.nextAlarm(), cutoff - 30_000);
     assert.deepEqual(storage.dump(), baseline);
     setTime(cutoff - 1);
     assert.equal((await request(app, '/campaign.mp4')).status, 200);
@@ -165,6 +172,19 @@ for (const code of ['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH', 'SCOPE_MI
     assert.equal(storage.nextAlarm(), undefined);
   });
 }
+
+test('a pending grant is checked again before and during the last two minutes', async () => {
+  const { app, storage, setProof, setTime } = createTestCampaign();
+  setTime(cutoff - 180_000);
+  await app.setup(form());
+  setTime(storage.nextAlarm());
+  setProof(Object.assign(new Error('No grant yet'), { code: 'RENEWAL_NOT_SETTLED' }));
+  assert.equal((await storage.fireAlarm(app)).tx, null);
+  assert.equal(storage.nextAlarm(), cutoff - 120_000);
+  setTime(storage.nextAlarm());
+  assert.equal((await storage.fireAlarm(app)).tx, null);
+  assert.equal(storage.nextAlarm(), cutoff - 90_000);
+});
 
 test('a transient Concordium failure retries in 30 seconds without releasing the extension', async () => {
   const { app, storage, setProof, setTime } = createTestCampaign();
