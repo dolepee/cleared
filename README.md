@@ -161,6 +161,14 @@ The packager reads the brand’s stored approval and checks the MP4 fingerprint 
 
 For a synthetic trial on a separate Pages test branch, pass `--test-cutover 2026-12-01T12:00:00.000Z` with an upcoming UTC time. Use the same projected cutoff for the baseline and extended deployments. The site labels the simulated clock and preserves the approved interval between the original cutoff and extension expiry.
 
+### Reconcile a hosted brand renewal
+
+The hosted brand test stores a signed baseline, one independently approved renewal, the creator's signed extension, the finished MP4, and the agency's pinned Agent Card. The brand Worker looks up the finalized Testnet purchase by agency and exact placement. It runs the full grant, licence, agent, and file checks before committing the extension once to its Durable Object. The agency can settle without sending the brand a transaction hash or another copy of the ad. The checkout, grant lookup, and brand each use the same exact terms. See the [synthetic brand fixture](examples/hosted-brand-reconcile/).
+
+Run `node scripts/build-hosted-brand.mjs` to check the pinned fixtures and build the brand test. Deploy with `wrangler deploy --config wrangler.brand-reconcile.jsonc --var BRAND_SOURCE_COMMIT:<reviewed Git SHA>`. Store a randomly generated 32-byte hex `BRAND_OPERATOR_TOKEN` as a Worker secret. The brand operator submits an authenticated empty `POST /operator/initialize` once to verify the baseline. Scheduled reconciliation checks for the grant every five minutes. An authenticated empty `POST /operator/reconcile` runs the same check immediately. Neither action takes a grant hash, approval upload, or offer ID. `/status` and `/campaign.mp4` are read-only.
+
+For an isolated synthetic timing test set `BRAND_TEST_CUTOVER` to an ISO UTC time and `BRAND_TEST_CLOCK_RATE` to an integer clock speed. Public status shows the projected clock and expiry. Use the normal calendar by leaving both unset. These controls are deployment configuration for the synthetic trial. A playback request cannot change either value.
+
 ### Run a revision job
 
 In **Campaign revisions**, price the missing permissions, enter the agency funding account, and select **Download agent work order**. The work order records the revised cut, expected agreements, offers and licence ceiling. The originals stay with the participants and travel through a channel the agency and delegate are permitted to use.

@@ -1,0 +1,20 @@
+{
+  "name": "cleared-brand-reconcile-test",
+  "main": "build/hosted-brand-entry/worker.mjs",
+  "no_bundle": true,
+  "compatibility_date": "2026-11-25",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
+  "build": { "command": "node scripts/build-hosted-brand.mjs" },
+  "assets": {
+    "directory": "./build/hosted-brand/",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "BRAND_SLOT", "class_name": "BrandSlot" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["BrandSlot"] }]
+}

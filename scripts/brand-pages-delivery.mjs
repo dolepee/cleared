@@ -33,7 +33,7 @@ function playbackPage({ status, phase, territory, channel, simulatedAt, clockMod
   <main>
     <h1>Cleared brand release test</h1>
     <p>${labels[phase]} · ${escapeText(territory)} ${escapeText(channel)}</p>
-    <p>${clockMode === 'synthetic-utc-offset' ? 'Simulated release time' : 'Release time'} <time datetime="${simulatedAt}">${simulatedAt}</time></p>
+    <p>${clockMode === 'real-utc' ? 'Release time' : 'Simulated release time'} <time datetime="${simulatedAt}">${simulatedAt}</time></p>
     ${status === 'active' ? '<video controls playsinline preload="metadata" aria-label="Approved test ad" src="/campaign.mp4"></video>' : ''}
     <p><a href="/status">Read the release status</a>${tx ? ` · <a href="https://ccdexplorer.io/testnet/transaction/${tx}">Check the Concordium grant</a>` : ''}</p>
   </main>
@@ -41,14 +41,15 @@ function playbackPage({ status, phase, territory, channel, simulatedAt, clockMod
 </html>`;
 }
 
-export function createBrandDelivery({ release, asset, cutover = null, now = Date.now }) {
+export function createBrandDelivery({ release, asset, readAsset, cutover = null, clockRate = 1, now = Date.now }) {
   // The build checks the bytes against the brand verifier's stored fingerprint.
   const { commit, sha256, tx, start, originalEnd, endExclusive, territory, channel } = release;
   const startAt = midnight(start);
   const originalEndAt = midnight(originalEnd);
   const endAt = midnight(endExclusive);
   const validGrant = originalEndAt === endAt ? tx === null : hex(tx, 64);
-  if (startAt >= originalEndAt || originalEndAt > endAt || !(asset instanceof Uint8Array) || !asset.length ||
+  if (startAt >= originalEndAt || originalEndAt > endAt ||
+      (!(asset instanceof Uint8Array && asset.length > 0) && typeof readAsset !== 'function') ||
       !hex(commit, 40) || !hex(sha256, 64) || !validGrant || !scopeField(territory) || !scopeField(channel)) {
     throw new TypeError('Invalid verified release snapshot.');
   }
@@ -58,11 +59,14 @@ export function createBrandDelivery({ release, asset, cutover = null, now = Date
       !Number.isFinite(wallClockCutover) || asIso(wallClockCutover) !== cutover.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'))) {
     throw new TypeError('Invalid projected UTC cutoff.');
   }
-  const offset = originalEndAt - wallClockCutover;
-  const clockMode = cutover === null ? 'real-utc' : 'synthetic-utc-offset';
+  if (!Number.isSafeInteger(clockRate) || clockRate < 1 || clockRate > 86_400 || (cutover === null && clockRate !== 1)) {
+    throw new TypeError('Invalid synthetic delivery clock rate.');
+  }
+  const clockMode = cutover === null ? 'real-utc' : clockRate === 1 ? 'synthetic-utc-offset' : 'synthetic-utc-accelerated';
   const etag = `"${sha256}"`;
   const statusDetails = { clockMode, commit, sha256, tx, start, originalEnd, endExclusive, territory, channel,
-    wallClockCutover: asIso(wallClockCutover), wallClockExpiry: asIso(endAt - offset) };
+    wallClockCutover: asIso(wallClockCutover), wallClockExpiry: asIso(wallClockCutover + Math.ceil((endAt - originalEndAt) / clockRate)),
+    ...(clockRate !== 1 && { clockRate }) };
 
   return (request) => {
     const url = new URL(request.url);
@@ -76,7 +80,7 @@ export function createBrandDelivery({ release, asset, cutover = null, now = Date
     }
 
     const currentTime = now();
-    const time = currentTime + offset;
+    const time = originalEndAt + (currentTime - wallClockCutover) * clockRate;
     if (!Number.isSafeInteger(currentTime) || currentTime < 0 || time < 0 || !Number.isFinite(new Date(time).valueOf())) {
       return new Response(null, { status: 503, headers });
     }
@@ -99,20 +103,29 @@ export function createBrandDelivery({ release, asset, cutover = null, now = Date
     }
     if (status !== 'active') return new Response(null, { status: 404, headers });
 
-    const ifRange = request.headers.get('If-Range');
-    const range = request.method === 'GET' && (!ifRange || ifRange === etag) ? request.headers.get('Range') : null;
-    const bounds = range === null ? [0, asset.length - 1] : requestedByteRange(range, asset.length);
-    if (!bounds) {
-      headers.set('Content-Range', `bytes */${asset.length}`);
-      return new Response(null, { status: 416, headers });
-    }
-    const [first, last] = bounds;
-    headers.set('Content-Type', 'video/mp4');
-    headers.set('Content-Length', String(last - first + 1));
-    headers.set('Accept-Ranges', 'bytes');
-    headers.set('ETag', etag);
-    if (range !== null) headers.set('Content-Range', `bytes ${first}-${last}/${asset.length}`);
-    return new Response(request.method === 'HEAD' ? null : asset.subarray(first, last + 1),
-      { status: range === null ? 200 : 206, headers });
+    const serve = (bytes) => {
+      const ifRange = request.headers.get('If-Range');
+      const range = request.method === 'GET' && (!ifRange || ifRange === etag) ? request.headers.get('Range') : null;
+      const bounds = range === null ? [0, bytes.length - 1] : requestedByteRange(range, bytes.length);
+      if (!bounds) {
+        headers.set('Content-Range', `bytes */${bytes.length}`);
+        return new Response(null, { status: 416, headers });
+      }
+      const [first, last] = bounds;
+      headers.set('Content-Type', 'video/mp4');
+      headers.set('Content-Length', String(last - first + 1));
+      headers.set('Accept-Ranges', 'bytes');
+      headers.set('ETag', etag);
+      if (range !== null) headers.set('Content-Range', `bytes ${first}-${last}/${bytes.length}`);
+      return new Response(request.method === 'HEAD' ? null : bytes.subarray(first, last + 1),
+        { status: range === null ? 200 : 206, headers });
+    };
+    // A remotely read asset can cross the cutoff while it is being loaded.
+    if (readAsset) return readAsset().then((bytes) => {
+      const receivedAt = originalEndAt + (now() - wallClockCutover) * clockRate;
+      if (releaseWindowStatus(startAt, endAt, receivedAt) !== 'active') return new Response(null, { status: 404, headers });
+      return serve(bytes);
+    });
+    return serve(asset);
   };
 }
