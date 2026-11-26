@@ -1024,7 +1024,7 @@ const agentReplayExample = {
     file: '/examples/testnet-workspace-renewal/campaign.mp4',
     policy: '/examples/testnet-workspace-renewal/extension-policy.json',
     authorization: '/examples/testnet-workspace-renewal/extension-approval.json',
-    card: '/agents/licence-agent-1324-v2.json',
+    card: '/agents/licence-agent-1389.json',
   },
 };
 let extensionRevision = 0;
@@ -1192,6 +1192,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   const placementOffers = choices.filter(({ id }) => placementOfferIds.includes(id));
   details('agent-replay-details', [
     ...(brand.status === 'fulfilled' ? [['Licensee', brand.value.placement.licensee]] : []),
+    ['Agency agent', `CIS-8004 #${grant.buyerTokenId}`],
     ['Requested placement', `${grant.channel} · ${grant.territory}`],
     ['Requested window (UTC)', `${grant.runStart} to ${grant.runEnd} (exclusive)`],
     ['Agency spending cap', formatCcd(capMicroCcd)],

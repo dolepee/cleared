@@ -2,20 +2,20 @@
   "mode": "finished-file",
   "evidence": "paid",
   "placement": {
-    "licensee": "North Brisa Workspace Renewal",
+    "licensee": "North Brisa Trail Collection",
     "channel": "paid-social",
     "territory": "US",
-    "start": "2026-12-10",
-    "endExclusive": "2026-12-17"
+    "start": "2026-12-14",
+    "endExclusive": "2026-12-21"
   },
   "expected": {
-    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
-    "agreementRef": "synthetic-workspace-renewal-20261125",
-    "termsDigest": "87256615f111254bbaaf0cf3c6dbb718646848c6457a1542bb41e1c9ef7e68f8",
+    "creator": "4Gq6ngGUtk9ZYNZ6ZdDcd7Ps59DEoQSEXdq3CGRd2K12Md761Y",
+    "agreementRef": "synthetic-disarm-second-us-20261126",
+    "termsDigest": "b0403124330c643a9cd96e47c322c79779e4a936c8a2ad99b433631e7f1181f2",
     "agent": {
-      "principal": "4hVyNr439Eup7Q2ipxjL6TpTkeaRgdTLTTZzMoNsUgByXG3Jyh",
-      "buyerTokenId": "1324",
-      "cardSha256": "21654f1ae8220a1eee25e0a62710aff673c640708cbee01f5da54b435f55685f"
+      "principal": "3sEfMd2vtYC3dMr3umw7d5geh1CKkBMHrd3yE1kuspdmXyusBn",
+      "buyerTokenId": "1389",
+      "cardSha256": "5f0ce7068597772f335fb6b5bf599e38cc6d5098a6e653040a9def7222c517c4"
     }
   }
 }
