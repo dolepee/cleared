@@ -2,18 +2,18 @@
   "format": "cleared.finished-extension/1",
   "terms": {
     "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
-    "licensee": "North Brisa Workspace Renewal",
+    "licensee": "North Brisa Workspace Arm",
     "channel": "paid-social",
     "territory": "US",
-    "start": "2026-12-10",
-    "endExclusive": "2026-12-17",
-    "agreementRef": "synthetic-workspace-renewal-20261125",
-    "assetHash": "bb2e4c1f74e080d548b9ab8d62e96fcec38812d734106cefcf679ac80e38f132",
-    "purchaseTermsDigest": "87256615f111254bbaaf0cf3c6dbb718646848c6457a1542bb41e1c9ef7e68f8"
+    "start": "2026-12-12",
+    "endExclusive": "2026-12-19",
+    "agreementRef": "synthetic-workspace-arm-us-20261126",
+    "assetHash": "c78d1a225a3e12110937ed7feb6bc55d089e3a6a99dc3b0455487acdcb165762",
+    "purchaseTermsDigest": "9f18b8b6adce3f2318d5bdfbddfe96807f0276e49deac988277a8ee90479b6e3"
   },
   "signature": {
     "0": {
-      "0": "fd82b9b26495c79987b4a5a323bdecb55d11720860a8ba93eeef66373c8628826ba2c68075f5a501e73fbf765c98ad3b872dc44c3cd70f02199fb2bf2672ec0b"
+      "0": "78e1d47192073561cf3249acf8edae1a4a1fe3e4ce3dbddc6329f074bf79c9e25e50bb429f36b06c05b63a5ee7c3935f092761edb934cebaadfe6a944894060d"
     }
   }
 }
