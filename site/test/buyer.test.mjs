@@ -104,6 +104,84 @@ test('a signed source option excludes a cheaper offer with matching scope but di
   assert.deepEqual(selection.choices.map(({ reason }) => reason), ['different authority', 'eligible']);
 });
 
+test('mandate inspection distinguishes changed and unavailable buyer authority at the same finalized block', async () => {
+  const now = Date.parse('2026-11-23T12:00:00Z');
+  const block = BlockHash.fromHexString('12'.repeat(32));
+  const parent = BlockHash.fromHexString('11'.repeat(32));
+  const principal = AccountAddress.fromBase58(proof.grant.principal);
+  const delegate = AccountAddress.fromBase58(proof.grant.agent);
+  const buffer = (account) => Buffer.from(AccountAddress.toBuffer(account));
+  const u64 = (value) => {
+    const bytes = Buffer.alloc(8);
+    bytes.writeBigUInt64LE(BigInt(value));
+    return bytes;
+  };
+  const success = (...bytes) => ({ tag: 'success', returnValue: ReturnValue.fromBuffer(Buffer.concat(bytes)) });
+  const buyerId = 46n;
+  const pin = 5n;
+  let nonce = pin;
+  let owner = AccountAddress.getAlias(principal, 5);
+  let wallet = delegate;
+  let status = 0;
+  let registryUnavailable = false;
+  let registryReads = 0;
+  let redeemed = false;
+  let refunded = false;
+  let redeemBy = now + 60_000;
+  let deployment = PURCHASE_DEPLOYMENT;
+  const client = {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getBlockInfo() { return { blockHash: block, blockParent: parent, blockSlotTime: new Date(now), blockHeight: 8n, finalized: true }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(deployment.moduleRef) }; },
+    async invokeContract({ contract, method, parameter }, atBlock) {
+      assert.ok(BlockHash.equals(atBlock, block));
+      const name = ReceiveName.toString(method);
+      if (name === 'cleared.getRegistry') return success(u64(TESTNET_REGISTRY.index), u64(TESTNET_REGISTRY.subindex));
+      if (name === 'cleared.getMandate') {
+        return success(buffer(principal), buffer(delegate), Buffer.from(proof.termsDocumentHex.slice(30) + proof.grant.termsDigest, 'hex'),
+          u64(1_500_000n), u64(redeemBy), ...(redeemed ? [Buffer.from([1]), u64(9)] : [Buffer.from([0])]),
+          Buffer.from([Number(refunded)]), ...(deployment.buyerAuthority ? [u64(buyerId), u64(pin)] : []));
+      }
+      assert.ok(ContractAddress.equals(contract, TESTNET_REGISTRY));
+      assert.deepEqual(Buffer.from(Parameter.toBuffer(parameter)), Buffer.concat([Buffer.from([8]), u64(buyerId)]));
+      registryReads += 1;
+      if (registryUnavailable) throw new Error('Registry timed out');
+      if (name === 'CIS-8004.getAgentWalletNonce') return success(Buffer.from([1]), u64(nonce));
+      assert.equal(name, 'CIS-8004.agentOf');
+      return success(Buffer.from([8]), u64(buyerId), buffer(owner), Buffer.from([0, 0, 0, 1]), buffer(wallet), Buffer.from([status]));
+    },
+  };
+  const buyer = () => createBuyerActions(client, deployment);
+  const inspect = async (expected) => assert.equal((await buyer().inspectMandate('0')).authority, expected);
+  await inspect('current');
+  nonce += 1n;
+  await inspect('changed');
+  nonce = pin;
+  for (const [agency, binding, active] of [[delegate, delegate, 0], [owner, principal, 0], [owner, delegate, 1]]) {
+    [owner, wallet, status] = [agency, binding, active];
+    await inspect('changed');
+  }
+  registryUnavailable = true;
+  const unavailable = await buyer().inspectMandate('0');
+  assert.equal(unavailable.authority, 'unavailable');
+  assert.equal(unavailable.isOpen, true);
+  const reads = registryReads;
+  redeemed = true;
+  await inspect(null);
+  redeemed = false;
+  refunded = true;
+  await inspect(null);
+  refunded = false;
+  redeemBy = now;
+  const expired = await buyer().inspectMandate('0');
+  assert.equal(expired.authority, null);
+  assert.equal(expired.expired, true);
+  deployment = LEGACY_V2_DEPLOYMENT;
+  redeemBy = now + 60_000;
+  await inspect(null);
+  assert.equal(registryReads, reads);
+});
+
 test('funds and redeems a known offer in a catalogue of 257 lifetime records', async (t) => {
   const now = Date.parse('2026-11-23T12:00:00Z');
   t.mock.method(Date, 'now', () => now);

@@ -36,21 +36,22 @@
 
 .home-intro h1 em { color: #315a44; font-style: normal; }
 .home-intro-copy { max-width: 34ch; padding-bottom: 4px; color: var(--muted); }
-.home-intro-copy .text-link { display: inline-flex; align-items: center; gap: 12px; min-height: 44px; margin-top: 7px; color: var(--green); }
 
 .cutoff-room { scroll-margin-block-start: 20px; }
 .cutoff-heading {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 6px 16px;
+  align-items: center;
+  gap: 10px 16px;
   padding: 12px 0;
   border-top: 1px solid var(--line);
 }
 
 .cutoff-heading h2 { font: 800 1.04rem/1.4 var(--sans); }
 .cutoff-heading p { font-size: .78rem; color: var(--muted); }
+.cutoff-heading .button { background: var(--signal); border-color: #a26e39; color: var(--ink); }
+.cutoff-heading .button:hover { background: #ffd39e; }
 .cutoff-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(17rem, .48fr);
@@ -148,4 +149,8 @@
   .screen-picture { min-height: 232px; }
   .campaign-preview, .screen-expired { width: min(100%, 150px); }
   .cutoff-result { min-block-size: 113px; }
+}
+
+@media (max-width: 440px) {
+  .cutoff-heading .button { padding-inline: 11px; gap: 8px; min-height: 44px; font-size: .77rem; }
 }

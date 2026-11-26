@@ -5,7 +5,7 @@ export const COMPOSITION_RELEASE_FORMAT = 'cleared.composition-release/1';
 const roles = ['video', 'audio'];
 const missingPurchaseCodes = new Set(['MISSING_PURCHASE', 'PURCHASE_RECOVERY_REQUIRED']);
 const incompleteCodes = new Set([
-  'MISSING_MEDIA', 'MISSING_PERMISSION', 'MISSING_EXPECTATION', ...missingPurchaseCodes,
+  'MISSING_MEDIA', 'MISSING_PERMISSION', 'MISSING_EXPECTATION', 'PAIR_PERMISSION_REQUIRED', ...missingPurchaseCodes,
   'CHAIN_UNAVAILABLE', 'NOT_FINALIZED', 'WRONG_NETWORK',
 ]);
 
@@ -34,6 +34,8 @@ function hasMedia(file) {
 function brandScope(placement, authority, role) {
   ensure(plainObject(authority) && authority.creator && authority.agreementRef,
     'MISSING_EXPECTATION', `Enter the creator account and agreement you expect for the ${role} source.`);
+  ensure(!Object.hasOwn(authority, 'requireExactPair') || typeof authority.requireExactPair === 'boolean',
+    'INVALID_INPUT', `Choose whether the ${role} agreement requires permission for the exact pairing.`);
   return normalizeRightsScope({ ...placement, creator: authority.creator, agreementRef: authority.agreementRef },
     { requireAgreement: true });
 }
@@ -64,8 +66,10 @@ export async function verifyCompositionRelease({ packet, file, video, audio, pla
 
     const { verifyCutRecipe } = await import('./render-cut.mjs');
     const recipe = await verifyCutRecipe({ recipe: packet.recipe, file, video, audio });
+    const counterparts = { video: recipe.audioSha256, audio: recipe.videoSha256 };
     const results = await verifyComponentRightsTogether(roles.map((role) => ({
       approval: packet.approvals[role], file: sources[role], role, scope: scopes[role], purchaseTx: packet.purchases?.[role],
+      counterpartSha256: counterparts[role], requireExactPair: expected[role].requireExactPair,
     })), options);
     const failures = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
     const missingPurchase = (error) => error instanceof VerificationError && missingPurchaseCodes.has(error.code);

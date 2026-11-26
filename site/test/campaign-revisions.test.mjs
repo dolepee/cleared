@@ -113,6 +113,38 @@ test('verifies portable history fingerprints and supports pinning an independent
   await assert.rejects(readCampaignProject('['.repeat(129 * 1024)), { code: 'INVALID_CAMPAIGN' });
 });
 
+test('restores a brand pairing policy, retains it through a revision and detects removal from saved history', async () => {
+  const legacy = await start();
+  const looseComponents = {
+    video: { ...components.video, requireExactPair: false },
+    audio: { ...components.audio, requireExactPair: false },
+  };
+  assert.equal(await reviseCampaignProject(legacy, { ...draft, expectedHead: legacy.headId, components: looseComponents }), legacy);
+  const strict = await reviseCampaignProject(legacy, {
+    ...draft, expectedHead: legacy.headId,
+    components: { ...components, video: { ...components.video, requireExactPair: true } },
+  });
+  const restored = await readCampaignProject(JSON.stringify(strict), { expectedHead: strict.headId });
+  assert.equal(restored.revisions[0].id, legacy.headId);
+  assert.equal(restored.revisions[0].components.video.requireExactPair, undefined);
+  assert.equal(restored.revisions[1].components.video.requireExactPair, true);
+
+  const revised = await reviseCampaignProject(restored, { ...draft, expectedHead: restored.headId,
+    placement: { ...placement, territory: 'CA' } });
+  assert.equal(revised.revisions.at(-1).components.video.requireExactPair, true);
+  const edited = JSON.parse(JSON.stringify(revised));
+  delete edited.revisions.at(-1).components.video.requireExactPair;
+  await assert.rejects(readCampaignProject(JSON.stringify(edited)), { code: 'INVALID_CAMPAIGN' });
+
+  const looseRevision = { ...draft, placement: { ...placement, territory: 'CA' }, components: looseComponents };
+  const reset = await reviseCampaignProject(revised, { ...looseRevision, expectedHead: revised.headId });
+  assert.equal(reset.revisions.at(-1).components.video.requireExactPair, false);
+  assert.deepEqual(planCampaignRevision(reset).affected, ['video']);
+  const reopened = await readCampaignProject(JSON.stringify(reset), { expectedHead: reset.headId });
+  assert.equal(reopened.revisions.at(-1).components.video.requireExactPair, false);
+  assert.equal(await reviseCampaignProject(reopened, { ...looseRevision, expectedHead: reopened.headId }), reopened);
+});
+
 test('pins the delivered MP4 hash without treating output-only changes as source changes', async () => {
   const project = await start();
   const changed = await reviseCampaignProject(project, {

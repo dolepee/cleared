@@ -286,6 +286,7 @@
             <div class="actions"><button class="button button-outline" type="submit">Look up mandate</button></div>
           </form>
           <dl id="mandate-details" class="records" hidden></dl>
+          <p class="notice" id="mandate-authority-status" role="status"></p>
           <div id="mandate-controls" hidden>
             <label class="field" id="mandate-offer-field" hidden>Offer IDs for redemption
               <input id="mandate-offer-ids" autocomplete="off" spellcheck="false" placeholder="e.g. 17, 22, 31" aria-describedby="mandate-offer-help">
@@ -521,6 +522,8 @@
               <label class="field">Picture agreement reference <input name="videoAgreement" required maxlength="180" autocomplete="off"></label>
               <label class="field">Expected soundtrack creator account <input name="audioCreator" required autocomplete="off" spellcheck="false"></label>
               <label class="field">Soundtrack agreement reference <input name="audioAgreement" required maxlength="180" autocomplete="off"></label>
+              <label class="field">Picture pairing policy <select name="videoPairing"><option value="">Use signed picture permission</option><option value="required">Require the signed soundtrack fingerprint</option></select></label>
+              <label class="field">Soundtrack pairing policy <select name="audioPairing"><option value="">Use signed soundtrack permission</option><option value="required">Require the signed picture fingerprint</option></select></label>
             </div>
           </fieldset>
           <fieldset>
@@ -615,6 +618,8 @@
           <form id="component-rights-form">
             <label class="field">Role in the revised cut <select name="role"><option value="video">Preserved picture</option><option value="audio">Replacement soundtrack</option></select></label>
             <label class="field">Original source <input name="file" type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" required></label>
+            <label class="field">Counterpart source <input name="counterpartFile" type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" aria-describedby="source-pairing-help"></label>
+            <p class="muted" id="source-pairing-help">If approval is limited to an exact pair, attach the soundtrack when signing for picture, or the picture when signing for soundtrack. Cleared includes its fingerprint in the signature.</p>
             <label class="field">Agreement reference <input name="agreementRef" required maxlength="180" autocomplete="off"></label>
             <label class="field">Required offer terms fingerprint <input name="purchaseTermsDigest" pattern="[0-9a-f]{64}" autocomplete="off" spellcheck="false" aria-describedby="source-purchase-help"></label>
             <p class="muted" id="source-purchase-help">For permission that requires payment, use the terms fingerprint from your finalized offer. Choose a first run date after the purchase.</p>

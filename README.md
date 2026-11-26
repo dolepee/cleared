@@ -2,7 +2,7 @@
 
 Cleared lets an agency’s registered agent buy another approved window for an existing ad. The brand verifies the finished MP4 and the signed terms, then extends that same file at the same destination. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
 
-Open the [brand workspace](https://cleared.dolepee.com/workspace/#replay-testnet-decision) and select **Replay the latest renewal**. The browser compares the offers the agency’s agent considered, verifies the finalized Concordium testnet grant for the US placement and plays the verified synthetic MP4. Select **Check the grant for EU** to see the same grant refused for a different territory. No wallet is needed. [Finalized purchase on CCDExplorer](https://ccdexplorer.io/testnet/transaction/1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961)
+Select **Verify on Testnet** beside the cutoff monitor. The browser compares the offers the agency’s agent considered, verifies the finalized Concordium testnet grant for the US placement and plays the verified synthetic MP4. Select **Check the grant for EU** to see the same grant refused for a different territory. No wallet is needed. [Start verification](https://cleared.dolepee.com/workspace/?replay=1#replay-testnet-decision) · [Finalized purchase on CCDExplorer](https://ccdexplorer.io/testnet/transaction/1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961)
 
 The replay includes the recorded cutoff test. The US release continued serving the same file at the same URL, and the EU control expired. Both test releases used accelerated clocks.
 
@@ -58,9 +58,11 @@ node scripts/check-release.mjs --file campaign.mp4 --brief campaign.json --evide
 
 ## Revise a campaign
 
-Use **Prepare cut** to produce an MP4 and assembly record from a picture track and original soundtrack. In **Campaign revisions**, enter the brand’s own placement plan, both creator accounts and the agreement references from that plan. Attach the delivered MP4 and the two originals. Cleared reproduces the cut and checks each licensor’s signed permission for the requested placement and edit. Review the underlying music rights, including composition and recording. If an agreement permits only a particular picture and soundtrack pairing, use authorization for the exact finished cut or resolve the restriction before release. [U.S. Copyright Office guidance on audiovisual licensing](https://www.copyright.gov/music-modernization/educational-materials/musicians-income.pdf)
+Use **Prepare cut** to produce an MP4 and assembly record from a picture track and original soundtrack. In **Campaign revisions**, enter the brand’s own placement plan, both creator accounts and the agreement references from that plan. Attach the delivered MP4 and the two originals. Cleared reproduces the cut and checks each licensor’s signed permission for the requested placement and edit. Review the underlying music rights, including composition and recording. [U.S. Copyright Office guidance on audiovisual licensing](https://www.copyright.gov/music-modernization/educational-materials/musicians-income.pdf)
 
 Creators can sign a source permission in the workspace. A creator who requires payment first publishes an offer for that source and includes its terms fingerprint in the signed permission. The creator can look up the offer and recover its fingerprint using the deployment and offer ID.
+
+When an agreement limits a source to a particular pair, the creator attaches the **Counterpart source** when signing. Cleared signs that file’s SHA-256 with the source permission and refuses a different counterpart before quoting a purchase or clearing release. In **Expected agreement records**, the brand can require this signed fingerprint for either source according to its own agreements. An uploaded receipt cannot set that requirement.
 
 Set a combined licence budget to price every missing permission before opening the wallet. The quote counts verified purchases toward that budget and lists network fees separately. Cleared funds one exact offer at a time, checks for an existing mandate before funding another, and closes each mandate by the placement start. If the delegate completes a purchase while the producer is away, reopen the same cut and use the agency’s public address to recover its grant. Verify the revised cut before downloading a release package.
 
@@ -87,7 +89,7 @@ node scripts/check-release.mjs --package cleared-cut-and-receipt.zip --brief bra
   --video picture.mp4 --audio soundtrack.m4a
 ```
 
-Use the brand’s own campaign plan and agreement records for `brand-placement.json`. Supply the intended licence scope and each creator’s primary Concordium account and agreement reference. Dates are UTC and the end date is exclusive.
+Use the brand’s own campaign plan and agreement records for `brand-placement.json`. Supply the intended licence scope and each creator’s primary Concordium account and agreement reference. Set `requireExactPair` to `true` for each source whose agreement requires a signed counterpart fingerprint. Dates are UTC and the end date is exclusive.
 
 ```json
 {
@@ -99,7 +101,7 @@ Use the brand’s own campaign plan and agreement records for `brand-placement.j
     "endExclusive": "2026-12-31"
   },
   "expected": {
-    "video": { "creator": "<picture creator account>", "agreementRef": "Picture agreement 04" },
+    "video": { "creator": "<picture creator account>", "agreementRef": "Picture agreement 04", "requireExactPair": true },
     "audio": { "creator": "<soundtrack creator account>", "agreementRef": "Soundtrack agreement 02" }
   }
 }

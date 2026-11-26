@@ -360,6 +360,76 @@ test('an exact-file approval and a re-labelled signature cannot authorize a sour
   assert.equal((await check({ packet: broadened })).code, 'INVALID_PROOF');
 });
 
+async function signPair(role, source, counterpartFile, purchaseTermsDigest) {
+  const terms = await prepareComponentRights({ file: source, role, scope: { ...placement, ...expected[role] },
+    counterpartFile, purchaseTermsDigest });
+  return signComponentRights({ wallet: creators[role].wallet, terms }, { client });
+}
+
+test('both signed counterparts survive a packaged handoff and reject a newly licensed replacement pair', async () => {
+  const pair = {
+    video: await signPair('video', video, audio),
+    audio: await signPair('audio', audio, video),
+  };
+  const strict = Object.fromEntries(Object.entries(expected).map(([role, authority]) =>
+    [role, { ...authority, requireExactPair: true }]));
+  const exact = createCompositionPacket({ recipe, approvals: pair });
+  const checked = await check({ packet: exact, expected: strict });
+  assert.equal(checked.status, 'verified');
+  assert.equal(checked.components.video.counterpartSha256, recipe.audioSha256);
+  assert.equal(checked.components.audio.counterpartSha256, recipe.videoSha256);
+  const handoff = await openCompositionPackage(await packageCompositionHandoff({ ...input, packet: exact, expected: strict }, { client, now }));
+  assert.deepEqual(handoff.packet.approvals, pair);
+
+  const withNewContainerBytes = (source) => new Blob([source, new Uint8Array([0, 0, 0, 8, 102, 114, 101, 101])]);
+  for (const [role, sources] of [['video', { video, audio: withNewContainerBytes(audio) }],
+    ['audio', { video: withNewContainerBytes(video), audio }]]) {
+    const other = role === 'video' ? 'audio' : 'video';
+    const rendered = await renderCut(sources);
+    assert.notEqual(rendered.recipe[`${other}Sha256`], recipe[`${other}Sha256`]);
+    const replacement = await signPair(other, sources[other], sources[role]);
+    const revised = createCompositionPacket({ recipe: rendered.recipe, approvals: { [role]: pair[role], [other]: replacement } });
+    const verdict = await check({ ...sources, file: rendered.file, packet: revised });
+    assert.equal(verdict.code, 'PAIR_MISMATCH');
+    assert.equal(verdict.pendingPurchases, undefined);
+  }
+});
+
+test('brand pairing policy stays independent and a counterpart cannot be changed or dropped after signing', async () => {
+  const strict = { ...expected, video: { ...expected.video, requireExactPair: true } };
+  const untrustedPacket = { ...packet, expected: { ...strict, video: { ...strict.video, requireExactPair: false } } };
+  assert.equal((await check({ packet: untrustedPacket, expected: strict })).code, 'PAIR_PERMISSION_REQUIRED');
+  assert.equal((await check({ packet })).status, 'verified');
+
+  const authorization = await signPair('video', video, audio);
+  for (const counterfeit of ['remove', 'alter', 'add']) {
+    const adjusted = structuredClone(counterfeit === 'add' ? approvals.video : authorization);
+    if (counterfeit === 'remove') delete adjusted.terms.counterpartSha256;
+    else adjusted.terms.counterpartSha256 = counterfeit === 'add' ? recipe.audioSha256 : '00'.repeat(32);
+    const forged = createCompositionPacket({ recipe, approvals: { ...approvals, video: adjusted } });
+    assert.equal((await check({ packet: forged })).code, 'INVALID_SIGNATURE');
+  }
+});
+
+test('a paid pairing requires its exact purchase and checks the counterpart before offering to buy', async () => {
+  const signed = await signPair('audio', audio, video, offerTerms.termsDigest);
+  assert.equal(signed.format, PAID_COMPONENT_RIGHTS_FORMAT);
+  const signedPair = { ...approvals, audio: signed };
+  const incomplete = await check({ packet: createCompositionPacket({ recipe, approvals: signedPair }) });
+  assert.equal(incomplete.code, 'MISSING_PURCHASE');
+  const settled = await check({ packet: createCompositionPacket({ recipe, approvals: signedPair, purchases: { audio: purchaseTx } }) },
+    { client: purchaseClient() });
+  assert.equal(settled.status, 'verified');
+  assert.equal(settled.components.audio.counterpartSha256, recipe.videoSha256);
+
+  const revised = await renderCut({ video: file, audio });
+  const replacement = await signPair('video', file, audio);
+  const wrongPair = createCompositionPacket({ recipe: revised.recipe, approvals: { video: replacement, audio: signed } });
+  const denied = await check({ packet: wrongPair, file: revised.file, video: file });
+  assert.equal(denied.code, 'PAIR_MISMATCH');
+  assert.equal(denied.pendingPurchases, undefined);
+});
+
 test('exposes a requested purchase only after reproducing the cut and validating every other permission', async () => {
   assert.equal(conditionalApproval.format, PAID_COMPONENT_RIGHTS_FORMAT);
   const verdict = await check({ packet: unpaid });
