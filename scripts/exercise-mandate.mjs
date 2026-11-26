@@ -275,9 +275,10 @@ async function transaction({ client, deployment, account, mandate, payload, para
   const verifyKey = credential?.keys?.[0]?.verifyKey;
   requireThat(accountInfo.accountThreshold === 1 && credential?.threshold === 1 && typeof verifyKey === 'string',
     'SIGNER_KEY_MISMATCH');
-  await checkRedemption?.({ deployment, mandate, block, blockTimeMs, offerId: String(params[1]), feeQuote });
+  const guardExpiry = await checkRedemption?.({ deployment, mandate, block, blockTimeMs, offerId: String(params[1]), feeQuote });
+  requireThat(guardExpiry === undefined || Number.isSafeInteger(guardExpiry), 'INVALID_REDEMPTION_DEADLINE');
   requireThat(now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
-  const expiresAt = new Date(Math.floor(Math.min(now() + 120_000, Number(mandate.redeemBy)) / 1000) * 1000);
+  const expiresAt = new Date(Math.floor(Math.min(now() + 120_000, Number(mandate.redeemBy), guardExpiry ?? Infinity) / 1000) * 1000);
   requireThat(+expiresAt > now() + 5000, 'MANDATE_DEADLINE_TOO_CLOSE');
   const key = await signerFromFile(signerPath, account);
   requireThat(verifyKey.toLowerCase() === key.publicKey, 'SIGNER_KEY_MISMATCH');

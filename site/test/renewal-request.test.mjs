@@ -18,7 +18,7 @@ const attachment = (overrides = {}) => new Blob([JSON.stringify({ ...packet, ...
 const baseline = {
   phase: 'baseline', originalEnd: policy.placement.start, endExclusive: policy.placement.start,
   tx: null, sha256: assetHash, renewalPolicySha256: policyHash, territory: policy.placement.territory,
-  channel: policy.placement.channel,
+  channel: policy.placement.channel, wallClockCutover: `${policy.placement.start}T00:00:00.000Z`,
 };
 
 test('reads the brand-authored scope, exact raw Agent Card bytes and its unchanged policy digest', async () => {
@@ -61,9 +61,10 @@ test('checks the brand original cutoff and confirms pending or applied state usi
       return Response.json(status);
     } });
   }
-  assert.deepEqual(await read(baseline), { tx: null, phase: 'baseline' });
+  const wallClockCutover = baseline.wallClockCutover;
+  assert.deepEqual(await read(baseline), { tx: null, phase: 'baseline', wallClockCutover });
   const tx = 'a'.repeat(64);
-  assert.deepEqual(await read({ ...baseline, tx, phase: 'extension', endExclusive: policy.placement.endExclusive }), { tx, phase: 'extension' });
+  assert.deepEqual(await read({ ...baseline, tx, phase: 'extension', endExclusive: policy.placement.endExclusive }), { tx, phase: 'extension', wallClockCutover });
   await assert.rejects(read({ ...baseline, renewalPolicySha256: 'b'.repeat(64) }), { code: 'BRAND_RELEASE_MISMATCH' });
   await assert.rejects(read({ ...baseline, originalEnd: '2026-12-10' }), { code: 'BRAND_RELEASE_MISMATCH' });
   await assert.rejects(read({ ...baseline, tx, phase: 'extension' }), { code: 'BRAND_RELEASE_MISMATCH' });

@@ -80,5 +80,5 @@ export async function checkRenewalPublisher(request, { scope, assetHash, fetchSt
     status.channel === request.scope.channel && status.endExclusive === (settled ? request.scope.endExclusive : request.scope.start),
   'BRAND_RELEASE_MISMATCH', 'The publisher’s approved placement or media differs from the brand renewal request.');
   ensure(status.phase !== 'expired', 'BRAND_RELEASE_EXPIRED', 'The brand’s publishing window has expired.');
-  return { tx: status.tx, phase: status.phase };
+  return { tx: status.tx, phase: status.phase, wallClockCutover: status.wallClockCutover };
 }

@@ -15,13 +15,13 @@ import { verifyEvidence } from '../site/release-evidence.mjs';
 import { ensure, plainObject } from '../site/rights-scope.mjs';
 import { runMandate } from './exercise-mandate.mjs';
 
-const maxJobBytes = 384 * 1024;
+export const MAX_FINISHED_JOB_BYTES = 384 * 1024;
 const maxCardBytes = 64 * 1024;
 const maxCcd = (1n << 64n) - 1n;
 const uint64 = /^(0|[1-9]\d{0,19})$/;
 const sha256 = /^[0-9a-f]{64}$/;
 
-async function loadFile(path, limit) {
+export async function loadBoundedFile(path, limit) {
   ensure(typeof path === 'string' && path.length > 0, 'INVALID_INPUT', 'Provide the required local file path.');
   const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
@@ -56,7 +56,7 @@ function toCcd(amount) {
 }
 
 export async function runFinishedMandate({ job, file, mandate, deployment, execute = false, signerPath, maxFee, retry }, {
-  client = createReadClient(), now = Date.now, ...runner
+  client = createReadClient(), now = Date.now, beforeSign, ...runner
 } = {}) {
   const { policy, authorization, card, maxRedemptionFeeMicroCcd } = readFinishedPurchaseJob(job);
   const { placement, expected } = policy;
@@ -77,6 +77,7 @@ export async function runFinishedMandate({ job, file, mandate, deployment, execu
         { client, now, block: blockHash });
       await verifyAgentCardAuthority({ blockHash, principal: record.principal, delegate: record.agent,
         buyerTokenId: record.buyerTokenId, buyerWalletNonce: record.buyerWalletNonce, card, expected: expected.agent }, { client });
+      if (execute) return beforeSign?.();
     },
   });
   if (!['finalized', 'already_redeemed'].includes(outcome.status)) return outcome;
@@ -103,8 +104,8 @@ async function main() {
     return;
   }
   ensure(!values.signer || values.execute, 'SIGNER_ONLY_FOR_EXECUTION', 'Supply a signer only when executing.');
-  const job = JSON.parse(await loadFile(values.job, maxJobBytes));
-  const file = new Blob([await loadFile(values.file, MAX_RELEASE_FILE_BYTES)], { type: 'video/mp4' });
+  const job = JSON.parse(await loadBoundedFile(values.job, MAX_FINISHED_JOB_BYTES));
+  const file = new Blob([await loadBoundedFile(values.file, MAX_RELEASE_FILE_BYTES)], { type: 'video/mp4' });
   const outcome = await runFinishedMandate({ job, file, mandate: values.mandate, deployment: values.deployment,
     execute: values.execute, signerPath: values.signer, maxFee: values['max-fee-ccd'], retry: values.retry });
   console.log(JSON.stringify(outcome));
