@@ -87,7 +87,8 @@ export async function runFinishedMandate({ job, file, mandate, deployment, execu
       verifyAuthorization: (input) => verifyFinishedExtension(input, { client }),
       verifyAuthority: (input) => verifyFinishedReleaseAuthority(input, { client }),
     });
-    return { ...outcome, releaseVerified: true, outputSha256: result.outputSha256, placement: result.placement };
+    return { ...outcome, releaseVerified: true, outputSha256: result.outputSha256, placement: result.placement,
+      paidMicroCcd: result.purchases[0].paidMicroCcd };
   } catch (error) {
     return { ...outcome, releaseVerified: false, releaseRefusal: error?.code ?? 'FINISHED_RELEASE_VERIFICATION_FAILED' };
   }

@@ -59,7 +59,7 @@ export async function readRenewalRequest(file) {
     policySha256: await sha256Hex(new TextEncoder().encode(JSON.stringify(policy))) };
 }
 
-export async function checkRenewalPublisher(request, { scope, assetHash, fetchStatus = fetch } = {}) {
+export async function checkRenewalPublisher(request, { scope, assetHash, fetchStatus = fetch, allowExpired = false } = {}) {
   ensure(matching(scope, request.scope),
     'SCOPE_MISMATCH', 'The current brief differs from the brand’s approved renewal. Restore the approved placement to continue.');
   ensure(assetHash === request.assetHash, 'FILE_MISMATCH', 'Choose the exact finished ad selected by the brand.');
@@ -79,6 +79,6 @@ export async function checkRenewalPublisher(request, { scope, assetHash, fetchSt
     status.originalEnd === request.scope.start && status.territory === request.scope.territory &&
     status.channel === request.scope.channel && status.endExclusive === (settled ? request.scope.endExclusive : request.scope.start),
   'BRAND_RELEASE_MISMATCH', 'The publisher’s approved placement or media differs from the brand renewal request.');
-  ensure(status.phase !== 'expired', 'BRAND_RELEASE_EXPIRED', 'The brand’s publishing window has expired.');
+  ensure(allowExpired || status.phase !== 'expired', 'BRAND_RELEASE_EXPIRED', 'The brand’s publishing window has expired.');
   return { tx: status.tx, phase: status.phase, wallClockCutover: status.wallClockCutover };
 }

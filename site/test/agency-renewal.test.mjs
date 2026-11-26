@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import { AccountAddress } from '@concordium/web-sdk';
+import { createAgencyOperatorServer } from '../../scripts/agency-operator.mjs';
+import { leaseDelegate } from '../../scripts/agency-renewal.mjs';
+import { checkRenewalPublisher } from '../renewal-request.mjs';
+
+const example = (file) => new URL(`../../examples/testnet-workspace-renewal/${file}`, import.meta.url);
+const policy = JSON.parse(await readFile(example('extension-policy.json'), 'utf8'));
+const authorization = JSON.parse(await readFile(example('extension-approval.json'), 'utf8'));
+const media = await readFile(example('campaign.mp4'));
+const card = await readFile(new URL('../agents/licence-agent-1324-v2.json', import.meta.url));
+const cardBase64 = card.toString('base64');
+const agency = policy.expected.agent.principal;
+const delegate = AccountAddress.toBase58(AccountAddress.fromBuffer(new Uint8Array(32).fill(23)));
+const token = 'fixture-agency-renewal-token-32-bytes';
+const signerPath = '/private/fixture-testnet-delegate.json';
+const mandate = '12';
+const testNow = Date.parse('2026-11-26T12:00:00.000Z');
+const scheduleAt = '2026-11-26T12:01:00.000Z';
+const releaseUrl = 'https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/agency-renewal/';
+const order = { format: 'cleared.finished-purchase/1', policy, authorization, cardBase64,
+  maxRedemptionFeeMicroCcd: '100000000' };
+const packet = { format: 'cleared.finished-renewal-request/1', releaseUrl, policy, authorization, cardBase64 };
+const ready = { status: 'ready', delegate, offerId: '17', capMicroCcd: '650000',
+  maximumFeeAtQuoteMicroCcd: '21000000', expiresAt: '2026-11-26T13:00:00.000Z' };
+const baseline = { tx: null, phase: 'baseline', originalEnd: policy.placement.start,
+  endExclusive: policy.placement.start, wallClockCutover: '2026-11-26T12:10:00.000Z',
+  sha256: authorization.terms.assetHash, territory: policy.placement.territory, channel: policy.placement.channel,
+  renewalPolicySha256: createHash('sha256').update(JSON.stringify(policy)).digest('hex') };
+const txHash = 'a'.repeat(64);
+
+function upload(overrides = {}) {
+  const choices = { order, packet, file: media, mandate, scheduleAt, maxFee: '25', ...overrides };
+  const data = new FormData();
+  data.set('order', new Blob([JSON.stringify(choices.order)]), 'order.json');
+  data.set('brandRequest', new Blob([JSON.stringify(choices.packet)]), 'brand.json');
+  data.set('file', new Blob([choices.file], { type: 'video/mp4' }), 'campaign.mp4');
+  for (const field of ['mandate', 'scheduleAt', 'maxFee']) data.set(field, choices[field]);
+  return data;
+}
+
+async function privateDirectory(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'cleared-agency-renewal-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function mockOperator(directory, overrides) {
+  return createAgencyOperatorServer({ agency, delegate, token, signerPath, maxFeeMicroCcd: '50000000',
+    stateDirectory: directory }, {
+    now: () => testNow,
+    validateSigner: async (path, wallet) => {
+      assert.equal(path, signerPath);
+      assert.equal(wallet, delegate);
+    },
+    renewalInspect: async () => ready,
+    renewalPublisher: async () => baseline,
+    renewalSchedule: async () => assert.fail('A renewal was unexpectedly launched'),
+    ...overrides,
+  });
+}
+
+async function startOperator(t, directory, overrides = {}) {
+  const server = mockOperator(directory, overrides);
+  const listening = once(server, 'listening');
+  server.listen(0, '127.0.0.1');
+  await listening;
+  const close = () => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+  t.after(close);
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  function get(path, capability = token) {
+    return fetch(`${origin}/agent/renewal/${path}`, { headers: { 'x-cleared-operator-token': capability } });
+  }
+  function post(path, body, headers = {}) {
+    return fetch(`${origin}/agent/renewal/${path}`, { method: 'POST', body,
+      headers: { Origin: origin, 'x-cleared-operator-token': token, ...headers } });
+  }
+  return { close, get, post, review: (fields) => post('review', upload(fields)),
+    arm: (id, body) => post('arm', body, { 'x-cleared-review': id }) };
+}
+
+async function expectCode(response, status, code) {
+  assert.equal(response.status, status);
+  assert.equal((await response.json()).code, code);
+}
+
+async function tracking(operator, check) {
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const state = await (await operator.get('status')).json();
+    if (check(state)) return state;
+    await wait(10);
+  }
+  assert.fail('The tracked state did not arrive');
+}
+
+test('renewal routes authenticate callers and refuse substituted order, MP4 or mandate before arming', async (t) => {
+  const directory = await privateDirectory(t);
+  const inspected = [];
+  const operator = await startOperator(t, directory, { renewalInspect: async (input) => {
+    assert.equal(input.execute, undefined);
+    inspected.push(input.mandate);
+    return input.mandate === mandate ? ready : { ...ready, delegate: agency };
+  } });
+  await expectCode(await operator.get('status', ''), 403, 'OPERATOR_ACCESS');
+  await expectCode(await operator.post('review', upload(), { Origin: 'https://foreign.example' }), 403, 'OPERATOR_ACCESS');
+  await expectCode(await operator.post('arm', undefined, { 'x-cleared-operator-token': '' }), 403, 'OPERATOR_ACCESS');
+  assert.equal((await operator.get('arm')).status, 405);
+  assert.equal((await operator.post('status')).status, 405);
+  await expectCode(await operator.review({ order: { ...order, policy: { ...policy,
+    placement: { ...policy.placement, territory: 'EU' } } } }), 422, 'BRAND_ORDER_MISMATCH');
+  await expectCode(await operator.review({ file: Buffer.from('substituted clip') }), 422, 'FILE_MISMATCH');
+  await expectCode(await operator.review({ mandate: '00012' }), 422, 'INVALID_MANDATE_ID');
+  await expectCode(await operator.review({ mandate: '13' }), 422, 'DELEGATE_MISMATCH');
+  assert.deepEqual(inspected, ['13']);
+  await expectCode(await operator.arm('unreviewed'), 422, 'REVIEW_REQUIRED');
+  assert.deepEqual(await (await operator.get('status')).json(), { status: 'empty' });
+});
+
+test('arming persists only the exact reviewed renewal and a restarted operator resumes it without the browser', async (t) => {
+  const directory = await privateDirectory(t);
+  let now = testNow;
+  const launched = [];
+  const initial = await startOperator(t, directory, {
+    now: () => now,
+    renewalSchedule(input) {
+      launched.push(input);
+      return new Promise(() => {});
+    },
+  });
+  const first = await (await initial.review()).json();
+  assert.equal(first.status, 'ready');
+  now = Date.parse(scheduleAt);
+  await expectCode(await initial.arm(first.reviewId), 422, 'REVIEW_REQUIRED');
+  assert.equal(launched.length, 0);
+
+  now = testNow;
+  const next = await (await initial.review()).json();
+  await expectCode(await initial.arm(first.reviewId), 422, 'REVIEW_REQUIRED');
+  const response = await initial.arm(next.reviewId, JSON.stringify({ mandate: '999', maxFee: '99' }));
+  assert.equal(response.status, 202);
+  assert.equal((await response.json()).mandateId, mandate);
+  await expectCode(await initial.arm(next.reviewId), 409, 'RENEWAL_ACTIVE');
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0].mandate, mandate);
+  assert.equal(launched[0].maxFee, '25');
+  const savedPath = join(directory, 'renewal.json');
+  const saved = JSON.parse(await readFile(savedPath, 'utf8'));
+  assert.equal((await stat(savedPath)).mode & 0o777, 0o600);
+  assert.equal(saved.view.status, 'scheduled');
+  assert.equal(saved.input.signerPath, undefined);
+  assert.equal(saved.input.reviewId, undefined);
+  await initial.close();
+
+  const restarted = await startOperator(t, directory, {
+    async renewalSchedule(input, hooks) {
+      launched.push(input);
+      hooks.onDue();
+      return { status: 'uncertain', txHash, reason: 'FINALITY_NOT_CONFIRMED' };
+    },
+    async renewalInspect() {
+      return { status: 'uncertain', txHash, reason: 'FINALITY_NOT_CONFIRMED' };
+    },
+  });
+  const tracked = await tracking(restarted, (state) => state.status === 'awaiting-settlement');
+  assert.equal(tracked.txHash, txHash);
+  assert.equal(launched.length, 2);
+  assert.equal(launched[1].signerPath, signerPath);
+  assert.equal(launched[1].mandate, mandate);
+  assert.equal(launched[1].scheduleAt, scheduleAt);
+  assert.deepEqual(launched[1].job, order);
+  assert.deepEqual(JSON.parse(await launched[1].brandRequest.text()), packet);
+  assert.deepEqual(Buffer.from(await launched[1].file.arrayBuffer()), media);
+});
+
+test('after restart, pending or incompletely verified settlement is read-only and the brand phase remains current', async (t) => {
+  const directory = await privateDirectory(t);
+  let scheduled = false;
+  const initial = await startOperator(t, directory, {
+    async renewalSchedule() {
+      scheduled = true;
+      return { status: 'uncertain', txHash, reason: 'FINALITY_NOT_CONFIRMED' };
+    },
+    async renewalInspect(input) {
+      assert.equal(input.signerPath, undefined);
+      return scheduled ? { status: 'uncertain', txHash, reason: 'FINALITY_NOT_CONFIRMED' } : ready;
+    },
+  });
+  const review = await (await initial.review()).json();
+  assert.equal((await initial.arm(review.reviewId)).status, 202);
+  await tracking(initial, ({ status }) => status === 'awaiting-settlement');
+  await initial.close();
+
+  let chain = { status: 'finalized', txHash, releaseVerified: false, releaseRefusal: 'CHAIN_UNAVAILABLE' };
+  let brand = baseline;
+  let brandReads = 0;
+  const restarted = await startOperator(t, directory, {
+    async renewalInspect(input) {
+      assert.equal(input.mandate, mandate);
+      assert.equal(input.signerPath, undefined);
+      assert.equal(input.execute, undefined);
+      assert.equal(input.retry, undefined);
+      return chain;
+    },
+    async renewalPublisher(request, options) {
+      return checkRenewalPublisher(request, { ...options, fetchStatus: async (url, fetchOptions) => {
+        assert.equal(url.href, `${releaseUrl}status`);
+        assert.equal(fetchOptions.method, 'GET');
+        assert.equal(fetchOptions.credentials, 'omit');
+        assert.equal(fetchOptions.redirect, 'error');
+        assert.equal(fetchOptions.body, undefined);
+        ++brandReads;
+        return Response.json(brand);
+      } });
+    },
+  });
+  const awaiting = await (await restarted.get('status')).json();
+  assert.equal(awaiting.status, 'awaiting-settlement');
+  assert.equal(awaiting.txHash, txHash);
+  assert.equal(awaiting.releaseVerified, false);
+  assert.equal(awaiting.code, 'CHAIN_UNAVAILABLE');
+  assert.match(awaiting.message, /purchase finalized/);
+  assert.equal(brandReads, 0);
+  await expectCode(await restarted.review(), 409, 'RENEWAL_ACTIVE');
+
+  chain = { status: 'already_redeemed', txHash, releaseVerified: true, paidMicroCcd: '650000' };
+  const pending = await (await restarted.get('status')).json();
+  assert.equal(pending.status, 'finalized');
+  assert.equal(pending.brandStatus, 'pending');
+  assert.equal(pending.paidMicroCcd, '650000');
+  assert.equal(pending.code, undefined);
+  assert.equal(pending.message, undefined);
+  await expectCode(await restarted.review(), 422, 'BRAND_RECONCILIATION_PENDING');
+
+  brand = { ...baseline, tx: txHash, endExclusive: policy.placement.endExclusive };
+  const applied = await (await restarted.get('status')).json();
+  assert.equal(applied.brandStatus, 'applied');
+  assert.equal(applied.brandPhase, 'baseline');
+
+  brand = { ...brand, phase: 'expired' };
+  const expired = await (await restarted.get('status')).json();
+  assert.equal(expired.brandStatus, 'applied');
+  assert.equal(expired.brandPhase, 'expired');
+  assert.equal(brandReads, 3);
+});
+
+test('a failed listen never restores a job, and two instances cannot lease the same delegate', async (t) => {
+  const first = await startOperator(t, await privateDirectory(t));
+  const firstLease = await leaseDelegate(delegate);
+  const closeLease = (lease) => new Promise((resolve) => lease.close(resolve));
+  t.after(() => closeLease(firstLease));
+  await assert.rejects(leaseDelegate(delegate), { code: 'DELEGATE_IN_USE' });
+  await closeLease(firstLease);
+  const replacement = await leaseDelegate(delegate);
+  t.after(() => closeLease(replacement));
+
+  let restored = false;
+  const duplicate = mockOperator(undefined, { renewalStore: { async read() { restored = true; } } });
+  const bind = once(duplicate, 'error');
+  duplicate.listen(Number(new URL((await first.get('status')).url).port), '127.0.0.1');
+  const [error] = await bind;
+  assert.equal(error.code, 'EADDRINUSE');
+  assert.equal(restored, false);
+});
