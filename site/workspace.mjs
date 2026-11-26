@@ -1163,11 +1163,12 @@ let agentReplayVideoUrl;
 let verifiedAgentReplay;
 agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
   const resultPanel = byId('agent-replay-result');
+  const replayMedia = byId('agent-replay-media');
   const replayVideo = byId('agent-replay-video');
   const cutoffPanel = byId('agent-replay-cutoff');
   verifiedAgentReplay = undefined;
   resultPanel.hidden = true;
-  replayVideo.hidden = true;
+  replayMedia.hidden = true;
   byId('agent-replay-brand-details').hidden = true;
   cutoffPanel.hidden = true;
   setNotice('agent-replay-eu-status', '');
@@ -1209,9 +1210,9 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     details('agent-replay-brand-details', [['MP4 SHA-256', outputSha256]]);
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
     replayVideo.src = agentReplayVideoUrl;
-    replayVideo.hidden = false;
+    replayMedia.hidden = false;
+    verifiedAgentReplay = { handoff, config, tx };
     if (matches && matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 })) {
-      verifiedAgentReplay = { handoff, config, tx };
       details('agent-replay-cutoff-details', [
         ['US paid social', `${cutoffRecord.us.originalEnd} → ${cutoffRecord.us.endExclusive} UTC · Same MP4 URL served across cutoff`],
         ['EU paid social', `${cutoffRecord.eu.endExclusive} UTC · Original cutoff held · HTTP ${cutoffRecord.eu.httpAfter} after cutoff`],

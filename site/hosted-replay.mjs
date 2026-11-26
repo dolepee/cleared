@@ -11,7 +11,7 @@ export function matchesCutoffRecord(record, { grant, comparisonBlock, outputSha2
   const appliedAt = Date.parse(record.applicationAlarmAt);
   return record.format === 'cleared.hosted-cutoff-record/1' && record.clockMode === 'synthetic-utc-accelerated' &&
     record.mediaRequest === 'byte-range' && record.tx === grant.tx &&
-    (record.comparisonBlock === undefined || record.comparisonBlock === comparisonBlock) &&
+    typeof comparisonBlock === 'string' && record.comparisonBlock === comparisonBlock &&
     record.assetSha256 === outputSha256 && outputSha256 === grant.assetHash && grant.territory === 'US' &&
     us.tx === grant.tx && us.originalEnd === grant.runStart && us.endExclusive === grant.runEnd &&
     us.httpBefore === 206 && us.httpAfter === 206 && crosses(us, cutoff) && Date.parse(us.simulatedAfter) < day(grant.runEnd) &&

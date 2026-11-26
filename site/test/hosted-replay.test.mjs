@@ -19,6 +19,8 @@ test('the recorded cutoff is presented for the exact settled grant and uploaded 
   assert(matchesCutoffRecord(cutoff, { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord(cutoff, { grant, comparisonBlock, outputSha256: 'a'.repeat(64) }));
   assert(!matchesCutoffRecord(cutoff, { grant, comparisonBlock: 'a'.repeat(64), outputSha256 }));
+  const { comparisonBlock: recordedBlock, ...incompleteRecord } = cutoff;
+  assert(!matchesCutoffRecord(incompleteRecord, { grant, comparisonBlock: recordedBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...cutoff, eu: { ...cutoff.eu, endExclusive: grant.runEnd } },
     { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...cutoff, applicationAlarmAt: cutoff.us.wallClockCutoff },
