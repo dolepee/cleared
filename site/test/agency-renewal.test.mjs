@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { AccountAddress } from '@concordium/web-sdk';
 import { createAgencyOperatorServer } from '../../scripts/agency-operator.mjs';
-import { leaseDelegate } from '../../scripts/agency-renewal.mjs';
+import { leaseDelegate, leaseStateDirectory, renewalStorage } from '../../scripts/agency-renewal.mjs';
 import { checkRenewalPublisher } from '../renewal-request.mjs';
 
 const example = (file) => new URL(`../../examples/testnet-workspace-renewal/${file}`, import.meta.url);
@@ -86,7 +86,9 @@ async function startOperator(t, directory, overrides = {}) {
       headers: { Origin: origin, 'x-cleared-operator-token': token, ...headers } });
   }
   return { close, get, post, review: (fields) => post('review', upload(fields)),
-    arm: (id, body) => post('arm', body, { 'x-cleared-review': id }) };
+    arm: (id, body) => post('arm', body, { 'x-cleared-review': id }),
+    disarm: (id, headers = {}) => post('disarm', JSON.stringify({ id }),
+      { 'Content-Type': 'application/json', ...headers }) };
 }
 
 async function expectCode(response, status, code) {
@@ -270,4 +272,226 @@ test('a failed listen never restores a job, and two instances cannot lease the s
   const [error] = await bind;
   assert.equal(error.code, 'EADDRINUSE');
   assert.equal(restored, false);
+});
+
+test('the state directory lease excludes aliases and allows a separate private directory', async (t) => {
+  const directory = await privateDirectory(t);
+  const separate = await privateDirectory(t);
+  const alias = join(separate, 'alias');
+  await symlink(directory, alias, 'dir');
+  const originalLease = await leaseStateDirectory(directory);
+  t.after(() => new Promise((resolve) => originalLease.close(resolve)));
+  await assert.rejects(leaseStateDirectory(alias), { code: 'RENEWAL_STATE_IN_USE' });
+  const separateLease = await leaseStateDirectory(separate);
+  t.after(() => new Promise((resolve) => separateLease.close(resolve)));
+});
+
+test('disarm beats the signing claim, survives restart, and cannot stop a replacement from a stale tab', { timeout: 5000 }, async (t) => {
+  const directory = await privateDirectory(t);
+  const store = renewalStorage(directory);
+  const beforeClaim = Promise.withResolvers();
+  const reachedPreflight = Promise.withResolvers();
+  const claimResult = Promise.withResolvers();
+  const stopWriteStarted = Promise.withResolvers();
+  const finishStopWrite = Promise.withResolvers();
+  const releaseOldResult = Promise.withResolvers();
+  let launched = 0;
+  const initial = await startOperator(t, directory, {
+    renewalStore: {
+      read: store.read,
+      async write(record) {
+        if (record.view.status === 'disarmed') {
+          stopWriteStarted.resolve();
+          await finishStopWrite.promise;
+        }
+        return store.write(record);
+      },
+    },
+    async renewalSchedule(input, hooks) {
+      if (++launched > 1) return new Promise(() => {});
+      assert.equal(typeof hooks.commitSigning, 'function');
+      hooks.onDue();
+      reachedPreflight.resolve();
+      await beforeClaim.promise;
+      try {
+        await hooks.commitSigning();
+      } catch (error) {
+        claimResult.resolve(error);
+        await releaseOldResult.promise;
+        throw error;
+      }
+      claimResult.resolve(undefined);
+      assert.fail('A disarmed job reached signing');
+    },
+  });
+  const review = await (await initial.review()).json();
+  const armResponse = await initial.arm(review.reviewId);
+  assert.equal(armResponse.status, 202);
+  const armed = await armResponse.json();
+  assert.equal(typeof armed.id, 'string');
+  await reachedPreflight.promise;
+
+  assert.equal((await initial.get('disarm')).status, 405);
+  await expectCode(await initial.disarm(armed.id, { 'x-cleared-operator-token': '' }), 403, 'OPERATOR_ACCESS');
+  await expectCode(await initial.disarm(armed.id, { Origin: 'https://foreign.example' }), 403, 'OPERATOR_ACCESS');
+  const stopResponse = initial.disarm(armed.id);
+  await stopWriteStarted.promise;
+  beforeClaim.resolve();
+  assert.ok(await claimResult.promise instanceof Error);
+  finishStopWrite.resolve();
+  const stoppedResponse = await stopResponse;
+  assert.equal(stoppedResponse.status, 200);
+  const stopped = await stoppedResponse.json();
+  assert.equal(stopped.status, 'disarmed');
+  assert.equal(stopped.mandateId, mandate);
+  assert.equal(stopped.txHash, undefined);
+  const savedPath = join(directory, 'renewal.json');
+  assert.equal(JSON.parse(await readFile(savedPath, 'utf8')).view.status, 'disarmed');
+
+  const replacementReview = await (await initial.review()).json();
+  const replacementArm = await initial.arm(replacementReview.reviewId);
+  assert.equal(replacementArm.status, 202);
+  const replacement = await replacementArm.json();
+  assert.notEqual(replacement.id, armed.id);
+  assert.equal(launched, 2);
+  await expectCode(await initial.disarm(armed.id), 422, 'RENEWAL_JOB_MISMATCH');
+
+  releaseOldResult.resolve();
+  assert.equal((await (await initial.get('status')).json()).id, replacement.id);
+  assert.equal(JSON.parse(await readFile(savedPath, 'utf8')).view.id, replacement.id);
+  assert.equal((await initial.disarm(replacement.id)).status, 200);
+  await initial.close();
+
+  let resumed = 0;
+  const restarted = await startOperator(t, directory, {
+    renewalSchedule() {
+      ++resumed;
+      return new Promise(() => {});
+    },
+  });
+  assert.equal((await (await restarted.get('status')).json()).status, 'disarmed');
+  assert.equal(resumed, 0);
+});
+
+test('once signing claims the renewal, disarm refuses and restart only checks the journaled transaction', { timeout: 5000 }, async (t) => {
+  const directory = await privateDirectory(t);
+  const signing = Promise.withResolvers();
+  const allowJournal = Promise.withResolvers();
+  const journaled = Promise.withResolvers();
+  const initial = await startOperator(t, directory, {
+    async renewalSchedule(input, hooks) {
+      hooks.onDue();
+      await hooks.commitSigning();
+      signing.resolve();
+      await allowJournal.promise;
+      await hooks.onJournaled({ txHash });
+      journaled.resolve();
+      return new Promise(() => {});
+    },
+  });
+  const review = await (await initial.review()).json();
+  const armResponse = await initial.arm(review.reviewId);
+  assert.equal(armResponse.status, 202);
+  const armed = await armResponse.json();
+  await signing.promise;
+
+  const claimed = await (await initial.get('status')).json();
+  assert.equal(claimed.status, 'signing');
+  await expectCode(await initial.disarm(armed.id), 409, 'RENEWAL_SIGNING_STARTED');
+  allowJournal.resolve();
+  await journaled.promise;
+  assert.equal((await (await initial.get('status')).json()).txHash, txHash);
+  await initial.close();
+
+  let reads = 0;
+  const restarted = await startOperator(t, directory, {
+    async renewalInspect(input) {
+      assert.equal(input.mandate, mandate);
+      assert.equal(input.signerPath, undefined);
+      assert.equal(input.execute, undefined);
+      assert.equal(input.retry, undefined);
+      ++reads;
+      return { status: 'uncertain', txHash, reason: 'FINALITY_NOT_CONFIRMED' };
+    },
+  });
+  const tracked = await tracking(restarted, (state) => state.txHash === txHash);
+  assert.equal(tracked.id, armed.id);
+  assert.ok(reads > 0);
+  await expectCode(await restarted.disarm(armed.id), 409, 'RENEWAL_SIGNING_STARTED');
+});
+
+test('a failed durable signing claim never reaches the signer or retries on restart', async (t) => {
+  const directory = await privateDirectory(t);
+  const store = renewalStorage(directory);
+  let signs = 0;
+  const initial = await startOperator(t, directory, {
+    renewalStore: {
+      read: store.read,
+      async write(record) {
+        if (record.view.status === 'signing') {
+          throw Object.assign(new Error('Signing marker could not be synced'), { code: 'EIO' });
+        }
+        return store.write(record);
+      },
+    },
+    async renewalSchedule(input, hooks) {
+      hooks.onDue();
+      await hooks.commitSigning();
+      ++signs;
+      return { status: 'uncertain', txHash };
+    },
+  });
+  const review = await (await initial.review()).json();
+  assert.equal((await initial.arm(review.reviewId)).status, 202);
+  const failed = await tracking(initial, (state) => state.status === 'blocked');
+  assert.equal(failed.txHash, undefined);
+  assert.equal(signs, 0);
+  await initial.close();
+
+  let resumed = 0;
+  const restarted = await startOperator(t, directory, {
+    renewalSchedule() {
+      ++resumed;
+      return new Promise(() => {});
+    },
+  });
+  assert.equal((await (await restarted.get('status')).json()).status, 'blocked');
+  assert.equal(resumed, 0);
+});
+
+test('a terminal write cannot race a second disarm write', { timeout: 5000 }, async (t) => {
+  const directory = await privateDirectory(t);
+  const store = renewalStorage(directory);
+  const finishSchedule = Promise.withResolvers();
+  const writingOutcome = Promise.withResolvers();
+  const finishWrite = Promise.withResolvers();
+  const operator = await startOperator(t, directory, {
+    renewalStore: {
+      read: store.read,
+      async write(record) {
+        if (record.view.status === 'blocked') {
+          writingOutcome.resolve();
+          await finishWrite.promise;
+        }
+        assert.notEqual(record.view.status, 'disarmed');
+        return store.write(record);
+      },
+    },
+    async renewalSchedule(input, hooks) {
+      hooks.onDue();
+      await finishSchedule.promise;
+      return { status: 'returned', reason: 'MANDATE_CLOSED' };
+    },
+  });
+  const review = await (await operator.review()).json();
+  const armed = await (await operator.arm(review.reviewId)).json();
+  finishSchedule.resolve();
+  await writingOutcome.promise;
+  try {
+    await expectCode(await operator.disarm(armed.id), 409, 'RENEWAL_OUTCOME_SAVING');
+  } finally {
+    finishWrite.resolve();
+  }
+  assert.equal((await tracking(operator, (state) => state.status === 'blocked')).code, 'MANDATE_CLOSED');
+  assert.equal((await store.read()).view.status, 'blocked');
 });

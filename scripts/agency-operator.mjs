@@ -14,7 +14,7 @@ import {
 import { ensure, VerificationError } from '../site/rights-scope.mjs';
 import { checkDelegateSigner, readDelegateSignerAddress, signRegistryBindingRequest } from './exercise-mandate.mjs';
 import { MAX_FINISHED_JOB_BYTES } from './exercise-finished-mandate.mjs';
-import { createAgencyRenewal, leaseDelegate, localOperatorToken, renewalStorage } from './agency-renewal.mjs';
+import { createAgencyRenewal, leaseDelegate, leaseStateDirectory, localOperatorToken, renewalStorage } from './agency-renewal.mjs';
 import { planRevision } from './revision-agent-plan.mjs';
 import { preflightRevisionSettlement, revisionApproval, revisionFeeQuotes, settleRevision } from './revision-agent-execute.mjs';
 
@@ -33,22 +33,20 @@ function send(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
-async function readBindingUpload(request) {
+async function readJson(request, limit, code, message) {
   const contentType = request.headers['content-type'] ?? '';
   const size = Number(request.headers['content-length']);
-  const message = 'Choose a Cleared registry binding request JSON no larger than 4 KiB.';
-  ensure(Number.isSafeInteger(size) && size > 0 && size <= BINDING_REQUEST_BYTES && /^application\/json(?:\s*;|$)/i.test(contentType),
-    'INVALID_BINDING_UPLOAD', message);
+  ensure(Number.isSafeInteger(size) && size > 0 && size <= limit && /^application\/json(?:\s*;|$)/i.test(contentType), code, message);
   const chunks = [];
   let received = 0;
   for await (const chunk of request) {
     received += chunk.length;
-    ensure(received <= size, 'INVALID_BINDING_UPLOAD', message);
+    ensure(received <= size, code, message);
     chunks.push(chunk);
   }
-  ensure(received === size, 'INVALID_BINDING_UPLOAD', message);
+  ensure(received === size, code, message);
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-  catch { throw new VerificationError('INVALID_BINDING_UPLOAD', message); }
+  catch { throw new VerificationError(code, message); }
 }
 
 async function readMultipart(request, limit, message) {
@@ -246,8 +244,9 @@ export function createAgencyOperatorServer({ agency, delegate, signerPath, maxFe
     const binding = path === '/agent/binding-proof';
     const renewalReview = path === '/agent/renewal/review';
     const renewalArm = path === '/agent/renewal/arm';
+    const renewalDisarm = path === '/agent/renewal/disarm';
     const renewalStatus = path === '/agent/renewal/status';
-    const post = path === '/agent/review' || path === '/agent/execute' || binding || renewalReview || renewalArm;
+    const post = path === '/agent/review' || path === '/agent/execute' || binding || renewalReview || renewalArm || renewalDisarm;
     if (!asset && !post && !renewalStatus && path !== '/agent/status' && path !== '/agent/handoff') return response.writeHead(404).end();
     const method = post ? 'POST' : 'GET';
     if (request.method !== method) return response.writeHead(405, { Allow: method }).end();
@@ -272,14 +271,21 @@ export function createAgencyOperatorServer({ agency, delegate, signerPath, maxFe
       await renewal.initialize();
       if (renewalStatus) return send(response, 200, await renewal.status());
       if (busy) return send(response, 409, { code: 'OPERATOR_BUSY', message: 'The agency operator is already checking an approval.' });
-      if (renewal.blocksSigning()) return send(response, 409, { code: 'RENEWAL_ACTIVE', message: 'Check the scheduled renewal before approving other work for this delegate.' });
+      if (!renewalDisarm && renewal.blocksSigning()) return send(response, 409, { code: 'RENEWAL_ACTIVE', message: 'Check the scheduled renewal before approving other work for this delegate.' });
       busy = true;
       try {
         if (renewalReview) return send(response, 200, await renewal.review(await readRenewal(request)));
         if (renewalArm) return send(response, 202, await renewal.arm(headers['x-cleared-review']));
+        if (renewalDisarm) {
+          const value = await readJson(request, 128, 'INVALID_RENEWAL_JOB', 'Supply the currently displayed renewal ID.');
+          ensure(typeof value?.id === 'string' && /^[A-Za-z0-9_-]{32}$/.test(value.id),
+            'INVALID_RENEWAL_JOB', 'Supply the currently displayed renewal ID.');
+          return send(response, 200, await renewal.disarm(value.id));
+        }
         if (binding) {
           ensure(expectedDelegate, 'BINDING_OPERATOR_UNAVAILABLE', 'Start the local operator with the private delegate signer to sign a binding request.');
-          const value = await readBindingUpload(request);
+          const value = await readJson(request, BINDING_REQUEST_BYTES, 'INVALID_BINDING_UPLOAD',
+            'Choose a Cleared registry binding request JSON no larger than 4 KiB.');
           const proof = await signBinding(value, { agency: expectedAgency, delegate: expectedDelegate, signerPath }, { now });
           response.setHeader('Content-Disposition', 'attachment; filename="cleared-binding-proof.json"');
           return send(response, 200, proof);
@@ -290,7 +296,11 @@ export function createAgencyOperatorServer({ agency, delegate, signerPath, maxFe
     } catch (error) {
       const { code, message } = blockedResult(error);
       if (response.headersSent) response.destroy();
-      else send(response, error instanceof VerificationError ? 422 : 503, { code, message });
+      else {
+        const status = ['RENEWAL_SIGNING_STARTED', 'RENEWAL_OUTCOME_SAVING'].includes(code) ? 409
+          : code === 'RENEWAL_DISARM_NOT_SAVED' ? 503 : error instanceof VerificationError ? 422 : 503;
+        send(response, status, { code, message });
+      }
     }
   });
   server.once('listening', () => { void renewal.initialize(); });
@@ -309,22 +319,28 @@ async function main() {
   const maxFeeMicroCcd = parseCcd(values['max-fee-ccd']);
   ensure(maxFeeMicroCcd > 0n, 'OPERATOR_CONFIG', 'Set a positive local redemption fee ceiling.');
   const stateDirectory = resolve(values['state-dir'] ?? fileURLToPath(new URL(`../var/agency/${agency}/`, import.meta.url)));
-  const token = await localOperatorToken(stateDirectory);
   const signerPath = resolve(values.signer);
   const delegate = await readDelegateSignerAddress(signerPath);
-  const server = createAgencyOperatorServer({ agency, delegate, signerPath, stateDirectory,
-    maxFeeMicroCcd, token });
-  const lease = await leaseDelegate(delegate);
-  server.once('close', () => lease.close());
-  server.on('error', (error) => {
-    lease.close();
-    console.error(`Agency operator could not listen: ${error.code ?? 'SERVER_ERROR'}`);
-    process.exitCode = 1;
-  });
-  server.listen(port, '127.0.0.1', () => {
-    console.log(`Open the agency operator on this computer at http://127.0.0.1:${server.address().port}/agent/#${token}`);
-    console.log(`Delegate wallet: ${delegate}`);
-  });
+  const leases = [await leaseDelegate(delegate)];
+  const release = () => leases.forEach((lease) => lease.close());
+  try {
+    leases.push(await leaseStateDirectory(stateDirectory));
+    const token = await localOperatorToken(stateDirectory);
+    const server = createAgencyOperatorServer({ agency, delegate, signerPath, stateDirectory, maxFeeMicroCcd, token });
+    server.once('close', release);
+    server.on('error', (error) => {
+      release();
+      console.error(`Agency operator could not listen: ${error.code ?? 'SERVER_ERROR'}`);
+      process.exitCode = 1;
+    });
+    server.listen(port, '127.0.0.1', () => {
+      console.log(`Open the agency operator on this computer at http://127.0.0.1:${server.address().port}/agent/#${token}`);
+      console.log(`Delegate wallet: ${delegate}`);
+    });
+  } catch (error) {
+    release();
+    throw error;
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
