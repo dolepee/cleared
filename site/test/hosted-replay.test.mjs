@@ -7,12 +7,12 @@ import legacyCutoff from '../../examples/testnet-workspace-renewal/legacy-cutoff
 import { matchesCutoffRecord } from '../hosted-replay.mjs';
 
 const grant = {
-  tx: '47587fc340f95601c50118c5b047e0b05a7d0dd399a3f249b52b3b1c97152ea2',
-  grantedAtMs: Date.parse('2026-11-26T10:27:36.495Z'),
-  assetHash: 'c78d1a225a3e12110937ed7feb6bc55d089e3a6a99dc3b0455487acdcb165762',
-  runStart: '2026-12-12', runEnd: '2026-12-19', territory: 'US',
+  tx: '1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961',
+  grantedAtMs: Date.parse('2026-11-26T11:41:36.495Z'),
+  assetHash: '45ca8474359cd2d5e873089ac7b173077704344398bac2239863ccc939c2c610',
+  runStart: '2026-12-14', runEnd: '2026-12-21', territory: 'US',
 };
-const comparisonBlock = '2192a64075fddc39a35c356379c4441dbcf0d633bbb7c21a54239e3301a72b70';
+const comparisonBlock = 'fc986fd396869ea6600497a56b603afc7c62d9656cf4c34b6c0b78a679252996';
 
 test('the recorded cutoff is presented for the exact settled grant and uploaded verification copy', async () => {
   const file = await readFile(new URL('../../examples/testnet-workspace-renewal/campaign.mp4', import.meta.url));
@@ -30,7 +30,7 @@ test('the recorded cutoff is presented for the exact settled grant and uploaded 
   assert(!matchesCutoffRecord(withoutObservation, { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...withoutObservation, applicationAlarmAt: observed }, { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: cutoff.us.wallClockCutoff }, { grant, comparisonBlock, outputSha256 }));
-  assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: '2026-11-26T10:27:36.494Z' }, { grant, comparisonBlock, outputSha256 }));
+  assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: '2026-11-26T11:41:36.494Z' }, { grant, comparisonBlock, outputSha256 }));
 });
 
 test('the historical byte-range record still verifies against its own finalized grant', () => {

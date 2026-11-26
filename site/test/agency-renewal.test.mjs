@@ -11,10 +11,10 @@ import { createAgencyOperatorServer } from '../../scripts/agency-operator.mjs';
 import { leaseDelegate, leaseStateDirectory, renewalStorage } from '../../scripts/agency-renewal.mjs';
 import { checkRenewalPublisher } from '../renewal-request.mjs';
 
-const example = (file) => new URL(`../../examples/testnet-workspace-renewal/${file}`, import.meta.url);
+const example = (file) => new URL(`../../examples/hosted-brand-reconcile/${file}`, import.meta.url);
 const policy = JSON.parse(await readFile(example('extension-policy.json'), 'utf8'));
 const authorization = JSON.parse(await readFile(example('extension-approval.json'), 'utf8'));
-const media = await readFile(example('campaign.mp4'));
+const media = await readFile(new URL('../../examples/testnet-extension/campaign.mp4', import.meta.url));
 const card = await readFile(new URL('../agents/licence-agent-1324-v2.json', import.meta.url));
 const cardBase64 = card.toString('base64');
 const agency = policy.expected.agent.principal;

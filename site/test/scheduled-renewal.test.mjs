@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { scheduleFinishedRenewal } from '../../scripts/schedule-finished-renewal.mjs';
 
-const fixture = (file) => new URL(`../../examples/testnet-workspace-renewal/${file}`, import.meta.url);
+const fixture = (file) => new URL(`../../examples/hosted-brand-reconcile/${file}`, import.meta.url);
 const policy = JSON.parse(await readFile(fixture('extension-policy.json'), 'utf8'));
 const authorization = JSON.parse(await readFile(fixture('extension-approval.json'), 'utf8'));
 const card = await readFile(new URL('../agents/licence-agent-1324-v2.json', import.meta.url));
@@ -14,7 +14,8 @@ const packet = { format: 'cleared.finished-renewal-request/1',
 const order = { format: 'cleared.finished-purchase/1',
   policy, authorization, cardBase64, maxRedemptionFeeMicroCcd: '100000000' };
 const options = { job: order, brandRequest: new Blob([JSON.stringify(packet)]),
-  file: new Blob([await readFile(fixture('campaign.mp4'))]), mandate: '12', signerPath: '/private/test-signer.json',
+  file: new Blob([await readFile(new URL('../../examples/testnet-extension/campaign.mp4', import.meta.url))]),
+  mandate: '12', signerPath: '/private/test-signer.json',
   maxFee: '25', scheduleAt: '2026-11-26T12:01:00Z', latestStart: '2026-11-26T12:02:00Z' };
 const ready = { status: 'ready', expiresAt: '2026-11-26T13:00:00.000Z' };
 const baseline = { tx: null, phase: 'baseline', wallClockCutover: '2026-11-26T12:05:00.000Z' };

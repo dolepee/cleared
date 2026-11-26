@@ -1,19 +1,19 @@
 {
   "format": "cleared.finished-extension/1",
   "terms": {
-    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
-    "licensee": "North Brisa Workspace Arm",
+    "creator": "4Gq6ngGUtk9ZYNZ6ZdDcd7Ps59DEoQSEXdq3CGRd2K12Md761Y",
+    "licensee": "North Brisa Trail Collection",
     "channel": "paid-social",
     "territory": "US",
-    "start": "2026-12-12",
-    "endExclusive": "2026-12-19",
-    "agreementRef": "synthetic-workspace-arm-us-20261126",
-    "assetHash": "c78d1a225a3e12110937ed7feb6bc55d089e3a6a99dc3b0455487acdcb165762",
-    "purchaseTermsDigest": "9f18b8b6adce3f2318d5bdfbddfe96807f0276e49deac988277a8ee90479b6e3"
+    "start": "2026-12-14",
+    "endExclusive": "2026-12-21",
+    "agreementRef": "synthetic-disarm-second-us-20261126",
+    "assetHash": "45ca8474359cd2d5e873089ac7b173077704344398bac2239863ccc939c2c610",
+    "purchaseTermsDigest": "b0403124330c643a9cd96e47c322c79779e4a936c8a2ad99b433631e7f1181f2"
   },
   "signature": {
     "0": {
-      "0": "78e1d47192073561cf3249acf8edae1a4a1fe3e4ce3dbddc6329f074bf79c9e25e50bb429f36b06c05b63a5ee7c3935f092761edb934cebaadfe6a944894060d"
+      "0": "4f7bc3faa2eefb2dd3c9a5b03886169d28a5fa70451d0e456433fe08b75e3c0e4f24f9bd0bc1f33dbfceecb14805674435cea51f710b6cc520af1ea641fcfc06"
     }
   }
 }
