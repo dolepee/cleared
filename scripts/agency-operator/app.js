@@ -22,6 +22,7 @@ const download = named('download');
 const fileInputs = ['order', 'video', 'audio'].map(named);
 const renewalForm = named('renewal-form');
 const renewalArm = named('renewal-arm');
+const renewalDisarm = named('renewal-disarm');
 const renewalStatus = named('renewal-status');
 const renewalError = named('renewal-error');
 const statuses = {
@@ -39,7 +40,9 @@ const renewalStatuses = {
   reviewing: 'Checking the files, brand release and Testnet mandate.',
   ready: 'Review the exact placement, schedule and fee before arming.',
   scheduled: 'The renewal is armed. Keep the local operator running.',
-  running: 'The delegate is submitting the scheduled renewal.',
+  running: 'The delegate is processing the scheduled renewal.',
+  signing: 'The delegate is signing the renewal. Cleared will track the transaction.',
+  disarmed: 'Renewal disarmed. The mandate remains funded.',
   'awaiting-settlement': 'Checking the submitted payment on Concordium Testnet.',
   finalized: 'The Testnet renewal payment is finalized.',
   blocked: 'The scheduled renewal is blocked.',
@@ -61,7 +64,7 @@ let renewal;
 let renewalReviewId;
 let renewalEdited = false;
 let renewalBusy = false;
-let renewalReading = false;
+let renewalReader;
 let renewalPoll;
 let renewalReviewUntil = 0;
 let renewalReviewTimer;
@@ -218,22 +221,26 @@ function releaseStatusLink(value) {
 }
 
 function renewalIsActive() {
-  return ['reviewing', 'scheduled', 'running', 'awaiting-settlement'].includes(renewal?.status) ||
+  return ['reviewing', 'scheduled', 'running', 'signing', 'awaiting-settlement'].includes(renewal?.status) ||
     (renewal?.status === 'finalized' && Boolean(renewal.releaseStatusUrl) &&
       !['applied', 'expired', 'conflict'].includes(renewal.brandStatus));
 }
 
 function canArmRenewal() {
-  return Boolean(token && !busy && !renewalBusy && !renewalReading && !renewalEdited && renewal?.status === 'ready' &&
+  return Boolean(token && !busy && !renewalBusy && !renewalReader && !renewalEdited && renewal?.status === 'ready' &&
     renewalReviewId && renewalReviewId === renewal.reviewId && Date.now() < renewalReviewUntil);
 }
 
 function updateRenewalControls() {
-  const editable = Boolean(token && renewal && !busy && !renewalBusy && !renewalReading && !renewalIsActive());
+  const editable = Boolean(token && renewal && !busy && !renewalBusy && !renewalReader && !renewalIsActive());
   for (const field of renewalForm.elements) field.disabled = !editable;
-  named('renewal-refresh').disabled = !token || renewalBusy || renewalReading;
+  named('renewal-refresh').disabled = !token || renewalBusy || Boolean(renewalReader);
   named('renewal-approval').hidden = renewal?.status !== 'ready' || !renewalReviewId || renewalEdited;
   renewalArm.disabled = !canArmRenewal();
+  const mayDisarm = ['scheduled', 'running'].includes(renewal?.status) &&
+    typeof renewal.id === 'string' && Boolean(renewal.id) && !renewal.txHash;
+  named('renewal-disarm-controls').hidden = !mayDisarm;
+  renewalDisarm.disabled = !token || renewalBusy || !mayDisarm;
 }
 
 function showRenewalError(error) {
@@ -299,22 +306,28 @@ function scheduleRenewalPoll() {
 }
 
 async function refreshRenewal(reportError = true) {
-  if (!token || renewalBusy || renewalReading) return;
+  if (!token || renewalBusy || renewalReader) return;
   clearTimeout(renewalPoll);
-  renewalReading = true;
+  const reader = new AbortController();
+  renewalReader = reader;
   updateRenewalControls();
   try {
-    const response = await request('renewal/status', { redirect: 'error' });
+    const response = await request('renewal/status', { redirect: 'error', signal: reader.signal });
     const next = await response.json();
+    if (reader.signal.aborted) return;
     if (reportError) showRenewalError();
     renderRenewal(next);
   } catch (error) {
-    if (!renewal) renewalStatus.textContent = 'Renewal status is unavailable.';
-    if (reportError) showRenewalError(error);
+    if (!reader.signal.aborted) {
+      if (!renewal) renewalStatus.textContent = 'Renewal status is unavailable.';
+      if (reportError) showRenewalError(error);
+    }
   } finally {
-    renewalReading = false;
-    updateRenewalControls();
-    scheduleRenewalPoll();
+    if (renewalReader === reader) {
+      renewalReader = undefined;
+      updateRenewalControls();
+      scheduleRenewalPoll();
+    }
   }
 }
 
@@ -322,6 +335,8 @@ async function writeRenewal(path, options, message) {
   const requestedAt = Date.now();
   renewalBusy = true;
   clearTimeout(renewalPoll);
+  renewalReader?.abort();
+  renewalReader = undefined;
   showRenewalError();
   renewalStatus.textContent = message;
   updateControls();
@@ -385,6 +400,15 @@ renewalArm.addEventListener('click', async () => {
   const reviewId = renewalReviewId;
   clearRenewalReview();
   await writeRenewal('renewal/arm', { headers: { 'x-cleared-review': reviewId } }, 'Arming the reviewed renewal…');
+});
+
+renewalDisarm.addEventListener('click', async () => {
+  if (renewalDisarm.disabled) return;
+  const body = JSON.stringify({ id: renewal.id });
+  const headers = { 'Content-Type': 'application/json' };
+  if (await writeRenewal('renewal/disarm', { body, headers }, 'Disarming the scheduled renewal…') && renewal?.status === 'disarmed') {
+    named('renewal-refresh').focus();
+  }
 });
 
 named('renewal-refresh').addEventListener('click', () => { void refreshRenewal(); });

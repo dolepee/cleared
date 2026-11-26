@@ -9,27 +9,39 @@ import { MAX_RELEASE_FILE_BYTES } from '../site/limits.mjs';
 import { checkRenewalPublisher, readRenewalRequest } from '../site/renewal-request.mjs';
 import { ensure } from '../site/rights-scope.mjs';
 import { MAX_FINISHED_JOB_BYTES, runFinishedMandate } from './exercise-finished-mandate.mjs';
+import { createJournal } from './exercise-mandate.mjs';
 import { RENEWAL_CUTOFF_LEAD_MS, renewalTimestamp, scheduleFinishedRenewal, verifyRenewalInputs } from './schedule-finished-renewal.mjs';
 
 const reviewLifetime = 120_000;
 const startGrace = 5 * 60_000;
 const maxSavedBytes = Math.ceil(MAX_RELEASE_FILE_BYTES / 3) * 4 + MAX_FINISHED_JOB_BYTES * 4;
 const isTransaction = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const active = (status) => ['scheduled', 'running', 'awaiting-settlement'].includes(status);
+const active = (status) => ['scheduled', 'running', 'signing', 'awaiting-settlement'].includes(status);
 const unavailableProof = new Set(['CHAIN_UNAVAILABLE', 'RECOVERY_UNAVAILABLE', 'FINISHED_RELEASE_VERIFICATION_FAILED']);
 
-export async function leaseDelegate(delegate) {
-  // A process-owned OS socket releases the lease on crash too. Derive it from
-  // the delegate so another port, checkout, or state directory cannot sign in parallel.
-  const port = 17_000 + createHash('sha256').update(delegate).digest().readUInt32BE() % 12_000;
+async function leaseResource(key, firstPort, code, message) {
+  const port = firstPort + createHash('sha256').update(key).digest().readUInt32BE() % 12_000;
   const socket = createServer((connection) => connection.destroy());
   await new Promise((resolve, reject) => {
     socket.once('error', reject);
     socket.listen({ port, host: '127.0.0.1', exclusive: true }, resolve);
   }).catch(() => {
-    throw Object.assign(new Error('The local delegate is already in use or its reserved port is occupied.'), { code: 'DELEGATE_IN_USE' });
+    throw Object.assign(new Error(message), { code });
   });
   return socket;
+}
+
+export function leaseDelegate(delegate) {
+  // The OS releases the socket on crash. This reservation spans all checkouts and HTTP ports.
+  return leaseResource(delegate, 17_000, 'DELEGATE_IN_USE',
+    'The local delegate is already in use or its reserved port is occupied.');
+}
+
+export async function leaseStateDirectory(directory) {
+  await ensurePrivateDirectory(directory);
+  const { dev, ino } = await stat(directory, { bigint: true });
+  return leaseResource(`${dev}:${ino}`, 29_000, 'RENEWAL_STATE_IN_USE',
+    'The private operator directory is already in use or its reserved port is occupied.');
 }
 
 async function ensurePrivateDirectory(directory) {
@@ -125,6 +137,8 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
   let pendingRead;
   let unavailable = false;
   let saving = false;
+  let currentRun;
+  const journal = createJournal(undefined, PURCHASE_DEPLOYMENT);
   const getInput = (saved) => ({ ...saved.input, brandRequest: new Blob([saved.input.brandRequest]),
     file: new Blob([Buffer.from(saved.input.fileBase64, 'base64')], { type: 'video/mp4' }) });
 
@@ -142,15 +156,38 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
 
   function launch(saved) {
     const input = getInput(saved);
+    const run = { phase: 'cancellable', abort: new AbortController() };
+    currentRun = run;
     void (async () => {
       let result;
       try {
         result = outcome(await schedule({ ...input, signerPath }, { now, publisher, run: inspect,
-          onDue: () => { state = { ...saved.view, status: 'running' }; } }));
+          signal: run.abort.signal,
+          onDue() {
+            if (currentRun === run && run.phase === 'cancellable') state = { ...saved.view, status: 'running' };
+          },
+          async commitSigning() {
+            ensure(currentRun === run && run.phase === 'cancellable', 'RENEWAL_DISARMED',
+              'This renewal was stopped before signing.');
+            // Claim synchronously before writing. A restart only reconciles a claimed job.
+            run.phase = 'signing';
+            state = { ...saved.view, status: 'signing' };
+            await store.write({ ...saved, view: state });
+          },
+          onJournaled({ txHash }) {
+            if (currentRun === run && run.phase === 'signing') state = { ...state, txHash };
+          },
+        }));
       } catch (error) {
         result = failure(error, 'The scheduled renewal stopped. Review the mandate and publisher before authorizing another purchase.');
       }
+      if (currentRun !== run || run.phase === 'disarming') return;
+      if (!result.txHash && isTransaction(state.txHash)) {
+        result = { ...result, status: 'awaiting-settlement', txHash: state.txHash,
+          message: 'Cleared will check this transaction for finality.' };
+      }
       await saveResult(saved, result);
+      currentRun = undefined;
     })();
   }
 
@@ -158,13 +195,25 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
   async function restore() {
     if (!store) return;
     try {
-      const saved = await store.read();
+      let saved = await store.read();
       if (!saved) return;
       ensure(saved.agency === agency && saved.delegate === delegate && saved.input && saved.view &&
-        ['scheduled', 'awaiting-settlement', 'finalized', 'blocked'].includes(saved.view.status),
+        ['scheduled', 'signing', 'awaiting-settlement', 'finalized', 'blocked', 'disarmed'].includes(saved.view.status),
       'RENEWAL_STATE_MISMATCH', 'The saved renewal is not paired with this agency and delegate.');
       ensure(parseCcd(saved.input.maxFee) <= feeCeiling,
         'FEE_CEILING_EXCEEDED', 'The saved renewal exceeds this operator’s configured fee ceiling.');
+      if (saved.view.status === 'scheduled' && !saved.view.id) {
+        // A job saved before the signing marker was introduced may already have a journal entry.
+        const prior = await journal.read(saved.view.mandateId);
+        const id = createHash('sha256').update(JSON.stringify(saved.view)).digest('hex').slice(0, 32);
+        saved = { ...saved, view: { ...saved.view, id,
+          ...(prior && { status: 'signing', txHash: prior.txHash }) } };
+        await store.write(saved);
+      }
+      if (saved.view.status === 'signing') {
+        const prior = await journal.read(saved.view.mandateId);
+        if (prior) saved = { ...saved, view: { ...saved.view, txHash: prior.txHash } };
+      }
       record = saved;
       state = record.view;
       if (state.status === 'scheduled') launch(record);
@@ -218,21 +267,55 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
       'REVIEW_REQUIRED', 'Review the renewal again before arming it.');
     const { input: { file, brandRequest, ...input }, view } = review;
     review = undefined;
-    const saved = { agency, delegate, view: { ...view, status: 'scheduled' }, input: { ...input,
+    const saved = { agency, delegate, view: { ...view, id, status: 'scheduled' }, input: { ...input,
       fileBase64: Buffer.from(await file.arrayBuffer()).toString('base64'), brandRequest: await brandRequest.text() } };
     ensure(now() < renewalTimestamp(input.scheduleAt), 'RENEWAL_TIME_PASSED', 'Choose a future UTC run time and review again.');
-    await store.write(saved);
-    record = saved;
-    state = saved.view;
+    saving = true;
+    try {
+      await store.write(saved);
+      record = saved;
+      state = saved.view;
+    } finally { saving = false; }
     launch(saved);
     return state;
   }
 
+  async function disarm(id) {
+    ensure(!unavailable && record, 'RENEWAL_OPERATOR_UNAVAILABLE', 'Check the private operator state before disarming.');
+    ensure(id === record.view.id, 'RENEWAL_JOB_MISMATCH', 'This renewal has changed. Refresh and check the currently armed job.');
+    if (state.status === 'disarmed') return state;
+    ensure(currentRun?.phase === 'cancellable' && ['scheduled', 'running'].includes(state.status),
+      'RENEWAL_SIGNING_STARTED', 'This renewal can no longer be disarmed. Check its status for any transaction and outcome.');
+    const run = currentRun;
+    run.phase = 'disarming';
+    run.abort.abort();
+    saving = true;
+    const stopped = { ...record, view: { ...record.view, status: 'disarmed' } };
+    try {
+      await store.write(stopped);
+      record = stopped;
+      state = stopped.view;
+      return state;
+    } catch {
+      unavailable = true;
+      state = { ...record.view, status: 'blocked', code: 'RENEWAL_DISARM_NOT_SAVED',
+        message: 'Signing stopped on this operator. The disarm could not be saved. Restore the private state before restarting.' };
+      ensure(false, state.code, state.message);
+    } finally {
+      currentRun = undefined;
+      saving = false;
+    }
+  }
+
   async function refresh() {
-    if (state.status === 'awaiting-settlement') {
+    if (state.status === 'awaiting-settlement' || (state.status === 'signing' && !currentRun)) {
       const saved = record;
       try {
         const result = outcome(await inspect({ ...getInput(saved), deployment: PURCHASE_DEPLOYMENT.id }, { now }));
+        if (!result.txHash) {
+          if (state.txHash) return;
+          result.message = 'The operator restarted while preparing payment. It will not sign again from this job. Review the mandate before arming another purchase.';
+        }
         if (result.status === 'awaiting-settlement' && result.code === state.code && result.txHash === state.txHash &&
             result.releaseVerified === state.releaseVerified) return;
         await saveResult(saved, result);
@@ -254,12 +337,12 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
   }
 
   async function status() {
-    if (['awaiting-settlement', 'finalized'].includes(state.status)) {
+    if (['awaiting-settlement', 'finalized'].includes(state.status) || (state.status === 'signing' && !currentRun)) {
       pendingRead ??= refresh().finally(() => { pendingRead = undefined; });
       await pendingRead;
     }
     return state;
   }
 
-  return { initialize, review: reviewRenewal, arm, status, blocksSigning: () => unavailable || saving || active(state.status) };
+  return { initialize, review: reviewRenewal, arm, disarm, status, blocksSigning: () => unavailable || saving || active(state.status) };
 }
