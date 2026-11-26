@@ -20,14 +20,17 @@
       <section class="panel" aria-labelledby="renewal-title">
         <h2 id="renewal-title">Schedule a finished-ad renewal</h2>
         <form id="renewal-form" method="post" enctype="multipart/form-data" aria-describedby="renewal-note">
-          <label class="field" for="renewal-brand-request">Brand renewal request (JSON)</label>
-          <input id="renewal-brand-request" name="brandRequest" type="file" accept=".json,application/json" required disabled>
-          <label class="field" for="renewal-order">Verified agency renewal order (JSON)</label>
+          <label class="field" for="renewal-order">Renewal order from Campaign (JSON)</label>
           <input id="renewal-order" name="order" type="file" accept=".json,application/json" required disabled>
           <label class="field" for="renewal-file">Exact finished MP4</label>
           <input id="renewal-file" name="file" type="file" accept=".mp4,video/mp4" required disabled>
-          <label class="field" for="renewal-mandate">Funded mandate ID</label>
-          <input id="renewal-mandate" name="mandate" type="text" inputmode="numeric" autocomplete="off" pattern="0|[1-9][0-9]{0,19}" maxlength="20" required disabled>
+          <details id="renewal-separate">
+            <summary>Use a separate brand request and mandate ID</summary>
+            <label class="field" for="renewal-brand-request">Original brand renewal request (JSON)</label>
+            <input id="renewal-brand-request" name="brandRequest" type="file" accept=".json,application/json" disabled>
+            <label class="field" for="renewal-mandate">Funded mandate ID</label>
+            <input id="renewal-mandate" name="mandate" type="text" inputmode="numeric" autocomplete="off" pattern="0|[1-9][0-9]{0,19}" maxlength="20" disabled>
+          </details>
           <label class="field" for="renewal-schedule">Run at (UTC)</label>
           <input id="renewal-schedule" name="scheduleAt" type="datetime-local" step="1" aria-describedby="renewal-time-note" required disabled>
           <p class="hint" id="renewal-time-note">Enter a UTC date and time. Review checks the latest safe time to start.</p>

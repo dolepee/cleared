@@ -17,7 +17,7 @@ import { mountRegistrySetup } from './registry-setup-ui.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
-import { checkRenewalPublisher, readRenewalRequest } from './renewal-request.mjs';
+import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
 import { matchesCutoffRecord } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
@@ -492,6 +492,22 @@ async function validateFinishedOrder({ policy, authorization, file, card, terms,
 function supplyFinishedOrder(order) {
   finishedOrder = order;
   byId('finished-order-actions').hidden = !order;
+  updateFundedRenewalDownload();
+}
+
+function currentFundedRenewal() {
+  if (byId('delegate-handoff').hidden) return null;
+  return fundedRenewalOrder(finishedOrder, states.campaign?.renewal?.request, states.mandate);
+}
+
+function updateFundedRenewalDownload() {
+  byId('download-funded-renewal').hidden = !currentFundedRenewal();
+}
+
+async function buildRenewalOrder({ policy, authorization, card }, reserve) {
+  const cardBase64 = btoa(Array.from(new Uint8Array(await card.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
+  return { format: 'cleared.finished-purchase/1', policy, authorization, cardBase64,
+    maxRedemptionFeeMicroCcd: reserve.toString() };
 }
 
 const downloadFinishedOrder = byId('download-finished-order');
@@ -499,6 +515,14 @@ downloadFinishedOrder.addEventListener('click', action(downloadFinishedOrder, 'c
   if (!finishedOrder) throw new Error('Review the funding and redemption fees before downloading the renewal order.');
   download(new Blob([JSON.stringify(finishedOrder, null, 2)], { type: 'application/json' }), 'cleared-renewal-order.json');
   setNotice('campaign-status', 'Renewal order downloaded. Keep it with the exact MP4 for the named delegate.');
+}));
+
+const downloadFundedRenewal = byId('download-funded-renewal');
+downloadFundedRenewal.addEventListener('click', action(downloadFundedRenewal, 'mandate-status', () => {
+  const handoff = currentFundedRenewal();
+  if (!handoff) throw new Error('Check the brand request, fees and matching open mandate first.');
+  download(new Blob([JSON.stringify(handoff, null, 2)], { type: 'application/json' }), 'cleared-funded-renewal.json');
+  setNotice('mandate-status', 'Give the delegate the funded renewal and the exact MP4.');
 }));
 
 const coveredButton = byId('download-covered');
@@ -551,7 +575,23 @@ handleForm('fund-form', 'campaign-status', async (form) => {
   }
   const account = renewal ? renewal.policy.expected.agent.principal : (await getWallet(source?.agency)).account;
   if (!stillCurrent()) return;
-  const quote = await buyer.quoteMandateFunding({ account, ...fundingFields, brief, plan, redeemBy });
+  let quote;
+  try {
+    quote = await buyer.quoteMandateFunding({ account, ...fundingFields, brief, plan, redeemBy });
+  } catch (error) {
+    if (error.code !== 'PURCHASE_EXISTS' || !renewal?.request) throw error;
+    const existing = await buyer.findPurchaseMandate({ account, brief, expectedTermsDigest: renewal.policy.expected.termsDigest });
+    if (!stillCurrent()) return;
+    if (!existing?.termsMatch || existing.redeemedOffer !== null || existing.agent !== fundingFields.delegate) throw error;
+    const order = await buildRenewalOrder(renewal, reserve);
+    if (!stillCurrent()) return;
+    supplyFinishedOrder(order);
+    await showMandate(existing.id, DEFAULT_DEPLOYMENT);
+    if (!stillCurrent()) return;
+    if (!currentFundedRenewal()) throw new Error('The existing mandate cannot be used. Check its status under Rights decision.');
+    setNotice('campaign-status', `Mandate ${existing.id} already covers this renewal. Download the funded renewal under Rights decision.`);
+    return;
+  }
   if (!stillCurrent()) return;
   const networkFees = renewal ? BigInt(quote.feeMicroCcd) + reserve : null;
   details('funding-cost', [
@@ -576,11 +616,9 @@ handleForm('fund-form', 'campaign-status', async (form) => {
     return;
   }
   if (renewal) {
-    const { policy, authorization, card } = renewal;
-    const cardBase64 = btoa(Array.from(new Uint8Array(await card.arrayBuffer()), (byte) => String.fromCharCode(byte)).join(''));
+    const order = await buildRenewalOrder(renewal, reserve);
     if (!stillCurrent()) return;
-    supplyFinishedOrder({ format: 'cleared.finished-purchase/1', policy, authorization, cardBase64,
-      maxRedemptionFeeMicroCcd: reserve.toString() });
+    supplyFinishedOrder(order);
   }
   fundingReview = { account, current, fundingFields, stillCurrent, redeemBy, maxFundingFeeMicroCcd: quote.feeMicroCcd };
   approveFunding.hidden = false;
@@ -692,6 +730,7 @@ function clearMandate() {
   byId('mandate-controls').hidden = true;
   byId('mandate-details').hidden = true;
   byId('delegate-handoff').hidden = true;
+  updateFundedRenewalDownload();
 }
 
 async function showMandate(id, deployment) {
@@ -724,6 +763,7 @@ async function showMandate(id, deployment) {
     ? 'The delegate can inspect the source mandate and settle one matching offer with its own signer and fee budget.'
     : 'For a finished-ad extension, use the verified renewal order and exact MP4. For a source purchase, reopen its campaign revision.';
   byId('mandate-controls').hidden = false;
+  updateFundedRenewalDownload();
   setNotice('mandate-status');
 }
 
