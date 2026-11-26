@@ -6,7 +6,29 @@ Open the [brand workspace](https://cleared.dolepee.com/workspace/#replay-testnet
 
 The replay includes the recorded cutoff test. The US release continued serving the same file at the same URL, and the EU control expired. Both test releases used accelerated clocks.
 
+After the replay passes, select **Download Testnet evidence ZIP**. The ZIP contains the verified MP4, signed extension, brand policy, exact Agent Card and recorded cutoff. Unpack it and rerun verification against finalized testnet data without a wallet.
+
+```sh
+npm ci
+evidence=./cleared-testnet-renewal-evidence
+unzip cleared-testnet-renewal-evidence.zip -d "$evidence"
+node scripts/check-release.mjs --file "$evidence/campaign.mp4" \
+  --brief "$evidence/extension-policy.json" \
+  --tx 1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961 \
+  --authorization "$evidence/extension-approval.json" --card "$evidence/agent-card.json" --historical
+```
+
 To verify from a clean checkout, use the [original finished-ad testnet example](examples/testnet-extension/README.md). See the [mainnet rollout plan](docs/MAINNET.md) for the operator, licensing, identity and fee responsibilities.
+
+## Use Cleared from an MCP client
+
+Register the following command with a local MCP host. The trusted campaign manifest selects the MP4, brand policy, creator authorization and pinned Agent Card at startup. Tool calls cannot choose arbitrary files.
+
+```sh
+node scripts/cleared-mcp.mjs --campaign examples/testnet-workspace-renewal/agent-campaign.json
+```
+
+`get_campaign_context` supplies the intended release and cutoff. `check_campaign_rights` evaluates a structured placement that a model can derive from a producer’s message. The check requires the exact licensee, channel, territory and dates. A changed or uncertain cut requires a new rights decision. The test manifest reconstructs the actual settled offer decision, verifies the grant and supplies its Explorer link. For a brand-approved campaign without a purchase hash, the tool checks the indexed mandate first, then looks for a matching offer when the agency supplies an explicit licence cap. The result is a quote for agency approval. Funding, authorizing the delegate and releasing the material use the separate workspace controls.
 
 ## Campaign release website
 
@@ -36,7 +58,7 @@ node scripts/check-release.mjs --file campaign.mp4 --brief campaign.json --evide
 
 ## Revise a campaign
 
-Use **Prepare cut** to produce an MP4 and assembly record from a picture track and original soundtrack. In **Campaign revisions**, enter the brand’s own placement plan, both creator accounts and the agreement references from that plan. Attach the delivered MP4 and the two originals. Cleared reproduces the cut and checks each creator’s signed permission for the requested placement and edit.
+Use **Prepare cut** to produce an MP4 and assembly record from a picture track and original soundtrack. In **Campaign revisions**, enter the brand’s own placement plan, both creator accounts and the agreement references from that plan. Attach the delivered MP4 and the two originals. Cleared reproduces the cut and checks each licensor’s signed permission for the requested placement and edit. Review the underlying music rights, including composition and recording. If an agreement permits only a particular picture and soundtrack pairing, use authorization for the exact finished cut or resolve the restriction before release. [U.S. Copyright Office guidance on audiovisual licensing](https://www.copyright.gov/music-modernization/educational-materials/musicians-income.pdf)
 
 Creators can sign a source permission in the workspace. A creator who requires payment first publishes an offer for that source and includes its terms fingerprint in the signed permission. The creator can look up the offer and recover its fingerprint using the deployment and offer ID.
 

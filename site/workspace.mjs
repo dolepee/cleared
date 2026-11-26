@@ -18,7 +18,7 @@ import { checkFinishedRelease } from './check-finished-release.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
-import { matchesCutoffRecord } from './hosted-replay.mjs';
+import { matchesCutoffRecord, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
 const buyer = createBuyerActions();
@@ -1199,6 +1199,8 @@ refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 
   () => checkExtensionExample({ alterSignature: true })));
 
 const agentReplayButton = byId('replay-testnet-decision');
+const replayEvidenceActions = byId('agent-replay-evidence');
+const replayEvidenceButton = byId('download-replay-evidence');
 let agentReplayVideoUrl;
 let verifiedAgentReplay;
 agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
@@ -1213,9 +1215,11 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   resultLink.hidden = true;
   replayMedia.hidden = true;
   territoryCheck.hidden = true;
+  replayEvidenceActions.hidden = true;
   byId('agent-replay-brand-details').hidden = true;
   cutoffPanel.hidden = true;
   setNotice('agent-replay-eu-status', '');
+  setNotice('agent-replay-download-status', '');
   setNotice('agent-replay-status', 'Checking the offers and the finalized grant on Concordium testnet…');
   if (agentReplayVideoUrl) {
     replayVideo.removeAttribute('src');
@@ -1229,7 +1233,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     loadExtensionFiles(files).then(async ({ policy, ...handoff }) => {
       const config = await parseEvidenceAttachment(policy);
       const verified = await checkFinishedRelease({ ...handoff, tx, config }, { mode: 'historical' });
-      return { ...verified, handoff, config };
+      return { ...verified, handoff, policy, config };
     }),
   ]);
   if (decision.status === 'rejected') throw decision.reason;
@@ -1253,7 +1257,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   ]);
   byId('agent-replay-payment').href = explorer(grant.tx);
   if (brand.status === 'fulfilled') {
-    const { outputSha256, handoff, config } = brand.value;
+    const { outputSha256, handoff, config, policy } = brand.value;
     setNotice('agent-replay-brand-status', 'The MP4, creator signature and pinned Agent Card match the finalized grant.');
     details('agent-replay-brand-details', [['MP4 SHA-256', outputSha256]]);
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
@@ -1269,6 +1273,8 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
       byId('agent-replay-us-status').href = cutoffRecord.us.statusUrl;
       byId('agent-replay-control-status').href = cutoffRecord.eu.statusUrl;
       cutoffPanel.hidden = false;
+      verifiedAgentReplay.evidence = { ...handoff, policy, cutoff: cutoffRecord };
+      replayEvidenceActions.hidden = false;
     } else if (matches) {
       setNotice('agent-replay-brand-status', 'The MP4 and grant verified. The recorded cutoff could not be matched to this purchase.', true);
     }
@@ -1290,6 +1296,15 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   }
 }));
 agentReplayButton.disabled = false;
+
+replayEvidenceButton.addEventListener('click', action(replayEvidenceButton, 'agent-replay-download-status', async () => {
+  const verified = verifiedAgentReplay;
+  if (!verified?.evidence) return;
+  const zip = await packageReplayEvidence(verified.evidence);
+  if (verified !== verifiedAgentReplay) return;
+  download(zip, 'cleared-testnet-renewal-evidence.zip');
+  setNotice('agent-replay-download-status', 'Testnet evidence ZIP ready. Use the included files to recheck the recorded renewal.');
+}));
 
 const replayEu = byId('agent-replay-refuse-eu');
 replayEu.addEventListener('click', action(replayEu, 'agent-replay-eu-status', async () => {

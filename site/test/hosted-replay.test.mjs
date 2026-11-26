@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { unzipSync } from 'fflate';
 import cutoff from '../../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 import legacyCutoff from '../../examples/testnet-workspace-renewal/legacy-cutoff-record.json' with { type: 'json' };
-import { matchesCutoffRecord } from '../hosted-replay.mjs';
+import { matchesCutoffRecord, packageReplayEvidence } from '../hosted-replay.mjs';
 
 const grant = {
   tx: '1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961',
@@ -45,4 +46,24 @@ test('the historical byte-range record still verifies against its own finalized 
   assert(matchesCutoffRecord(legacyCutoff, original));
   assert(!matchesCutoffRecord({ ...legacyCutoff, applicationAlarmAt: legacyCutoff.us.wallClockCutoff }, original));
   assert(!matchesCutoffRecord({ ...legacyCutoff, firstAppliedObservationAt: legacyCutoff.applicationAlarmAt }, original));
+});
+
+test('the replay evidence ZIP preserves the exact ad, policy, signed extension and pinned Card bytes', async () => {
+  const fixtures = new URL('../../examples/testnet-workspace-renewal/', import.meta.url);
+  const parts = {
+    file: ['campaign.mp4', new URL('campaign.mp4', fixtures)],
+    policy: ['extension-policy.json', new URL('extension-policy.json', fixtures)],
+    authorization: ['extension-approval.json', new URL('extension-approval.json', fixtures)],
+    card: ['agent-card.json', new URL('../agents/licence-agent-1389.json', import.meta.url)],
+  };
+  const originals = await Promise.all(Object.entries(parts).map(async ([field, [name, url]]) =>
+    ({ field, name, bytes: await readFile(url) })));
+  const files = Object.fromEntries(originals.map(({ field, bytes }) => [field, new Blob([bytes])]));
+
+  const archive = await packageReplayEvidence({ ...files, cutoff });
+  assert.equal(archive.type, 'application/zip');
+  const entries = unzipSync(new Uint8Array(await archive.arrayBuffer()));
+  assert.deepEqual(Object.keys(entries).sort(), [...originals.map(({ name }) => name), 'cutoff-record.json'].sort());
+  for (const { name, bytes } of originals) assert.deepEqual(Buffer.from(entries[name]), bytes);
+  assert.deepEqual(JSON.parse(Buffer.from(entries['cutoff-record.json'])), cutoff);
 });

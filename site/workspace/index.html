@@ -72,6 +72,13 @@
               <div class="actions">
                 <a class="text-link" id="agent-replay-payment" target="_blank" rel="noopener noreferrer">View finalized payment</a>
               </div>
+              <div id="agent-replay-evidence" hidden>
+                <div class="actions">
+                  <button class="button button-primary" id="download-replay-evidence" type="button" aria-describedby="agent-replay-download-help">Download Testnet evidence ZIP</button>
+                </div>
+                <p class="muted" id="agent-replay-download-help">Includes the exact MP4, licence evidence and accelerated cutoff record for independent review.</p>
+                <p class="notice" id="agent-replay-download-status" role="status"></p>
+              </div>
               <div class="proof-territory" id="agent-replay-territory" hidden>
                 <h4>Try the EU placement</h4>
                 <p>Change only the territory and recheck the same grant.</p>
@@ -99,6 +106,7 @@
               <a class="text-link" href="/mainnet-plan.txt">Mainnet rollout plan</a>
             </div>
             <p class="muted">The replay verifies the Agent Card at the purchase block. The badge checks the current registry entry.</p>
+            <p class="muted">Cleared checks that the expected licensor signed these terms. The underlying agreement and rights ownership stay off-chain.</p>
           </details>
         </section>
       </div>

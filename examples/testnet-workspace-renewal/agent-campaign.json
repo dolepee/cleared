@@ -1,0 +1,9 @@
+{
+  "name": "North Brisa Trail Satchel",
+  "file": "campaign.mp4",
+  "policy": "extension-policy.json",
+  "authorization": "extension-approval.json",
+  "card": "../../site/agents/licence-agent-1389.json",
+  "tx": "1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961",
+  "comparisonBlock": "fc986fd396869ea6600497a56b603afc7c62d9656cf4c34b6c0b78a679252996"
+}
