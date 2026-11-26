@@ -297,7 +297,7 @@ export function createAgencyOperatorServer({ agency, delegate, signerPath, maxFe
       const { code, message } = blockedResult(error);
       if (response.headersSent) response.destroy();
       else {
-        const status = code === 'RENEWAL_SIGNING_STARTED' ? 409
+        const status = ['RENEWAL_SIGNING_STARTED', 'RENEWAL_OUTCOME_SAVING'].includes(code) ? 409
           : code === 'RENEWAL_DISARM_NOT_SAVED' ? 503 : error instanceof VerificationError ? 422 : 503;
         send(response, status, { code, message });
       }

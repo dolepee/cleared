@@ -458,3 +458,40 @@ test('a failed durable signing claim never reaches the signer or retries on rest
   assert.equal((await (await restarted.get('status')).json()).status, 'blocked');
   assert.equal(resumed, 0);
 });
+
+test('a terminal write cannot race a second disarm write', { timeout: 5000 }, async (t) => {
+  const directory = await privateDirectory(t);
+  const store = renewalStorage(directory);
+  const finishSchedule = Promise.withResolvers();
+  const writingOutcome = Promise.withResolvers();
+  const finishWrite = Promise.withResolvers();
+  const operator = await startOperator(t, directory, {
+    renewalStore: {
+      read: store.read,
+      async write(record) {
+        if (record.view.status === 'blocked') {
+          writingOutcome.resolve();
+          await finishWrite.promise;
+        }
+        assert.notEqual(record.view.status, 'disarmed');
+        return store.write(record);
+      },
+    },
+    async renewalSchedule(input, hooks) {
+      hooks.onDue();
+      await finishSchedule.promise;
+      return { status: 'returned', reason: 'MANDATE_CLOSED' };
+    },
+  });
+  const review = await (await operator.review()).json();
+  const armed = await (await operator.arm(review.reviewId)).json();
+  finishSchedule.resolve();
+  await writingOutcome.promise;
+  try {
+    await expectCode(await operator.disarm(armed.id), 409, 'RENEWAL_OUTCOME_SAVING');
+  } finally {
+    finishWrite.resolve();
+  }
+  assert.equal((await tracking(operator, (state) => state.status === 'blocked')).code, 'MANDATE_CLOSED');
+  assert.equal((await store.read()).view.status, 'blocked');
+});

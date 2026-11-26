@@ -284,6 +284,7 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
     ensure(!unavailable && record, 'RENEWAL_OPERATOR_UNAVAILABLE', 'Check the private operator state before disarming.');
     ensure(id === record.view.id, 'RENEWAL_JOB_MISMATCH', 'This renewal has changed. Refresh and check the currently armed job.');
     if (state.status === 'disarmed') return state;
+    ensure(!saving, 'RENEWAL_OUTCOME_SAVING', 'The operator is saving this renewal’s outcome. Check its status again.');
     ensure(currentRun?.phase === 'cancellable' && ['scheduled', 'running'].includes(state.status),
       'RENEWAL_SIGNING_STARTED', 'This renewal can no longer be disarmed. Check its status for any transaction and outcome.');
     const run = currentRun;
