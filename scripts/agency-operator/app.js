@@ -20,6 +20,10 @@ const stateDetail = named('state-detail');
 const requestError = named('request-error');
 const download = named('download');
 const fileInputs = ['order', 'video', 'audio'].map(named);
+const renewalForm = named('renewal-form');
+const renewalArm = named('renewal-arm');
+const renewalStatus = named('renewal-status');
+const renewalError = named('renewal-error');
 const statuses = {
   empty: 'Choose a work order and both source files.',
   reviewing: 'Reviewing the work order and checking testnet.',
@@ -30,11 +34,38 @@ const statuses = {
   'awaiting-settlement': 'Waiting for testnet settlement. Refresh status or review the same files before taking another action.',
   blocked: 'This work order is blocked.',
 };
+const renewalStatuses = {
+  empty: 'Choose the approved renewal files and funded mandate.',
+  reviewing: 'Checking the files, brand release and Testnet mandate.',
+  ready: 'Review the exact placement, schedule and fee before arming.',
+  scheduled: 'The renewal is armed. Keep the local operator running.',
+  running: 'The delegate is submitting the scheduled renewal.',
+  'awaiting-settlement': 'Checking the submitted payment on Concordium Testnet.',
+  finalized: 'The Testnet renewal payment is finalized.',
+  blocked: 'The scheduled renewal is blocked.',
+};
+const brandStatuses = {
+  pending: 'Waiting for the publisher to apply the grant',
+  applied: 'Grant applied to this release',
+  expired: 'Release window expired',
+  unavailable: 'Publisher status temporarily unavailable',
+  conflict: 'The publisher reports conflicting evidence',
+};
+const brandPhases = { scheduled: 'Scheduled', baseline: 'Original window active', extension: 'Extension active', expired: 'Expired' };
 let state = { status: 'empty' };
 let busy = false;
 let filesChanged = false;
 let reviewedId;
 let bindingFile;
+let renewal;
+let renewalReviewId;
+let renewalEdited = false;
+let renewalBusy = false;
+let renewalReading = false;
+let renewalPoll;
+let renewalReviewUntil = 0;
+let renewalReviewTimer;
+let renewalRowsKey;
 
 function units(value) {
   if (value == null || !/^\d+$/.test(String(value))) return '';
@@ -61,17 +92,25 @@ function renderRows(id, rows) {
   list.hidden = !list.childElementCount;
 }
 
+function externalLink(href, text) {
+  const link = document.createElement('a');
+  link.href = href;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  link.textContent = text;
+  return link;
+}
+
+function explorerLink(tx, text) {
+  if (typeof tx !== 'string' || !/^[a-f\d]{64}$/i.test(tx)) return undefined;
+  return externalLink('https://ccdexplorer.io/testnet/transaction/' + tx, text);
+}
+
 function purchaseDetail({ offerId, tx, paidMicroCcd }) {
   const detail = document.createDocumentFragment();
   detail.append(['Offer #' + String(offerId), units(paidMicroCcd)].filter(Boolean).join(' · '));
-  if (typeof tx === 'string' && /^[a-f\d]{64}$/i.test(tx)) {
-    const explorer = document.createElement('a');
-    explorer.href = 'https://ccdexplorer.io/testnet/transaction/' + tx;
-    explorer.target = '_blank';
-    explorer.rel = 'noopener noreferrer';
-    explorer.textContent = 'View offer #' + String(offerId) + ' transaction on CCDExplorer';
-    detail.append(document.createElement('br'), explorer);
-  }
+  const explorer = explorerLink(tx, 'View offer #' + String(offerId) + ' transaction on CCDExplorer');
+  if (explorer) detail.append(document.createElement('br'), explorer);
   return detail;
 }
 
@@ -82,18 +121,19 @@ function roleLabel(role) {
 }
 
 function updateControls() {
-  const requestInProgress = busy || state.status === 'running' || state.status === 'reviewing';
+  const requestInProgress = busy || renewalBusy || state.status === 'running' || state.status === 'reviewing';
   bindingRequest.disabled = !token || requestInProgress;
   named('binding-sign').disabled = !token || requestInProgress || !bindingFile;
-  named('refresh').disabled = !token || busy;
+  named('refresh').disabled = !token || busy || renewalBusy;
   named('review').disabled = !token || requestInProgress;
   fileInputs.forEach((input) => { input.disabled = !token || requestInProgress; });
   const ready = token && state.status === 'ready' && reviewedId && reviewedId === state.reviewId && !filesChanged;
   executeForm.hidden = !ready;
-  feeCap.disabled = !ready || busy;
-  named('execute').disabled = !ready || busy;
+  feeCap.disabled = !ready || busy || renewalBusy;
+  named('execute').disabled = !ready || busy || renewalBusy;
   download.hidden = state.handoff !== true || filesChanged;
-  download.disabled = !token || busy || download.hidden;
+  download.disabled = !token || busy || renewalBusy || download.hidden;
+  updateRenewalControls();
 }
 
 function showError(error) {
@@ -169,6 +209,186 @@ async function request(path, options = {}) {
   throw Object.assign(new Error(reason.message ?? 'The local operator could not complete this request.'), { code: reason.code });
 }
 
+function releaseStatusLink(value) {
+  let url;
+  try { url = new URL(value); } catch { return undefined; }
+  if (url.origin !== 'https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev' || url.href !== value ||
+      url.username || url.password || url.search || url.hash || !/^\/campaigns\/[a-z0-9-]{3,48}\/status$/.test(url.pathname)) return undefined;
+  return externalLink(url.href, 'Check brand release status');
+}
+
+function renewalIsActive() {
+  return ['reviewing', 'scheduled', 'running', 'awaiting-settlement'].includes(renewal?.status) ||
+    (renewal?.status === 'finalized' && Boolean(renewal.releaseStatusUrl) &&
+      !['applied', 'expired', 'conflict'].includes(renewal.brandStatus));
+}
+
+function canArmRenewal() {
+  return Boolean(token && !busy && !renewalBusy && !renewalReading && !renewalEdited && renewal?.status === 'ready' &&
+    renewalReviewId && renewalReviewId === renewal.reviewId && Date.now() < renewalReviewUntil);
+}
+
+function updateRenewalControls() {
+  const editable = Boolean(token && renewal && !busy && !renewalBusy && !renewalReading && !renewalIsActive());
+  for (const field of renewalForm.elements) field.disabled = !editable;
+  named('renewal-refresh').disabled = !token || renewalBusy || renewalReading;
+  named('renewal-approval').hidden = renewal?.status !== 'ready' || !renewalReviewId || renewalEdited;
+  renewalArm.disabled = !canArmRenewal();
+}
+
+function showRenewalError(error) {
+  const message = error ? [error.message, error.code].filter(Boolean).join(' · ') : '';
+  if (renewalError.textContent !== message) renewalError.textContent = message;
+  renewalError.hidden = !message;
+}
+
+function clearRenewalReview() {
+  clearTimeout(renewalReviewTimer);
+  renewalReviewId = undefined;
+  renewalReviewUntil = 0;
+}
+
+function renderRenewal(next) {
+  renewal = next;
+  if (next.status !== 'ready' || next.reviewId !== renewalReviewId) clearRenewalReview();
+  const ready = next.status === 'ready';
+  const message = ready && !renewalReviewId ? 'Review the files in this tab before arming the renewal.'
+    : Object.hasOwn(renewalStatuses, next.status) ? renewalStatuses[next.status] : 'Check the renewal status.';
+  if (renewalStatus.textContent !== message) renewalStatus.textContent = message;
+  named('renewal-detail').textContent = [next.message, next.code].filter(Boolean).join(' · ');
+  const hideRows = ready && renewalEdited;
+  const rowsKey = JSON.stringify([next, hideRows]);
+  if (renewalRowsKey !== rowsKey) {
+    renewalRowsKey = rowsKey;
+    renderRenewalRows(next, hideRows);
+  }
+  updateRenewalControls();
+}
+
+function renderRenewalRows(next, hideRows) {
+  const placement = next.placement ?? {};
+  const offer = next.offerId == null ? undefined : 'Offer #' + String(next.offerId);
+  const tx = explorerLink(next.txHash, 'View renewal payment on CCDExplorer');
+  renderRows('renewal-details', hideRows ? [] : [
+    ['Mandate', next.mandateId],
+    [next.status === 'finalized' ? 'Purchased offer' : 'Currently eligible offer', offer],
+    ['Licensee', placement.licensee],
+    ['Channel', placement.channel],
+    ['Territory', placement.territory],
+    ['Start (UTC)', placement.start],
+    ['End, exclusive (UTC)', placement.endExclusive],
+    ['Scheduled start (UTC)', next.scheduleAt],
+    ['Latest safe start (UTC)', next.latestStart],
+    ['Mandate licence cap', units(next.capMicroCcd)],
+    ['Actual licence payment', units(next.paidMicroCcd)],
+    ['Estimated network fee', units(next.quotedFeeMicroCcd)],
+    ['Approved fee limit', units(next.maxFeeMicroCcd)],
+    ['Actual network fee', units(next.feeMicroCcd)],
+    ['Payment transaction', tx],
+    ['Transaction hash', tx ? next.txHash : undefined],
+    ['Grant check', next.releaseVerified === true ? 'Verified' : next.releaseVerified === false ? 'Verification incomplete' : undefined],
+    ['Brand publisher', Object.hasOwn(brandStatuses, next.brandStatus) ? brandStatuses[next.brandStatus] : undefined],
+    ['Release window', Object.hasOwn(brandPhases, next.brandPhase) ? brandPhases[next.brandPhase] : undefined],
+    ['Release status link', releaseStatusLink(next.releaseStatusUrl)],
+  ]);
+}
+
+function scheduleRenewalPoll() {
+  clearTimeout(renewalPoll);
+  if (token && !renewalBusy && renewalIsActive()) renewalPoll = setTimeout(() => { void refreshRenewal(false); }, 5000);
+}
+
+async function refreshRenewal(reportError = true) {
+  if (!token || renewalBusy || renewalReading) return;
+  clearTimeout(renewalPoll);
+  renewalReading = true;
+  updateRenewalControls();
+  try {
+    const response = await request('renewal/status', { redirect: 'error' });
+    const next = await response.json();
+    if (reportError) showRenewalError();
+    renderRenewal(next);
+  } catch (error) {
+    if (!renewal) renewalStatus.textContent = 'Renewal status is unavailable.';
+    if (reportError) showRenewalError(error);
+  } finally {
+    renewalReading = false;
+    updateRenewalControls();
+    scheduleRenewalPoll();
+  }
+}
+
+async function writeRenewal(path, options, message) {
+  const requestedAt = Date.now();
+  renewalBusy = true;
+  clearTimeout(renewalPoll);
+  showRenewalError();
+  renewalStatus.textContent = message;
+  updateControls();
+  let started = false;
+  try {
+    const response = await request(path, { method: 'POST', redirect: 'error', ...options });
+    const next = await response.json();
+    if (path === 'renewal/review' && next.status === 'ready') {
+      renewalReviewId = next.reviewId;
+      renewalReviewUntil = Math.min(requestedAt + 120_000, Date.parse(next.scheduleAt));
+      renewalReviewTimer = setTimeout(() => {
+        clearRenewalReview();
+        renewalEdited = true;
+        renderRenewal(renewal);
+        showRenewalError(new Error('This review expired. Review the renewal again before arming.'));
+      }, Math.max(0, renewalReviewUntil - Date.now()));
+    }
+    renewalEdited = false;
+    renderRenewal(next);
+    started = true;
+  } catch (error) {
+    if (renewal) renderRenewal(renewal);
+    showRenewalError(error);
+  } finally {
+    renewalBusy = false;
+    updateControls();
+    if (started) scheduleRenewalPoll();
+    else void refreshRenewal(false);
+  }
+  return started;
+}
+
+renewalForm.addEventListener('input', () => {
+  if (!renewalReviewId) return;
+  clearRenewalReview();
+  renewalEdited = true;
+  renderRenewal(renewal);
+});
+
+renewalForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (named('renewal-review').disabled || renewalBusy || busy) return;
+  const body = new FormData(renewalForm);
+  const schedule = named('renewal-schedule');
+  const time = new Date(schedule.value + 'Z');
+  if (!Number.isFinite(time.getTime())) {
+    schedule.setAttribute('aria-invalid', 'true');
+    showRenewalError(new Error('Enter a valid UTC date and time.'));
+    schedule.focus();
+    return;
+  }
+  schedule.removeAttribute('aria-invalid');
+  body.set('scheduleAt', time.toISOString());
+  clearRenewalReview();
+  await writeRenewal('renewal/review', { body }, 'Reviewing the renewal…');
+  if (canArmRenewal()) renewalArm.focus();
+});
+
+renewalArm.addEventListener('click', async () => {
+  if (!canArmRenewal()) return;
+  const reviewId = renewalReviewId;
+  clearRenewalReview();
+  await writeRenewal('renewal/arm', { headers: { 'x-cleared-review': reviewId } }, 'Arming the reviewed renewal…');
+});
+
+named('renewal-refresh').addEventListener('click', () => { void refreshRenewal(); });
+
 function downloadFile(blob, name) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -181,7 +401,7 @@ function downloadFile(blob, name) {
 }
 
 async function run(message, work) {
-  if (!token || busy) return;
+  if (!token || busy || renewalBusy) return;
   busy = true;
   showError();
   stateStatus.textContent = message;
@@ -234,7 +454,7 @@ bindingRequest.addEventListener('change', async () => {
 
 named('binding-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (!token || busy || !bindingFile) return;
+  if (!token || busy || renewalBusy || !bindingFile) return;
   busy = true;
   bindingStatus.textContent = 'Checking the registry and delegate credential…';
   updateControls();
@@ -326,5 +546,11 @@ download.addEventListener('click', () => {
   });
 });
 
-if (token) void refresh();
-else stateStatus.textContent = 'Open the private agency operator link printed in your terminal.';
+if (token) {
+  void refresh();
+  void refreshRenewal();
+} else {
+  const message = 'Open the private agency operator link printed in your terminal.';
+  stateStatus.textContent = message;
+  renewalStatus.textContent = message;
+}

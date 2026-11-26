@@ -11,32 +11,24 @@ import { loadBoundedFile, MAX_FINISHED_JOB_BYTES, readFinishedPurchaseJob, runFi
 
 const maxMandate = (1n << 64n) - 1n;
 // Budget time for Testnet finality and the brand's near-cutoff reconciliation.
-const cutoffLeadMs = 120_000;
+export const RENEWAL_CUTOFF_LEAD_MS = 120_000;
 const brandReconcileReserveMs = 60_000;
 const readRetryMs = 5_000;
 const transientReadErrors = new Set(['CHAIN_UNAVAILABLE', 'FEE_PREFLIGHT_UNAVAILABLE', 'BRAND_PUBLISHER_UNAVAILABLE']);
 
-function timestamp(value) {
+export function renewalTimestamp(value) {
   const ms = typeof value === 'string' ? Date.parse(value) : NaN;
   ensure(Number.isFinite(ms) && new Date(ms).toISOString() === value.replace(/(\d{2}:\d{2}:\d{2})Z$/, '$1.000Z'),
     'INVALID_RENEWAL_TIME', 'Use an exact UTC date and time ending in Z.');
   return ms;
 }
 
-export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate, scheduleAt, latestStart, signerPath, maxFee }, {
-  now = Date.now, wait = sleep, run = runFinishedMandate, publisher = checkRenewalPublisher, onArmed = () => {},
-} = {}) {
+export async function verifyRenewalInputs({ job, brandRequest, file, mandate }) {
   ensure(typeof mandate === 'string' && /^(0|[1-9]\d{0,19})$/.test(mandate) && BigInt(mandate) <= maxMandate,
     'INVALID_MANDATE_ID', 'Arm exactly one funded mandate by its Testnet ID.');
-  ensure(typeof signerPath === 'string' && signerPath.length > 0 && typeof maxFee === 'string' && parseCcd(maxFee) > 0n,
-    'FINISHED_SIGNER_AND_FEE_LIMIT_REQUIRED', 'Supply the local delegate signer and the maximum redemption fee.');
-  const executeAt = timestamp(scheduleAt);
-  const latest = timestamp(latestStart);
   const order = readFinishedPurchaseJob(job);
   const request = await readRenewalRequest(brandRequest);
   const contractualCutoff = Number(utcDay(request.scope.start));
-  ensure(executeAt < latest && latest <= contractualCutoff,
-    'INVALID_RENEWAL_TIME', 'The execution window must end by the original campaign cutoff.');
   ensure(isDeepStrictEqual(job.policy, request.policy) && isDeepStrictEqual(job.authorization, request.authorization) &&
     await sha256Hex(await order.card.arrayBuffer()) === request.policy.expected.agent.cardSha256,
   'BRAND_ORDER_MISMATCH', 'Use the purchase order made from this exact brand renewal request.');
@@ -44,6 +36,19 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
     'MISSING_RELEASE_FILE', 'Choose the brand’s exact finished MP4.');
   const assetHash = await sha256Hex(await file.arrayBuffer());
   ensure(assetHash === request.assetHash, 'FILE_MISMATCH', 'Choose the brand’s exact finished MP4.');
+  return { request, assetHash, contractualCutoff, order };
+}
+
+export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate, scheduleAt, latestStart, signerPath, maxFee }, {
+  now = Date.now, wait = sleep, run = runFinishedMandate, publisher = checkRenewalPublisher, onArmed = () => {}, onDue = () => {},
+} = {}) {
+  ensure(typeof signerPath === 'string' && signerPath.length > 0 && typeof maxFee === 'string' && parseCcd(maxFee) > 0n,
+    'FINISHED_SIGNER_AND_FEE_LIMIT_REQUIRED', 'Supply the local delegate signer and the maximum redemption fee.');
+  const executeAt = renewalTimestamp(scheduleAt);
+  const latest = renewalTimestamp(latestStart);
+  const { request, assetHash, contractualCutoff } = await verifyRenewalInputs({ job, brandRequest, file, mandate });
+  ensure(executeAt < latest && latest <= contractualCutoff,
+    'INVALID_RENEWAL_TIME', 'The execution window must end by the original campaign cutoff.');
 
   onArmed({ status: 'scheduled', mandateId: mandate, scheduleAt, latestStart, releaseUrl: request.releaseUrl });
   let remaining = executeAt - now();
@@ -51,16 +56,17 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
     await wait(Math.min(remaining, 30_000));
     remaining = executeAt - now();
   }
+  onDue();
 
   const input = { job, file, mandate, deployment: PURCHASE_DEPLOYMENT.id, maxFee };
   async function authorize(quote) {
     ensure(now() < latest, 'RENEWAL_START_WINDOW_CLOSED', 'The armed purchase window has ended.');
     const release = await publisher(request, { scope: request.scope, assetHash });
     ensure(release.tx === null, 'BRAND_GRANT_ALREADY_APPLIED', 'The brand already reports a grant. No purchase was attempted.');
-    const cutoff = Math.min(timestamp(release.wallClockCutover), contractualCutoff);
-    const mandateExpiry = timestamp(quote.expiresAt);
+    const cutoff = Math.min(renewalTimestamp(release.wallClockCutover), contractualCutoff);
+    const mandateExpiry = renewalTimestamp(quote.expiresAt);
     const checkedAt = now();
-    ensure(checkedAt >= executeAt && checkedAt < latest && checkedAt < mandateExpiry && checkedAt + cutoffLeadMs <= cutoff,
+    ensure(checkedAt >= executeAt && checkedAt < latest && checkedAt < mandateExpiry && checkedAt + RENEWAL_CUTOFF_LEAD_MS <= cutoff,
       'RENEWAL_DEADLINE_TOO_CLOSE', 'The mandate or brand cutoff leaves too little time to start a renewal.');
     return cutoff - brandReconcileReserveMs;
   }

@@ -14,8 +14,44 @@
   </header>
   <main class="frame">
     <h1>Agency operator</h1>
-    <p class="intro">Review a campaign work order, execute it under the agency’s funded mandates, and download the verified handoff for the brand.</p>
+    <p class="intro">Schedule a finished-ad renewal or settle a revised cut under the agency’s funded mandates.</p>
     <noscript><p class="notice">Enable JavaScript to use the local agency operator.</p></noscript>
+    <div class="layout">
+      <section class="panel" aria-labelledby="renewal-title">
+        <h2 id="renewal-title">Schedule a finished-ad renewal</h2>
+        <form id="renewal-form" method="post" enctype="multipart/form-data" aria-describedby="renewal-note">
+          <label class="field" for="renewal-brand-request">Brand renewal request (JSON)</label>
+          <input id="renewal-brand-request" name="brandRequest" type="file" accept=".json,application/json" required disabled>
+          <label class="field" for="renewal-order">Verified agency renewal order (JSON)</label>
+          <input id="renewal-order" name="order" type="file" accept=".json,application/json" required disabled>
+          <label class="field" for="renewal-file">Exact finished MP4</label>
+          <input id="renewal-file" name="file" type="file" accept=".mp4,video/mp4" required disabled>
+          <label class="field" for="renewal-mandate">Funded mandate ID</label>
+          <input id="renewal-mandate" name="mandate" type="text" inputmode="numeric" autocomplete="off" pattern="0|[1-9][0-9]{0,19}" maxlength="20" required disabled>
+          <label class="field" for="renewal-schedule">Run at (UTC)</label>
+          <input id="renewal-schedule" name="scheduleAt" type="datetime-local" step="1" aria-describedby="renewal-time-note" required disabled>
+          <p class="hint" id="renewal-time-note">Enter a UTC date and time. Review checks the latest safe time to start.</p>
+          <label class="field" for="renewal-fee">Maximum network fee (test CCD)</label>
+          <input id="renewal-fee" name="maxFee" type="text" inputmode="decimal" autocomplete="off" pattern="[0-9]+([.][0-9]{1,6})?" maxlength="27" aria-describedby="renewal-note" required disabled>
+          <p class="notice hint" id="renewal-note">Review compares the funded mandate and the brand’s approved placement. It makes no payment.</p>
+          <button class="primary" id="renewal-review" type="submit" disabled>Review renewal</button>
+        </form>
+      </section>
+      <section class="panel scope" aria-labelledby="renewal-status-title">
+        <div class="heading-row">
+          <h2 id="renewal-status-title">Renewal status</h2>
+          <button class="secondary" id="renewal-refresh" type="button" disabled>Refresh renewal status</button>
+        </div>
+        <p id="renewal-status" class="notice" role="status">Connecting to the local operator…</p>
+        <p id="renewal-detail" class="hint"></p>
+        <p id="renewal-error" class="notice error" role="alert" hidden></p>
+        <dl id="renewal-details" hidden></dl>
+        <div id="renewal-approval" hidden>
+          <p class="notice hint" id="renewal-approval-note">Confirm the schedule and fee limit. Keep the local operator running so the delegate can settle at the scheduled time.</p>
+          <button class="primary" id="renewal-arm" type="button" aria-describedby="renewal-approval-note" disabled>Arm scheduled renewal</button>
+        </div>
+      </section>
+    </div>
     <div class="layout">
       <div class="details">
         <section class="panel" aria-labelledby="binding-title">

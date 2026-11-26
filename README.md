@@ -271,12 +271,16 @@ node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandat
 
 On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Set `CLEARED_AGENT_SIGNER_JSON` to a private `0600` JSON file outside the repo with `network` set to `testnet`, the delegate `address` and its test-only `signingKey` in hexadecimal.
 
-For an exported revision work order, start the local agency operator once:
+Provision the private agency operator once on the agency machine. Use its paired browser link for day-to-day work:
 
 ```sh
 node scripts/agency-operator.mjs --agency "<agency testnet account>" \
   --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "<local redemption fee ceiling>"
 ```
+
+For a finished-ad renewal, fund the mandate in **Campaign**, then use the paired **Agency operator** page. Choose the brand request, verified renewal order, exact MP4 and funded mandate ID. Enter the UTC run time and fee cap. Select **Review renewal**, check the placement and quote, then select **Arm scheduled renewal**. The browser shows the payment and whether the brand has applied it as separate results. You can close or reload the tab while the operator stays online.
+
+The operator stores one scheduled job and its pairing token in its private state directory. Keep the same state directory and checkout on restart so it can resume the job and share the existing transaction journal. Restrict both the local state and paired link to authorized operators. A different process on this machine cannot start a second operator for the same delegate. `--state-dir` can select a different private directory during provisioning.
 
 Open the private local link printed by the command. Choose the work order and both exact original files, then select **Review work order**. Review checks the placement, each funded mandate, the delegate and fees before offering an approval. Enter a network fee limit and select **Execute approved plan**. The agent rechecks the selected cut and mandates before redeeming. It offers the cut-and-receipt ZIP after verification.
 
