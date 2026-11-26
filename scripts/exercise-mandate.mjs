@@ -254,7 +254,7 @@ async function quoteRedemption({ client, deployment, account, payload, params, n
   return { sender, block, blockTimeMs, redemption, feeQuote };
 }
 
-async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now, checkRedemption }) {
+async function transaction({ client, deployment, account, mandate, payload, params, signerPath, maxFeeMicroCcd, now, checkRedemption, commitSigning }) {
   const { sender, block, blockTimeMs, redemption, feeQuote } = await quoteRedemption({
     client, deployment, account, payload, params, now,
   });
@@ -287,6 +287,11 @@ async function transaction({ client, deployment, account, mandate, payload, para
     type: AccountTransactionType.Update,
     payload: redemption,
   };
+  if (commitSigning) {
+    await commitSigning();
+    requireThat(now() - blockTimeMs <= MAX_PREFLIGHT_AGE_MS, 'FEE_PREFLIGHT_STALE');
+    requireThat(+expiresAt > now() + 5000, 'MANDATE_DEADLINE_TOO_CLOSE');
+  }
   const signature = await signTransaction(tx, key.signer);
   return {
     tx, signature, hash: getAccountTransactionHash(tx, signature), expiresAt: expiresAt.toISOString(),
@@ -317,7 +322,7 @@ async function reconcile(record, ops, wait, attempts) {
 
 export async function runMandate({ mandate: id, deployment: deploymentId, execute = false, retry = false,
   quoteFee = false, signerPath, maxFee, offerIds }, {
-  client = createReadClient(), ops, journal, prepare = transaction, checkRedemption,
+  client = createReadClient(), ops, journal, prepare = transaction, checkRedemption, commitSigning, onJournaled,
   now = Date.now, wait = sleep, finalityChecks = 15, executionEnabled = true, deployments = TRUSTED_DEPLOYMENTS,
 } = {}) {
   const mandateId = canonicalId(id);
@@ -369,7 +374,7 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
       const maxFeeMicroCcd = parseCcd(maxFee);
       requireThat(maxFeeMicroCcd > 0n, 'NETWORK_FEE_BUDGET_REQUIRED');
       const signed = await prepare({ client, deployment, account: address, mandate: record, payload, params, signerPath,
-        maxFeeMicroCcd, now, checkRedemption });
+        maxFeeMicroCcd, now, checkRedemption, commitSigning });
       requireThat(HASH.test(signed.hash) && signed.hash !== prior?.txHash, 'INVALID_SIGNED_TRANSACTION');
       const submission = {
         network: 'testnet', ...target, mandateId, offerId,
@@ -379,7 +384,12 @@ export async function runMandate({ mandate: id, deployment: deploymentId, execut
       };
       // Claim before broadcasting so a second process or timeout can only
       // check the known hash. Never store the key, signature or signed payload.
-      if (!await journal.begin(submission)) return (await journal.read(mandateId)).txHash;
+      if (!await journal.begin(submission)) {
+        const existing = await journal.read(mandateId);
+        onJournaled?.(existing);
+        return existing.txHash;
+      }
+      onJournaled?.(submission);
       try { await client.sendAccountTransaction(signed.tx, signed.signature); }
       catch { /* Signed hash stays in the journal. Do not re-submit. */ }
       return submission.txHash;

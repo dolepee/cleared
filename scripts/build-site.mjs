@@ -27,6 +27,7 @@ const assets = {
   'examples/testnet-workspace-renewal/cutoff-record.json': 'examples/testnet-workspace-renewal/cutoff-record.json',
   'site/agents/licence-agent-1324-v1.json': 'agents/licence-agent-1324-v1.json',
   'site/agents/licence-agent-1324-v2.json': 'agents/licence-agent-1324-v2.json',
+  'site/agents/licence-agent-1389.json': 'agents/licence-agent-1389.json',
   'docs/MAINNET.md': 'mainnet-plan.txt',
   'node_modules/@fontsource-variable/manrope/files/manrope-latin-wght-normal.woff2': 'assets/manrope.woff2',
   'node_modules/@fontsource/instrument-serif/files/instrument-serif-latin-400-normal.woff2': 'assets/instrument.woff2',

@@ -41,6 +41,7 @@ export async function verifyRenewalInputs({ job, brandRequest, file, mandate }) 
 
 export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate, scheduleAt, latestStart, signerPath, maxFee }, {
   now = Date.now, wait = sleep, run = runFinishedMandate, publisher = checkRenewalPublisher, onArmed = () => {}, onDue = () => {},
+  signal, commitSigning, onJournaled,
 } = {}) {
   ensure(typeof signerPath === 'string' && signerPath.length > 0 && typeof maxFee === 'string' && parseCcd(maxFee) > 0n,
     'FINISHED_SIGNER_AND_FEE_LIMIT_REQUIRED', 'Supply the local delegate signer and the maximum redemption fee.');
@@ -51,17 +52,21 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
     'INVALID_RENEWAL_TIME', 'The execution window must end by the original campaign cutoff.');
 
   onArmed({ status: 'scheduled', mandateId: mandate, scheduleAt, latestStart, releaseUrl: request.releaseUrl });
+  signal?.throwIfAborted();
   let remaining = executeAt - now();
   while (remaining > 0) {
-    await wait(Math.min(remaining, 30_000));
+    await wait(Math.min(remaining, 30_000), undefined, { signal });
+    signal?.throwIfAborted();
     remaining = executeAt - now();
   }
   onDue();
 
   const input = { job, file, mandate, deployment: PURCHASE_DEPLOYMENT.id, maxFee };
   async function authorize(quote) {
+    signal?.throwIfAborted();
     ensure(now() < latest, 'RENEWAL_START_WINDOW_CLOSED', 'The armed purchase window has ended.');
     const release = await publisher(request, { scope: request.scope, assetHash });
+    signal?.throwIfAborted();
     ensure(release.tx === null, 'BRAND_GRANT_ALREADY_APPLIED', 'The brand already reports a grant. No purchase was attempted.');
     const cutoff = Math.min(renewalTimestamp(release.wallClockCutover), contractualCutoff);
     const mandateExpiry = renewalTimestamp(quote.expiresAt);
@@ -81,11 +86,12 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
       break;
     } catch (error) {
       if (!transientReadErrors.has(error?.code) || now() + readRetryMs >= latest) throw error;
-      await wait(readRetryMs);
+      await wait(readRetryMs, undefined, { signal });
     }
   }
 
-  return run({ ...input, execute: true, signerPath }, { now, beforeSign: () => authorize(quote) });
+  signal?.throwIfAborted();
+  return run({ ...input, execute: true, signerPath }, { now, beforeSign: () => authorize(quote), commitSigning, onJournaled });
 }
 
 async function main() {
