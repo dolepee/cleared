@@ -2,9 +2,11 @@
 
 Cleared lets an agency’s registered agent buy another approved window for an existing ad. The brand verifies the finished MP4 and the signed terms, then extends that same file at the same destination. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
 
-Start with the [finished-ad testnet example](examples/testnet-extension/README.md) to check the exact MP4, the creator’s signed extension, the agency’s Agent Card and the finalized purchase from a clean checkout. The example uses a synthetic campaign and needs no wallet.
+Open the [brand workspace](https://cleared.dolepee.com/workspace/#replay-testnet-decision) and select **Replay the latest renewal**. The browser compares the offers the agency’s agent considered, verifies the finalized Concordium testnet grant for the US placement and plays the verified synthetic MP4. Select **Check the grant for EU** to see the same grant refused for a different territory. No wallet is needed. [Finalized purchase on CCDExplorer](https://ccdexplorer.io/testnet/transaction/1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961)
 
-The [brand workspace](https://cleared.dolepee.com/workspace/) can verify that example in one action and replay a refusal for a different territory. See the [mainnet rollout plan](docs/MAINNET.md) for the operator, licensing, identity and fee responsibilities.
+The replay includes the recorded cutoff test. The US release continued serving the same file at the same URL, and the EU control expired. Both test releases used accelerated clocks.
+
+To verify from a clean checkout, use the [original finished-ad testnet example](examples/testnet-extension/README.md). See the [mainnet rollout plan](docs/MAINNET.md) for the operator, licensing, identity and fee responsibilities.
 
 ## Campaign release website
 
