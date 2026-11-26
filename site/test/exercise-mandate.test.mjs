@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import test from 'node:test';
 import {
   AccountAddress, AccountTransactionType, BlockHash, CcdAmount, ContractAddress, Energy, ModuleReference,
-  Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getAccountTransactionHash,
+  Parameter, ReceiveName, ReturnValue, SequenceNumber, TransactionExpiry, TransactionHash, getAccountTransactionHash,
   getEnergyCost,
 } from '@concordium/web-sdk';
 import { DEFAULT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from '../deployments.mjs';
@@ -132,6 +132,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   await writeFile(signerPath, JSON.stringify({ network: 'testnet', address: deposit.agent, signingKey }), { mode: 0o600 });
   let signedHash;
   let broadcasts = 0;
+  const guardExpiry = Math.floor(Date.now() / 1000) * 1000 + 45_000;
   const invocation = { message: encodePurchaseCall('redeem', [4n, 8n]), limit: 9131n };
   const simulated = preflightClient(async ({ invoker, contract, method, parameter, amount }) => {
     assert.ok(AccountAddress.equals(invoker, delegate));
@@ -163,6 +164,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
       assert.equal(tx.payload.amount.microCcdAmount, 0n);
       assert.equal(Parameter.toHexString(tx.payload.message), invocation.message);
       assert.equal(tx.payload.maxContractExecutionEnergy.value, invocation.limit);
+      assert.equal(+TransactionExpiry.toDate(tx.header.expiry), guardExpiry);
       return TransactionHash.fromHexString(signedHash);
     },
   };
@@ -173,7 +175,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   assert.equal(await journal.read(mandateId), null);
   // The former fixed allowance exceeds this budget. The exact quotation fits.
   const outcome = await runMandate({ ...explicitTarget, mandate: mandateId, execute: true, signerPath, maxFee: '0.010' }, {
-    client, journal, executionEnabled: true,
+    client, journal, executionEnabled: true, checkRedemption: async () => guardExpiry,
     ops: fakeOps({ checkTransaction: async ({ txHash }) => {
       assert.equal(txHash, signedHash);
       return { status: 'finalized', blockHash: '44'.repeat(32), parameter: encodePurchaseCall('redeem', [4n, 8n]),
@@ -185,6 +187,7 @@ test('confirmed submission uses the dedicated signer, exact SDK hash, and never 
   assert.equal(outcome.status, 'finalized');
   assert.equal(outcome.txHash, signedHash);
   assert.equal(JSON.parse(text).contract, addressLabel(DEFAULT_DEPLOYMENT));
+  assert.equal(Date.parse(JSON.parse(text).expiresAt), guardExpiry);
   assert.equal(outcome.maximumFeeAtQuoteMicroCcd, expectedEnergy.toString());
   assert.equal(outcome.feeMicroCcd, '8142');
   assert.equal(outcome.releasePath, `/workspace/?view=release&tx=${signedHash}`);

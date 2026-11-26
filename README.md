@@ -175,6 +175,17 @@ In **Campaign**, open **Set up brand release** on the brand's own Worker. The br
 
 The agency imports the brand renewal request in **Campaign**, supplies the same MP4 and sets its own spending and network fee limits. Cleared verifies the request against the publisher's read-only status before proceeding with offer selection and funding. The finished-ad mandate and delegate still use the configured Concordium Testnet deployment. The publisher finds the finalized grant after settlement.
 
+The agency delegate can arm one funded renewal and leave the local process running. Use the original brand request, the purchase order exported during funding, and the exact MP4. Approve a UTC start window with at least two minutes left before the brand's advertised cutoff. Run one job at a time per delegate account.
+
+```sh
+node scripts/schedule-finished-renewal.mjs --arm \
+  --brand-request brand-renewal-request.json --job cleared-renewal-order.json --file finished.mp4 \
+  --mandate "$mandate_id" --signer /private/delegate.json --max-fee-ccd "$delegate_fee_limit" \
+  --schedule-at "$scheduled_utc" --latest-start "$latest_utc"
+```
+
+The delegate checks the brand status again before signing and spends only from that mandate. The brand applies the result through its own scheduled lookup. Restart with the same arguments and local `var/delegate` journal to recover a pending or finalized transaction. Exit code 2 reports uncertain finality. The runner leaves retries of signed purchases to the operator.
+
 Each campaign stores its own baseline and runs a scheduled grant lookup. View `/campaigns/<slug>/status` for the current window and the finalized grant, if any. The original window stays in effect while a qualifying grant is absent. A public request can read release state and media. Setup requires the operator credential and a new slug.
 
 Use the real UTC calendar for ordinary campaigns. A validation deployment can set `BRAND_CAMPAIGN_TEST_CLOCKS` to a JSON object that maps named synthetic slugs to `{ "cutover": "<UTC instant>", "rate": 2400 }`. The projected time is visible in the status and page, and the projection applies only to those slots.
