@@ -1203,15 +1203,20 @@ let agentReplayVideoUrl;
 let verifiedAgentReplay;
 agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
   const resultPanel = byId('agent-replay-result');
+  const resultLink = byId('agent-replay-results-link');
   const replayMedia = byId('agent-replay-media');
+  const territoryCheck = byId('agent-replay-territory');
   const replayVideo = byId('agent-replay-video');
   const cutoffPanel = byId('agent-replay-cutoff');
   verifiedAgentReplay = undefined;
   resultPanel.hidden = true;
+  resultLink.hidden = true;
   replayMedia.hidden = true;
+  territoryCheck.hidden = true;
   byId('agent-replay-brand-details').hidden = true;
   cutoffPanel.hidden = true;
   setNotice('agent-replay-eu-status', '');
+  setNotice('agent-replay-status', 'Checking the offers and the finalized grant on Concordium testnet…');
   if (agentReplayVideoUrl) {
     replayVideo.removeAttribute('src');
     replayVideo.load();
@@ -1230,17 +1235,19 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   if (decision.status === 'rejected') throw decision.reason;
   const { grant, comparisonTimeMs, capMicroCcd, choices, placementOfferIds, selectedOfferId, matches } = decision.value;
   const placementOffers = choices.filter(({ id }) => placementOfferIds.includes(id));
+  details('agent-replay-offers', [
+    ['Agency spending cap', formatCcd(capMicroCcd)],
+    ...placementOffers.map(({ id, price, channel, reason }) =>
+      [`Offer ${id}`, `${formatCcd(price)} · ${channel} · ${id === selectedOfferId ? 'selected' : reason}`]),
+    ['Finalized payment', `Offer ${grant.offerId} · ${formatCcd(grant.paidMicroCcd)}`],
+  ]);
   details('agent-replay-details', [
     ...(brand.status === 'fulfilled' ? [['Licensee', brand.value.placement.licensee]] : []),
     ['Agency agent', `CIS-8004 #${grant.buyerTokenId}`],
     ['Requested placement', `${grant.channel} · ${grant.territory}`],
     ['Requested window (UTC)', `${grant.runStart} to ${grant.runEnd} (exclusive)`],
-    ['Agency spending cap', formatCcd(capMicroCcd)],
     ['Offers checked on chain', String(choices.length)],
     ['Offers shown', `${placementOffers.length} for this file, licensee, territory and dates`],
-    ...placementOffers.map(({ id, price, channel, reason }) =>
-      [`Offer ${id}`, `${formatCcd(price)} · ${channel} · ${id === selectedOfferId ? 'selected' : reason}`]),
-    ['Finalized payment', `Offer ${grant.offerId} · ${formatCcd(grant.paidMicroCcd)}`],
     ['Comparison time (UTC)', new Date(comparisonTimeMs).toISOString()],
     ['Comparison block', decision.value.comparisonBlock],
   ]);
@@ -1252,6 +1259,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
     replayVideo.src = agentReplayVideoUrl;
     replayMedia.hidden = false;
+    territoryCheck.hidden = false;
     verifiedAgentReplay = { handoff, config, tx };
     if (matches && matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 })) {
       details('agent-replay-cutoff-details', [
@@ -1269,9 +1277,17 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     setNotice('agent-replay-brand-status', error.code ? `${error.code} · ${error.message}` : error.message, true);
   }
   resultPanel.hidden = false;
-  setNotice('agent-replay-status', matches
-    ? 'The reconstructed choice matches the finalized purchase.'
-    : 'The reconstructed decision differs from the finalized purchase.', !matches);
+  resultLink.hidden = false;
+  if (!matches) {
+    setNotice('agent-replay-status', 'The reconstructed decision differs from the finalized purchase.', true);
+  } else if (cutoffPanel.hidden) {
+    setNotice('agent-replay-status', 'The purchase matches the offer decision. See verification results for the incomplete release check.', true);
+  } else {
+    setNotice('agent-replay-status', 'The reconstructed choice matches the finalized purchase.');
+  }
+  if (!cutoffPanel.hidden && (document.activeElement === agentReplayButton || document.activeElement === document.body)) {
+    resultPanel.focus();
+  }
 }));
 agentReplayButton.disabled = false;
 
@@ -1286,7 +1302,7 @@ replayEu.addEventListener('click', action(replayEu, 'agent-replay-eu-status', as
   } catch (error) {
     if (verified !== verifiedAgentReplay) return;
     if (error.code !== 'SCOPE_MISMATCH') throw error;
-    setNotice('agent-replay-eu-status', 'SCOPE_MISMATCH · The finalized US grant cannot authorize the EU placement.');
+    setNotice('agent-replay-eu-status', 'SCOPE_MISMATCH · The finalized US grant cannot authorize the EU placement.', true);
     return;
   }
   if (verified === verifiedAgentReplay) throw new Error('The EU placement did not produce the expected scope refusal.');

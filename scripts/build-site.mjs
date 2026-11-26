@@ -10,9 +10,11 @@ const paths = (entry) => new URL(entry, root);
 const assets = {
   'site/index.html': 'index.html',
   'site/workspace/index.html': 'workspace/index.html',
+  'site/workspace/proof.css': 'workspace/proof.css',
   'site/style.css': 'style.css',
   'site/_headers': '_headers',
   'site/assets/creative.webp': 'assets/creative.webp',
+  'site/assets/renewal-poster.webp': 'assets/renewal-poster.webp',
   'site/assets/favicon.png': 'favicon.png',
   'site/assets/release-sample.mp4': 'assets/release-sample.mp4',
   'examples/testnet-extension/campaign.mp4': 'examples/testnet-extension/campaign.mp4',
