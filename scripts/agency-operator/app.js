@@ -36,7 +36,7 @@ const statuses = {
   blocked: 'This work order is blocked.',
 };
 const renewalStatuses = {
-  empty: 'Choose the approved renewal files and funded mandate.',
+  empty: 'Choose the funded renewal order and the exact MP4.',
   reviewing: 'Checking the files, brand release and Testnet mandate.',
   ready: 'Review the exact placement, schedule and fee before arming.',
   scheduled: 'The renewal is armed. Keep the local operator running.',
@@ -380,6 +380,8 @@ renewalForm.addEventListener('submit', async (event) => {
   event.preventDefault();
   if (named('renewal-review').disabled || renewalBusy || busy) return;
   const body = new FormData(renewalForm);
+  if (!body.get('brandRequest')?.size) body.delete('brandRequest');
+  if (!body.get('mandate')) body.delete('mandate');
   const schedule = named('renewal-schedule');
   const time = new Date(schedule.value + 'Z');
   if (!Number.isFinite(time.getTime())) {

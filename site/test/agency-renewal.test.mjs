@@ -40,10 +40,17 @@ function upload(overrides = {}) {
   const choices = { order, packet, file: media, mandate, scheduleAt, maxFee: '25', ...overrides };
   const data = new FormData();
   data.set('order', new Blob([JSON.stringify(choices.order)]), 'order.json');
-  data.set('brandRequest', new Blob([JSON.stringify(choices.packet)]), 'brand.json');
+  if (choices.packet !== undefined) data.set('brandRequest', new Blob([JSON.stringify(choices.packet)]), 'brand.json');
   data.set('file', new Blob([choices.file], { type: 'video/mp4' }), 'campaign.mp4');
-  for (const field of ['mandate', 'scheduleAt', 'maxFee']) data.set(field, choices[field]);
+  if (choices.mandate !== undefined) data.set('mandate', choices.mandate);
+  for (const field of ['scheduleAt', 'maxFee']) data.set(field, choices[field]);
   return data;
+}
+
+const fundedOrder = { ...order, handoff: { releaseUrl, mandateId: mandate } };
+
+function fundedUpload(overrides = {}) {
+  return upload({ order: fundedOrder, packet: undefined, mandate: undefined, ...overrides });
 }
 
 async function privateDirectory(t) {
@@ -126,6 +133,65 @@ test('renewal routes authenticate callers and refuse substituted order, MP4 or m
   assert.deepEqual(inspected, ['13']);
   await expectCode(await operator.arm('unreviewed'), 422, 'REVIEW_REQUIRED');
   assert.deepEqual(await (await operator.get('status')).json(), { status: 'empty' });
+});
+
+test('a funded renewal order supplies the exact mandate and publisher for read-only review', async (t) => {
+  const directory = await privateDirectory(t);
+  let inspections = 0;
+  let publisherReads = 0;
+  const operator = await startOperator(t, directory, {
+    async renewalInspect(input) {
+      assert.equal(input.mandate, mandate);
+      assert.deepEqual(JSON.parse(await input.brandRequest.text()), packet);
+      assert.deepEqual(Buffer.from(await input.file.arrayBuffer()), media);
+      assert.equal(input.scheduleAt, scheduleAt);
+      assert.equal(input.maxFee, '25');
+      assert.equal(input.execute, undefined);
+      assert.equal(input.signerPath, undefined);
+      inspections += 1;
+      return ready;
+    },
+    async renewalPublisher(request) {
+      assert.equal(request.releaseUrl, releaseUrl);
+      publisherReads += 1;
+      return baseline;
+    },
+  });
+
+  const response = await operator.post('review', fundedUpload());
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.status, 'ready');
+  assert.equal(result.mandateId, mandate);
+  assert.equal(result.offerId, ready.offerId);
+  assert.equal(result.releaseStatusUrl, `${releaseUrl}status`);
+  assert.equal(typeof result.reviewId, 'string');
+  assert.equal(inspections, 1);
+  assert.equal(publisherReads, 1);
+  assert.deepEqual(await (await operator.get('status')).json(), { status: 'empty' });
+  await assert.rejects(stat(join(directory, 'renewal.json')), { code: 'ENOENT' });
+});
+
+test('funded renewal orders reject mixed inputs and malformed or substituted evidence before reads', async (t) => {
+  const operator = await startOperator(t, await privateDirectory(t), {
+    renewalInspect: async () => assert.fail('Invalid handoff reached the chain'),
+    renewalPublisher: async () => assert.fail('Invalid handoff reached the publisher'),
+  });
+  const review = (overrides) => operator.post('review', fundedUpload(overrides));
+
+  await expectCode(await review({ packet, mandate }), 422, 'INVALID_RENEWAL_UPLOAD');
+  await expectCode(await review({ packet }), 422, 'INVALID_RENEWAL_UPLOAD');
+  await expectCode(await review({ mandate }), 422, 'INVALID_RENEWAL_UPLOAD');
+  await expectCode(await review({ order }), 422, 'INVALID_RENEWAL_HANDOFF');
+  await expectCode(await review({ order: { ...order, handoff: { releaseUrl } } }), 422, 'INVALID_RENEWAL_HANDOFF');
+  await expectCode(await review({ order: { ...order, handoff: { mandateId: mandate } } }), 422, 'INVALID_RENEWAL_HANDOFF');
+  await expectCode(await review({ order: { ...order, handoff: { ...fundedOrder.handoff, mandateId: '00012' } } }),
+    422, 'INVALID_MANDATE_ID');
+  await expectCode(await review({ order: { ...order, handoff: { ...fundedOrder.handoff,
+    releaseUrl: 'https://unrelated.example/campaigns/agency-renewal/' } } }), 422, 'UNTRUSTED_BRAND_PUBLISHER');
+  await expectCode(await review({ order: { ...fundedOrder, policy: { ...policy,
+    placement: { ...policy.placement, territory: 'EU' } } } }), 422, 'SCOPE_MISMATCH');
+  await expectCode(await review({ file: Buffer.from('substituted clip') }), 422, 'FILE_MISMATCH');
 });
 
 test('arming persists only the exact reviewed renewal and a restarted operator resumes it without the browser', async (t) => {

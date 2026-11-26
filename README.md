@@ -269,16 +269,28 @@ The operator can inspect a mandate from the repository root without a key.
 node scripts/exercise-mandate.mjs --deployment "$CLEARED_DEPLOYMENT_ID" --mandate "$CLEARED_MANDATE_ID"
 ```
 
-On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Set `CLEARED_AGENT_SIGNER_JSON` to a private `0600` JSON file outside the repo with `network` set to `testnet`, the delegate `address` and its test-only `signingKey` in hexadecimal.
+On the corrected testnet instance, a registered delegate can exercise the approved mandate from its own machine. Create and fund a separate delegate account on Testnet. Follow the [Concordium Testnet wallet guide](https://docs.concordium.com/en/mainnet/tutorials/setup-env.html#set-up-a-wallet) to export that account’s signing key. Use the delegate’s public address and the `signKey` from its account export to make a local signer file with this shape. Keep both files outside the repository on the delegate’s machine.
+
+```json
+{
+  "network": "testnet",
+  "address": "<delegate account address>",
+  "signingKey": "<64 hexadecimal characters from signKey>"
+}
+```
 
 Provision the private agency operator once on the agency machine. Use its paired browser link for day-to-day work:
 
 ```sh
+export CLEARED_AGENT_SIGNER_JSON="/absolute/path/to/delegate-signer.json"
+chmod 600 "$CLEARED_AGENT_SIGNER_JSON"
 node scripts/agency-operator.mjs --agency "<agency testnet account>" \
   --signer "$CLEARED_AGENT_SIGNER_JSON" --max-fee-ccd "<local redemption fee ceiling>"
 ```
 
-For a finished-ad renewal, fund the mandate in **Campaign**, then use the paired **Agency operator** page. Choose the brand request, verified renewal order, exact MP4 and funded mandate ID. Enter the UTC run time and fee cap. Select **Review renewal**, check the placement and quote, then select **Arm scheduled renewal**. The browser shows the payment and whether the brand has applied it as separate results. You can close or reload the tab while the operator stays online.
+For a finished-ad renewal, import the brand request in **Campaign**, check the rights and the funding cost, then fund the mandate. If the exact mandate is already funded, the funding check reopens it. Under **Rights decision**, select **Download funded renewal**. In the paired **Agency operator**, attach that JSON and the exact MP4. Enter the UTC run time and fee cap. Select **Review renewal**, check the placement and quote, then select **Arm scheduled renewal**. The browser shows the payment and whether the brand has applied it as separate results. You can close or reload the tab while the operator stays online.
+
+For a previously downloaded order without funding details, open **Use a separate brand request and mandate ID** in the operator and provide both.
 
 Use **Disarm renewal** in the paired operator before the signing step to stop the scheduled purchase, including after an operator restart. The existing brand cutoff and funded mandate stay in place. To return unused escrow, the agency uses **Cancel unused mandate** in **Campaign**. Once signing has started, follow the recorded transaction and brand status in the operator.
 

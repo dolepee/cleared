@@ -59,6 +59,22 @@ export async function readRenewalRequest(file) {
     policySha256: await sha256Hex(new TextEncoder().encode(JSON.stringify(policy))) };
 }
 
+export function fundedRenewalOrder(order, request, mandate) {
+  const expected = order?.policy?.expected;
+  if (!request || !expected?.agent || !mandate || mandate.refunded || mandate.redeemedOffer !== null ||
+      expected.agent.principal !== mandate.principal || expected.agent.buyerTokenId !== mandate.buyerTokenId ||
+      expected.termsDigest !== mandate.terms?.termsDigest) return null;
+  return { ...order, handoff: { releaseUrl: request.releaseUrl, mandateId: mandate.id } };
+}
+
+export function unpackFundedRenewalOrder(order) {
+  const { handoff, policy, authorization, cardBase64 } = order ?? {};
+  ensure(plainObject(handoff) && typeof handoff.releaseUrl === 'string' && typeof handoff.mandateId === 'string',
+    'INVALID_RENEWAL_HANDOFF', 'Choose a funded renewal order, or attach the original brand request and enter its mandate ID.');
+  const request = { format, releaseUrl: handoff.releaseUrl, policy, authorization, cardBase64 };
+  return { brandRequest: new Blob([JSON.stringify(request)]), mandate: handoff.mandateId };
+}
+
 export async function checkRenewalPublisher(request, { scope, assetHash, fetchStatus = fetch, allowExpired = false } = {}) {
   ensure(matching(scope, request.scope),
     'SCOPE_MISMATCH', 'The current brief differs from the brand’s approved renewal. Restore the approved placement to continue.');

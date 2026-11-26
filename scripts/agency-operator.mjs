@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { parseCcd } from '../site/buyer.mjs';
 import { BINDING_REQUEST_BYTES } from '../site/registry-binding.mjs';
 import { MAX_RELEASE_FILE_BYTES } from '../site/limits.mjs';
+import { unpackFundedRenewalOrder } from '../site/renewal-request.mjs';
 import { packageCompositionHandoff } from '../site/release-package.mjs';
 import {
   checkRevisionWorkOrder, jobFromRevisionWorkOrder, MAX_WORK_ORDER_BYTES, readRevisionWorkOrder, revisionAgencyAccount,
@@ -95,11 +96,17 @@ async function readRenewal(request) {
       'INVALID_RENEWAL_UPLOAD', 'Choose one of each renewal file and enter the funded mandate, UTC time and fee limit.');
     values.set(field, value);
   }
-  ensure(values.size === Object.keys(limits).length, 'INVALID_RENEWAL_UPLOAD', 'Complete all renewal inputs before reviewing.');
+  ensure(['order', 'file', 'scheduleAt', 'maxFee'].every((name) => values.has(name)),
+    'INVALID_RENEWAL_UPLOAD', 'Enter the schedule and fee limit, and choose the renewal order and exact MP4.');
   let job;
   try { job = JSON.parse(await values.get('order').text()); }
   catch { throw new VerificationError('INVALID_FINISHED_JOB', 'Choose the verified purchase order exported from Campaign.'); }
-  return { job, brandRequest: values.get('brandRequest'), file: values.get('file'), mandate: values.get('mandate'),
+  const separate = values.has('brandRequest') || values.has('mandate');
+  ensure(!separate || (values.has('brandRequest') && values.has('mandate') && job?.handoff === undefined),
+    'INVALID_RENEWAL_UPLOAD', 'Use one funded renewal order, or provide the separate brand request and mandate ID.');
+  const handoff = separate ? { brandRequest: values.get('brandRequest'), mandate: values.get('mandate') }
+    : unpackFundedRenewalOrder(job);
+  return { job, ...handoff, file: values.get('file'),
     scheduleAt: values.get('scheduleAt'), maxFee: values.get('maxFee') };
 }
 

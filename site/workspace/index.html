@@ -183,7 +183,7 @@
         <div class="actions" id="finished-order-actions" hidden>
           <button class="button button-outline" id="download-finished-order" type="button">Download verified renewal order</button>
         </div>
-        <p class="muted">After funding, open your paired agency operator to arm the renewal and track when the brand applies it. Have the brand request, renewal order, finished MP4 and mandate ID ready.</p>
+        <p class="muted">After funding, download the funded renewal under Rights decision. Open your paired agency operator and attach that file and the exact MP4 to schedule the renewal.</p>
       </div>
       <aside class="panel" aria-labelledby="decision-title">
         <h2 id="decision-title">Rights decision</h2>
@@ -257,7 +257,10 @@
             <h3>Pass the mandate to the registered delegate</h3>
             <p id="delegate-handoff-help">Give the delegate the verified renewal order and exact MP4. The delegate rechecks the signed extension and fee before settlement.</p>
             <p class="muted">To schedule from the browser, use the private agency operator link provided at setup.</p>
-            <div class="actions"><button class="button button-outline" type="button" id="copy-delegate-command">Copy inspection command</button></div>
+            <div class="actions">
+              <button class="button button-primary" type="button" id="download-funded-renewal" hidden>Download funded renewal</button>
+              <button class="button button-outline" type="button" id="copy-delegate-command">Copy inspection command</button>
+            </div>
           </div>
         </div>
         <div class="well" id="campaign-recovery" hidden>
