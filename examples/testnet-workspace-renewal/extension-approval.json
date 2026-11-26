@@ -1,0 +1,19 @@
+{
+  "format": "cleared.finished-extension/1",
+  "terms": {
+    "creator": "3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr",
+    "licensee": "North Brisa Workspace Renewal",
+    "channel": "paid-social",
+    "territory": "US",
+    "start": "2026-12-10",
+    "endExclusive": "2026-12-17",
+    "agreementRef": "synthetic-workspace-renewal-20261125",
+    "assetHash": "bb2e4c1f74e080d548b9ab8d62e96fcec38812d734106cefcf679ac80e38f132",
+    "purchaseTermsDigest": "87256615f111254bbaaf0cf3c6dbb718646848c6457a1542bb41e1c9ef7e68f8"
+  },
+  "signature": {
+    "0": {
+      "0": "fd82b9b26495c79987b4a5a323bdecb55d11720860a8ba93eeef66373c8628826ba2c68075f5a501e73fbf765c98ad3b872dc44c3cd70f02199fb2bf2672ec0b"
+    }
+  }
+}
