@@ -18,6 +18,8 @@ import { checkFinishedRelease } from './check-finished-release.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, readRenewalRequest } from './renewal-request.mjs';
+import { matchesCutoffRecord } from './hosted-replay.mjs';
+import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
 const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
@@ -1016,12 +1018,12 @@ const extensionSampleFiles = {
   card: '/examples/testnet-extension/agent-card.json',
 };
 const agentReplayExample = {
-  tx: '210a97d3d23c712afad54fb8704c80522d2e6ab210baa1a3bc6b342adf2003ba',
-  comparisonBlock: 'e439e8f46ab44a41396105e53a07d1e996a9bda51201efd4d35989fca9c7f96e',
+  tx: cutoffRecord.tx,
+  comparisonBlock: cutoffRecord.comparisonBlock,
   files: {
-    file: extensionSampleFiles.file,
-    policy: '/examples/testnet-agent-replay/extension-policy.json',
-    authorization: '/examples/testnet-agent-replay/extension-approval.json',
+    file: '/examples/testnet-workspace-renewal/campaign.mp4',
+    policy: '/examples/testnet-workspace-renewal/extension-policy.json',
+    authorization: '/examples/testnet-workspace-renewal/extension-approval.json',
     card: '/agents/licence-agent-1324-v2.json',
   },
 };
@@ -1158,11 +1160,17 @@ refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 
 
 const agentReplayButton = byId('replay-testnet-decision');
 let agentReplayVideoUrl;
+let verifiedAgentReplay;
 agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
   const resultPanel = byId('agent-replay-result');
   const replayVideo = byId('agent-replay-video');
+  const cutoffPanel = byId('agent-replay-cutoff');
+  verifiedAgentReplay = undefined;
   resultPanel.hidden = true;
   replayVideo.hidden = true;
+  byId('agent-replay-brand-details').hidden = true;
+  cutoffPanel.hidden = true;
+  setNotice('agent-replay-eu-status', '');
   if (agentReplayVideoUrl) {
     replayVideo.removeAttribute('src');
     replayVideo.load();
@@ -1172,8 +1180,11 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   const { tx, comparisonBlock, files } = agentReplayExample;
   const [decision, brand] = await Promise.allSettled([
     checkOfferDecision({ tx, comparisonBlock, discover: true }),
-    loadExtensionFiles(files).then(async ({ policy, ...handoff }) =>
-      checkFinishedRelease({ ...handoff, tx, config: await parseEvidenceAttachment(policy) }, { mode: 'historical' })),
+    loadExtensionFiles(files).then(async ({ policy, ...handoff }) => {
+      const config = await parseEvidenceAttachment(policy);
+      const verified = await checkFinishedRelease({ ...handoff, tx, config }, { mode: 'historical' });
+      return { ...verified, handoff, config };
+    }),
   ]);
   if (decision.status === 'rejected') throw decision.reason;
   const { grant, comparisonTimeMs, capMicroCcd, choices, placementOfferIds, selectedOfferId, matches } = decision.value;
@@ -1193,10 +1204,24 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   ]);
   byId('agent-replay-payment').href = explorer(grant.tx);
   if (brand.status === 'fulfilled') {
-    setNotice('agent-replay-brand-status', 'Verified the exact MP4, licensor’s signed extension and pinned Agent Card against this payment. The player previews the verified file.');
+    const { outputSha256, handoff, config } = brand.value;
+    setNotice('agent-replay-brand-status', 'The MP4, creator signature and pinned Agent Card match the finalized grant.');
+    details('agent-replay-brand-details', [['MP4 SHA-256', outputSha256]]);
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
     replayVideo.src = agentReplayVideoUrl;
     replayVideo.hidden = false;
+    if (matches && matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 })) {
+      verifiedAgentReplay = { handoff, config, tx };
+      details('agent-replay-cutoff-details', [
+        ['US paid social', `${cutoffRecord.us.originalEnd} → ${cutoffRecord.us.endExclusive} UTC · Same MP4 URL served across cutoff`],
+        ['EU paid social', `${cutoffRecord.eu.endExclusive} UTC · Original cutoff held · HTTP ${cutoffRecord.eu.httpAfter} after cutoff`],
+      ]);
+      byId('agent-replay-us-status').href = cutoffRecord.us.statusUrl;
+      byId('agent-replay-control-status').href = cutoffRecord.eu.statusUrl;
+      cutoffPanel.hidden = false;
+    } else if (matches) {
+      setNotice('agent-replay-brand-status', 'The MP4 and grant verified. The recorded cutoff could not be matched to this purchase.', true);
+    }
   } else {
     const error = brand.reason;
     setNotice('agent-replay-brand-status', error.code ? `${error.code} · ${error.message}` : error.message, true);
@@ -1207,6 +1232,23 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     : 'The reconstructed decision differs from the finalized purchase.', !matches);
 }));
 agentReplayButton.disabled = false;
+
+const replayEu = byId('agent-replay-refuse-eu');
+replayEu.addEventListener('click', action(replayEu, 'agent-replay-eu-status', async () => {
+  const verified = verifiedAgentReplay;
+  if (!verified) return;
+  const { handoff, config, tx } = verified;
+  try {
+    await checkFinishedRelease({ ...handoff, tx,
+      config: { ...config, placement: { ...config.placement, territory: 'EU' } } }, { mode: 'historical' });
+  } catch (error) {
+    if (verified !== verifiedAgentReplay) return;
+    if (error.code !== 'SCOPE_MISMATCH') throw error;
+    setNotice('agent-replay-eu-status', 'SCOPE_MISMATCH · The finalized US grant cannot authorize the EU placement.');
+    return;
+  }
+  if (verified === verifiedAgentReplay) throw new Error('The EU placement did not produce the expected scope refusal.');
+}));
 
 function clearRelease() {
   states.release = null;
