@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#111c16">
+  <meta name="theme-color" content="#f4f0e7">
   <title>Cleared — Extend the rights to a finished ad</title>
   <meta name="description" content="An agency agent buys the creator-approved extension. The brand verifies the grant and keeps the same ad live.">
   <meta property="og:type" content="website">
@@ -17,61 +17,78 @@
   <link rel="canonical" href="https://cleared.dolepee.com/">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/home.css">
+  <script type="module" src="/cutoff.js"></script>
 </head>
 <body class="home-shell">
   <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar">
     <div class="frame topbar-inner">
       <a class="wordmark" href="/" aria-label="Cleared home"><span class="mark" aria-hidden="true"></span>Cleared</a>
-      <nav aria-label="Main navigation">
+      <nav class="home-nav" aria-label="Main navigation">
         <a href="#product">How it works</a>
         <a href="/workspace/?view=creator">Creator offers</a>
+        <a class="button button-dark" href="/workspace/">Open workspace <span class="arrow" aria-hidden="true"></span></a>
       </nav>
-      <a class="button button-dark" href="/workspace/">Open workspace <span class="arrow" aria-hidden="true"></span></a>
     </div>
   </header>
   <main id="content">
-    <section class="home-stage" aria-labelledby="headline">
-      <div class="frame hero">
-        <div class="hero-copy">
-          <h1 id="headline">Keep the ad <em>running.</em></h1>
-          <p>Your agency’s agent buys the extra week the creator already approved. The brand checks the grant and keeps the same ad live at the same URL.</p>
-          <div class="actions">
-            <a class="button button-primary" href="/workspace/#replay-testnet-decision">Replay the latest renewal <span class="arrow" aria-hidden="true"></span></a>
-            <span class="hero-hint">No wallet needed</span>
+    <section class="frame home-intro" aria-labelledby="headline">
+      <h1 id="headline">The extra week, <em>cleared.</em></h1>
+      <div class="home-intro-copy">
+        <p>The agency’s agent buys the exact extension. The brand checks the grant and keeps the same ad live at the same URL.</p>
+        <a class="text-link" href="/workspace/#replay-testnet-decision">Replay the latest renewal <span class="arrow" aria-hidden="true"></span></a>
+      </div>
+    </section>
+    <section class="frame cutoff-room" aria-labelledby="cutoff-title">
+      <div class="cutoff-heading">
+        <h2 id="cutoff-title">The release at cutoff</h2>
+        <p>Recorded Concordium Testnet run</p>
+      </div>
+      <div class="cutoff-layout">
+        <div class="cutoff-screen" id="cutoff-screen">
+          <div class="screen-heading">
+            <span>North Brisa <span class="screen-campaign">/ Trail Satchel</span></span>
+            <span class="screen-response" id="cutoff-response" aria-hidden="true">HTTP 200</span>
+          </div>
+          <div class="screen-picture">
+            <video class="campaign-preview" id="cutoff-video" width="720" height="960" controls playsinline preload="auto" poster="/assets/renewal-poster.webp" src="/examples/testnet-workspace-renewal/campaign.mp4" aria-label="Play the eight-second historical test ad"></video>
+            <div class="screen-expired" id="cutoff-expired" hidden aria-hidden="true"><span>404</span><strong>Release expired</strong></div>
+          </div>
+          <div class="screen-footer">
+            <span id="cutoff-screen-label">Historical ad copy</span>
+            <a href="/examples/testnet-workspace-renewal/cutoff-record.json">View cutoff record</a>
           </div>
         </div>
-        <figure class="release-board">
-          <figcaption class="release-board-header">
-            <strong>North Brisa <span>Trail Satchel</span></strong>
-            <span class="release-ledger">Concordium Testnet</span>
-          </figcaption>
-          <div class="release-board-body">
-            <video class="campaign-preview" width="720" height="960" controls playsinline preload="metadata" poster="/assets/renewal-poster.webp" src="/examples/testnet-workspace-renewal/campaign.mp4" aria-label="Play the eight-second North Brisa test ad"></video>
-            <div class="release-timeline">
-              <h2>What stayed live</h2>
-              <p>Recorded cutoff test for two paid-social placements.</p>
-              <div class="release-chart">
-                <div class="release-dates"><time datetime="2026-12-14">Dec 14</time><time datetime="2026-12-21">Dec 21</time></div>
-                <div class="release-row">
-                  <p><strong>US</strong><span>Extended one week</span></p>
-                  <div class="release-track is-extended" aria-hidden="true"></div>
-                </div>
-                <div class="release-row">
-                  <p><strong>EU</strong><span>Expired at cutoff</span></p>
-                  <div class="release-track" aria-hidden="true"></div>
-                </div>
+        <div class="cutoff-desk">
+          <form class="cutoff-controls" id="cutoff-controls" autocomplete="off" hidden>
+            <fieldset>
+              <legend>Paid-social placement</legend>
+              <div class="cutoff-choices">
+                <label><input type="radio" name="territory" value="us" checked><span>US</span></label>
+                <label><input type="radio" name="territory" value="eu"><span>EU</span></label>
               </div>
-              <p class="release-note">UTC dates. Synthetic campaign with accelerated test clocks.</p>
-            </div>
+            </fieldset>
+            <fieldset>
+              <legend>Original cutoff <span id="cutoff-date"></span></legend>
+              <div class="cutoff-choices cutoff-moments">
+                <label><input type="radio" name="moment" value="before"><span>Before cutoff</span></label>
+                <label><input type="radio" name="moment" value="after" checked><span>After cutoff</span></label>
+              </div>
+            </fieldset>
+          </form>
+          <div class="cutoff-result" role="status" aria-atomic="true">
+            <h3 id="cutoff-outcome">Same ad, same URL.</h3>
+            <p id="cutoff-explanation">The recorded US release stayed playable past the original cutoff. The EU release expired.</p>
           </div>
-        </figure>
+          <p class="cutoff-note">Synthetic campaign. The test clock was accelerated.</p>
+        </div>
       </div>
     </section>
     <section class="product" id="product" aria-labelledby="product-title">
       <div class="frame product-inner">
         <div>
-          <h2 id="product-title">How a release<br>gets extended.</h2>
+          <h2 id="product-title">From approved terms to release.</h2>
           <a class="text-link" href="/workspace/">Open the workspace <span class="arrow" aria-hidden="true"></span></a>
         </div>
         <dl class="product-steps">

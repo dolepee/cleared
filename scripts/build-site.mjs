@@ -12,6 +12,7 @@ const assets = {
   'site/workspace/index.html': 'workspace/index.html',
   'site/workspace/proof.css': 'workspace/proof.css',
   'site/style.css': 'style.css',
+  'site/home.css': 'home.css',
   'site/_headers': '_headers',
   'site/assets/creative.webp': 'assets/creative.webp',
   'site/assets/renewal-poster.webp': 'assets/renewal-poster.webp',
@@ -51,7 +52,10 @@ await mkdir(paths('build/site/agents/'), { recursive: true });
 await Promise.all(Object.entries(assets).map(([from, to]) => cp(paths(from), paths(`build/site/${to}`))));
 await writeFile(paths('build/site/404.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><title>Page not found — Cleared</title><p>Page not found. <a href="/">Return to Cleared</a>.</p></html>\n');
 await build({
-  entryPoints: { workspace: fileURLToPath(paths('site/workspace.mjs')) },
+  entryPoints: {
+    workspace: fileURLToPath(paths('site/workspace.mjs')),
+    cutoff: fileURLToPath(paths('site/cutoff.mjs')),
+  },
   outdir: fileURLToPath(paths('build/site/')),
   bundle: true,
   splitting: true,
