@@ -1,3 +1,5 @@
+import { strToU8, zipSync } from 'fflate';
+
 const day = (value) => Date.parse(`${value}T00:00:00Z`);
 
 const cutoffFormats = new Map([
@@ -25,4 +27,20 @@ export function matchesCutoffRecord(record, { grant, comparisonBlock, outputSha2
     applicationEvidenceAt >= Number(grant.grantedAtMs) && applicationEvidenceAt < Date.parse(us.wallClockCutoff) &&
     eu.tx === null && eu.originalEnd === grant.runStart && eu.endExclusive === eu.originalEnd &&
     eu.httpBefore === mediaSuccess && eu.httpAfter === 404 && crosses(eu, cutoff);
+}
+
+export async function packageReplayEvidence({ file, policy, authorization, card, cutoff }) {
+  const sources = {
+    'campaign.mp4': file,
+    'extension-policy.json': policy,
+    'extension-approval.json': authorization,
+    'agent-card.json': card,
+  };
+  const entries = await Promise.all(Object.entries(sources).map(async ([name, source]) =>
+    [name, new Uint8Array(await source.arrayBuffer())]));
+  const archive = zipSync({
+    ...Object.fromEntries(entries),
+    'cutoff-record.json': strToU8(JSON.stringify(cutoff, null, 2)),
+  }, { level: 0 });
+  return new Blob([archive], { type: 'application/zip' });
 }
