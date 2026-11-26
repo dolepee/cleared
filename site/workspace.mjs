@@ -1,5 +1,4 @@
 import { canonicalOfferIds, createBuyerActions, connectWallet, parseCcd, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
-import { readMandate, readSnapshot } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
 import { checkOfferDecision } from './offer-decision.mjs';
@@ -730,6 +729,7 @@ function clearMandate() {
   byId('mandate-controls').hidden = true;
   byId('mandate-details').hidden = true;
   byId('delegate-handoff').hidden = true;
+  setNotice('mandate-authority-status');
   updateFundedRenewalDownload();
 }
 
@@ -739,20 +739,25 @@ async function showMandate(id, deployment) {
   fields.deployment.value = deployment.id;
   fields.mandateId.value = id;
   const revision = states.mandateRevision;
-  const { block, blockTimeMs } = await readSnapshot({ deployment: deployment.id });
-  const mandate = await readMandate(id, { block, deployment: deployment.id });
+  const inspected = await buyerFor(deployment).inspectMandate(id);
   if (revision !== states.mandateRevision) return;
-  if (!mandate) throw new Error('This contract has no finalized mandate with that ID.');
+  if (!inspected) throw new Error('This contract has no finalized mandate with that ID.');
+  const { mandate, isOpen, expired, authority } = inspected;
   states.mandate = mandate;
-  const isOpen = mandate.redeemedOffer === null && !mandate.refunded;
-  const expired = blockTimeMs >= Number(mandate.redeemBy);
-  const canRedeem = isOpen && !expired && purchasesAvailable && deployment === PURCHASE_DEPLOYMENT;
+  const canRedeem = authority === 'current' && purchasesAvailable && deployment === PURCHASE_DEPLOYMENT;
   details('mandate-details', [
     ['Mandate', mandate.id], ['Testnet contract', contractLabel(deployment)], ['Agency', mandate.principal], ['Delegate', mandate.agent],
     ...(mandate.buyerTokenId == null ? [] : [['Registered buyer agent', mandate.buyerTokenId], ['Buyer wallet nonce', mandate.buyerWalletNonce]]),
     ['Escrow cap', formatCcd(mandate.maxPrice)],
     ['State', mandate.refunded ? 'Refunded' : mandate.redeemedOffer !== null ? `Redeemed · offer ${mandate.redeemedOffer}` : expired ? 'Expired' : 'Open'],
   ]);
+  if (authority === 'changed') {
+    setNotice('mandate-authority-status', 'The buyer agent’s authority changed. Cancel the unused mandate to return escrow, then fund a replacement with the current delegate.', true);
+  } else if (authority === 'unavailable') {
+    setNotice('mandate-authority-status', 'The registry could not confirm buyer authority. Look up the mandate again to check redemption. The funding agency can still cancel unused escrow.', true);
+  } else if (authority === 'current') {
+    setNotice('mandate-authority-status', 'Buyer authority matches at the finalized block.');
+  }
   const sourceMandate = activeSourceReview?.termsDigest === mandate.terms.termsDigest;
   byId('redeem-button').hidden = !canRedeem || !sourceMandate;
   byId('mandate-offer-field').hidden = !canRedeem || !sourceMandate;
@@ -1323,6 +1328,8 @@ replayEu.addEventListener('click', action(replayEu, 'agent-replay-eu-status', as
   if (verified === verifiedAgentReplay) throw new Error('The EU placement did not produce the expected scope refusal.');
 }));
 
+if ((view === null || view === 'extension') && query.get('replay') === '1') agentReplayButton.click();
+
 function clearRelease() {
   states.release = null;
   const player = byId('release-video');
@@ -1556,8 +1563,10 @@ function placementFrom({ licensee, channel, territory, start, endExclusive }) {
 
 function componentExpectations(input) {
   return {
-    video: { creator: input.videoCreator, agreementRef: input.videoAgreement },
-    audio: { creator: input.audioCreator, agreementRef: input.audioAgreement },
+    video: { creator: input.videoCreator, agreementRef: input.videoAgreement,
+      requireExactPair: input.videoPairing === 'required' },
+    audio: { creator: input.audioCreator, agreementRef: input.audioAgreement,
+      requireExactPair: input.audioPairing === 'required' },
   };
 }
 
@@ -1685,6 +1694,8 @@ handleForm('composition-form', 'composition-status', async (form) => {
     ['Placement', `${result.placement.channel} · ${result.placement.territory}`],
     ['Picture agreement', result.components.video.agreementRef],
     ['Soundtrack agreement', result.components.audio.agreementRef],
+    ...(result.components.video.counterpartSha256 ? [['Soundtrack pinned by picture licensor', result.components.video.counterpartSha256]] : []),
+    ...(result.components.audio.counterpartSha256 ? [['Picture pinned by soundtrack licensor', result.components.audio.counterpartSha256]] : []),
   ]);
   compositionUrl = URL.createObjectURL(media.file);
   byId('composition-player').src = compositionUrl;
@@ -1715,13 +1726,13 @@ for (const [id, createPackage, filename, message] of [
 }
 
 handleForm('component-rights-form', 'component-rights-status', async (form) => {
-  const { file, role, agreementRef, purchaseTermsDigest } = values(form);
+  const { file, role, agreementRef, purchaseTermsDigest, counterpartFile } = values(form);
   const placement = placementFrom(values(compositionForm));
   if (!placement.licensee || !placement.start || !placement.endExclusive) {
     throw new Error('Enter the licensee and full run window in the placement plan before signing.');
   }
   const { wallet, account } = await getWallet();
-  const terms = await prepareComponentRights({ file, role, purchaseTermsDigest: purchaseTermsDigest || undefined,
+  const terms = await prepareComponentRights({ file, role, counterpartFile, purchaseTermsDigest: purchaseTermsDigest || undefined,
     scope: { ...placement, creator: account, agreementRef } });
   const approval = await signComponentRights({ wallet, terms });
   download(new Blob([JSON.stringify(approval, null, 2)], { type: 'application/json' }), `cleared-${role}-permission.json`);
@@ -1863,6 +1874,7 @@ const attachmentLabels = {
 };
 const revisionFields = {
   assetHash: 'source file', creator: 'creator', agreementRef: 'agreement', approvalRef: 'permission', purchaseTx: 'purchase',
+  requireExactPair: 'pairing policy',
 };
 let activeCampaign;
 let campaignEpoch = 0;
@@ -1886,6 +1898,8 @@ function loadSavedPlacement(project) {
   for (const [field, value] of Object.entries({ ...placement,
     videoCreator: components.video.creator, videoAgreement: components.video.agreementRef,
     audioCreator: components.audio.creator, audioAgreement: components.audio.agreementRef,
+    videoPairing: components.video.requireExactPair ? 'required' : '',
+    audioPairing: components.audio.requireExactPair ? 'required' : '',
     videoPurchaseTx: components.video.purchaseTx ?? '', audioPurchaseTx: components.audio.purchaseTx ?? '' })) {
     compositionForm.elements[field].value = value;
   }

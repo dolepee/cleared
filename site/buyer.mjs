@@ -576,10 +576,29 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
   async function checkBuyerAuthority({ token, nonce, principal, agent, block }) {
     const tokenId = uint64(token, 'buyer agent ID');
     const authority = await readSellerAuthority(tokenId, { block, client });
-    requireThat(authority.status === 0 && authority.owner === principal && authority.wallet === agent &&
+    requireThat(authority.status === 0 && accountsMatch(authority.owner, principal) && authority.wallet === agent &&
       (nonce === undefined || authority.nonce === nonce), 'BUYER_AUTHORITY_CHANGED',
     'The active buyer agent must belong to the agency and have the same delegate wallet and nonce.');
     return { token_id: tokenId, wallet_nonce: BigInt(authority.nonce) };
+  }
+
+  async function inspectMandate(id) {
+    const { block, blockTimeMs } = await readSnapshot(readOptions);
+    const mandate = await readMandate(id, { ...readOptions, block });
+    if (!mandate) return null;
+    const isOpen = mandate.redeemedOffer === null && !mandate.refunded;
+    const expired = BigInt(mandate.redeemBy) <= BigInt(blockTimeMs);
+    let authority = null;
+    if (deployment.buyerAuthority && isOpen && !expired) {
+      try {
+        await checkBuyerAuthority({ token: mandate.buyerTokenId, nonce: mandate.buyerWalletNonce,
+          principal: mandate.principal, agent: mandate.agent, block });
+        authority = 'current';
+      } catch (error) {
+        authority = error?.code === 'BUYER_AUTHORITY_CHANGED' ? 'changed' : 'unavailable';
+      }
+    }
+    return { mandate, isOpen, expired, authority };
   }
 
   async function prepareFunding({ account, delegate, buyerTokenId, brief, plan: selection, redeemBy }) {
@@ -862,7 +881,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
   }
 
   return {
-    plan, publishOffer, findPurchaseMandate: (input) => findPurchaseMandate(input, { client, deployment }),
+    plan, publishOffer, inspectMandate, findPurchaseMandate: (input) => findPurchaseMandate(input, { client, deployment }),
     quoteMandateFunding, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval,
   };
 }

@@ -9,7 +9,7 @@ const MAX_PROJECT_BYTES = 128 * 1024;
 const HASH = /^[a-f0-9]{64}$/;
 const placementKeys = ['licensee', 'channel', 'territory', 'start', 'endExclusive'];
 const identityKeys = ['assetHash', 'creator', 'agreementRef'];
-const componentKeys = [...identityKeys, 'approvalRef', 'purchaseTx'];
+const componentKeys = [...identityKeys, 'approvalRef', 'purchaseTx', 'requireExactPair'];
 const encoder = new TextEncoder();
 const validatedProjects = new WeakSet();
 const fileDigests = new WeakMap();
@@ -42,16 +42,23 @@ function normalizeSnapshot({ placement, components, outputHash }, previous = nul
     ensure(plainObject(source), 'INVALID_CAMPAIGN', `Enter the ${role} source details.`);
     const hasApproval = Object.hasOwn(source, 'approvalRef');
     const hasPurchase = Object.hasOwn(source, 'purchaseTx');
+    const hasPairPolicy = Object.hasOwn(source, 'requireExactPair');
     const allowedKeys = [...identityKeys];
     if (hasApproval) allowedKeys.push('approvalRef');
     if (hasPurchase) allowedKeys.push('purchaseTx');
+    if (hasPairPolicy) allowedKeys.push('requireExactPair');
     exactKeys(source, allowedKeys, `the ${role} source`);
+    ensure(!hasPairPolicy || typeof source.requireExactPair === 'boolean',
+      'INVALID_CAMPAIGN', `Choose whether the ${role} agreement requires permission for the exact pairing.`);
     const { creator, agreementRef, ...scope } = normalizeRightsScope({
       ...placement, creator: source.creator, agreementRef: source.agreementRef,
     }, { requireAgreement: true });
     ensure(validHash(source.assetHash), 'INVALID_CAMPAIGN', `Enter the ${role} source SHA-256.`);
     normalizedPlacement ??= Object.freeze(scope);
     const prior = previous?.components[role];
+    const requireExactPair = hasPairPolicy ? source.requireExactPair : prior?.requireExactPair;
+    // Keep default policy out of legacy fingerprints. Once a policy is recorded, preserve explicit changes to it.
+    const recordPairPolicy = requireExactPair === true || prior?.requireExactPair !== undefined;
     const sameSource = prior?.assetHash === source.assetHash && prior.creator === creator &&
       prior.agreementRef === agreementRef;
     // The reference identifies the parsed approval record. An approval still needs current
@@ -68,7 +75,9 @@ function normalizeSnapshot({ placement, components, outputHash }, previous = nul
     const purchaseTx = !sameApproval && prior?.purchaseTx === requestedPurchase ? null : requestedPurchase;
     ensure(purchaseTx === null || approvalRef !== null,
       'INVALID_CAMPAIGN', `Attach the ${role} approval before adding its transaction reference.`);
-    normalized[role] = Object.freeze({ assetHash: source.assetHash, creator, agreementRef, approvalRef, purchaseTx });
+    normalized[role] = Object.freeze({ assetHash: source.assetHash, creator, agreementRef, approvalRef, purchaseTx,
+      ...(recordPairPolicy ? { requireExactPair } : {}),
+    });
   }
   return { placement: normalizedPlacement, components: Object.freeze(normalized), outputHash };
 }
@@ -161,7 +170,7 @@ export async function readCampaignProject(input, { expectedHead } = {}) {
     const snapshot = normalizeSnapshot(stored, previous);
     for (const role of CAMPAIGN_ROLES) {
       ensure(componentKeys.every((key) => stored.components[role][key] === snapshot.components[role][key]),
-        'INVALID_CAMPAIGN', 'A stored source, approval or transaction reference changed.');
+        'INVALID_CAMPAIGN', 'A stored source, pairing policy, approval or transaction reference changed.');
     }
     ensure(placementKeys.every((key) => stored.placement[key] === snapshot.placement[key]) &&
       (!previous || snapshotText(previous) !== snapshotText(snapshot)),

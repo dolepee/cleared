@@ -71,7 +71,15 @@ async function assess(campaign, { media, licenceCapCcd, ...intended }) {
   if (mandate) {
     ensure(mandate.termsMatch, 'MANDATE_TERMS_CHANGED', 'An indexed mandate exists for different terms. Ask the agency to check it.');
     if (mandate.txHash) return confirmedPurchase(campaign, mandate.txHash, requested);
-    return { status: 'agency_review_required', mandateId: mandate.id, message: 'Review the existing escrow and delegate in the agency workspace.' };
+    const inspection = await buyer.inspectMandate(mandate.id);
+    ensure(inspection?.isOpen, 'MANDATE_STATE_CHANGED', 'The mandate changed during verification. Recheck its indexed state before continuing.');
+    if (inspection.expired || inspection.authority === 'changed') {
+      const code = inspection.expired ? 'MANDATE_EXPIRED' : 'BUYER_AUTHORITY_CHANGED';
+      return { ...blocked(code, 'Ask the funding agency to cancel unused escrow before preparing a replacement mandate.'), mandateId: mandate.id };
+    }
+    ensure(inspection.authority === 'current', 'BUYER_AUTHORITY_UNAVAILABLE', 'The registry did not confirm the delegate. Recheck the mandate before continuing.');
+    return { status: 'agency_review_required', mandateId: mandate.id, authority: 'current',
+      message: 'Review the existing escrow and delegate in the agency workspace.' };
   }
   if (licenceCapCcd === undefined) return blocked('LICENCE_CAP_REQUIRED', 'Ask for the agency’s separate licence ceiling in test CCD.');
   const capMicroCcd = parseCcd(licenceCapCcd);

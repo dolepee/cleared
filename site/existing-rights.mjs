@@ -62,9 +62,13 @@ function canonicalComponentTerms(input, format) {
   const paid = format === PAID_COMPONENT_RIGHTS_FORMAT;
   requireThat(paid || !Object.hasOwn(input, 'purchaseTermsDigest'),
     'INVALID_PROOF', 'Only a signed purchase-conditioned permission can name a purchase requirement.');
+  const paired = Object.hasOwn(input, 'counterpartSha256');
+  requireThat(!paired || (typeof input.counterpartSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.counterpartSha256)),
+    'INVALID_PROOF', 'The signed counterpart fingerprint must be a lowercase SHA-256.');
   return Object.freeze({
     ...canonicalTerms(input), role: input.role, edit,
     ...(paid ? { purchaseTermsDigest: purchaseDigest(input.purchaseTermsDigest) } : {}),
+    ...(paired ? { counterpartSha256: input.counterpartSha256 } : {}),
   });
 }
 
@@ -83,6 +87,7 @@ function componentMessage(format, terms) {
     `Component role: ${terms.role}`,
     `Permitted edit: ${terms.edit}`,
     `Source SHA-256: ${terms.assetHash}`,
+    ...(terms.counterpartSha256 ? [`Authorized counterpart source SHA-256: ${terms.counterpartSha256}`] : []),
     ...(format === PAID_COMPONENT_RIGHTS_FORMAT ? [
       'This permission applies only after a finalized Cleared purchase matches the exact source and named use.',
       `Required purchase terms SHA-256: ${terms.purchaseTermsDigest}`,
@@ -101,11 +106,13 @@ export async function prepareExistingRights({ file, ...input }) {
   return Object.freeze({ ...terms, assetHash: await fileHash(file) });
 }
 
-export async function prepareComponentRights({ file, role, scope: input, purchaseTermsDigest }) {
+export async function prepareComponentRights({ file, role, scope: input, purchaseTermsDigest, counterpartFile }) {
   const edit = componentEdit(role);
   const terms = scope(input);
   const condition = purchaseTermsDigest === undefined ? {} : { purchaseTermsDigest: purchaseDigest(purchaseTermsDigest) };
-  return Object.freeze({ ...terms, assetHash: await fileHash(file, 'source'), role, edit, ...condition });
+  const assetHash = await fileHash(file, 'source');
+  const pair = counterpartFile === undefined ? {} : { counterpartSha256: await fileHash(counterpartFile, 'counterpart source') };
+  return Object.freeze({ ...terms, assetHash, role, edit, ...condition, ...pair });
 }
 
 function signatureIndices(value) {
@@ -252,7 +259,7 @@ export function readComponentPermission(approval) {
   return { format, terms: canonicalComponentTerms(approval.terms, format), signature: canonicalSignature(approval.signature) };
 }
 
-async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: input, purchaseTx }, options, readSnapshot) {
+async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: input, purchaseTx, counterpartSha256, requireExactPair }, options, readSnapshot) {
   const { client, mode = 'release' } = options;
   requireThat(mode === 'release', 'HISTORICAL_UNAVAILABLE', 'Component permissions are checked against current keys and the intended placement.');
   const edit = componentEdit(role);
@@ -264,6 +271,10 @@ async function verifyComponentRightsAtSnapshot({ approval, file, role, scope: in
     intended.start >= terms.start && intended.endExclusive <= terms.endExclusive,
   'SCOPE_MISMATCH', 'The original component’s permission does not cover this edit, agreement or placement.');
   requireThat(await fileHash(file, 'source') === terms.assetHash, 'FILE_MISMATCH', 'The original component differs from the source in the signed permission.');
+  requireThat(!requireExactPair || terms.counterpartSha256, 'PAIR_PERMISSION_REQUIRED',
+    'The brand agreement requires permission signed for this exact picture and soundtrack pair.');
+  requireThat(!terms.counterpartSha256 || terms.counterpartSha256 === counterpartSha256, 'PAIR_MISMATCH',
+    'The paired source differs from the counterpart authorized by this signed permission.');
   const { now = Date.now() } = options;
   checkReleaseWindow(utcDay(intended.endExclusive), { ...options, now, chainTimeMs: provenance.blockTimeMs });
   if (format === COMPONENT_RIGHTS_FORMAT) {
