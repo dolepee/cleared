@@ -23,7 +23,8 @@ const txHash = 'a'.repeat(64);
 
 function clock(start = '2026-11-26T12:01:00Z') {
   let time = Date.parse(start);
-  return { now: () => time, wait: async (ms) => { time += ms; } };
+  const advance = (ms) => { time += ms; };
+  return { now: () => time, wait: async (ms) => advance(ms), advance };
 }
 
 test('waits for the appointed time, checks the brand at execution and before signing, and does not buy on restart', async () => {
@@ -106,6 +107,85 @@ test('a transient status read can recover before signing without a paid retry', 
   assert.equal(timer.now(), Date.parse(options.scheduleAt) + 5000);
   assert.equal(result.status, 'finalized');
   assert.equal(executions, 1);
+});
+
+test('slow checks that fit the reviewed window still reach one commit and sign', async () => {
+  const timer = clock();
+  let commits = 0;
+  let signs = 0;
+  const result = await scheduleFinishedRenewal(options, { ...timer,
+    publisher: async () => { timer.advance(2000); return baseline; },
+    commitSigning: async () => { timer.advance(1000); ++commits; },
+    run: async ({ execute }, hooks) => {
+      timer.advance(execute ? 20_000 : 30_000);
+      if (!execute) return ready;
+      await hooks.beforeSign();
+      await hooks.commitSigning();
+      ++signs;
+      return { status: 'finalized', txHash, releaseVerified: true };
+    },
+  });
+  assert.equal(timer.now(), Date.parse(options.scheduleAt) + 55_000);
+  assert.equal(result.status, 'finalized');
+  assert.equal(commits, 1);
+  assert.equal(signs, 1);
+});
+
+test('a slow inspection that consumes the reviewed window does not enter execution', async () => {
+  const timer = clock();
+  await assert.rejects(scheduleFinishedRenewal(options, { ...timer,
+    publisher: () => assert.fail('checked the publisher after the reviewed window ended'),
+    commitSigning: () => assert.fail('committed signing after a slow inspection'),
+    run: async ({ execute }) => {
+      assert.equal(execute, undefined);
+      timer.advance(60_000);
+      return ready;
+    },
+  }), { code: 'RENEWAL_START_WINDOW_CLOSED' });
+});
+
+test('the deadline is rechecked around the durable signing claim', async (t) => {
+  for (const pause of ['after final check', 'during durable claim']) {
+    await t.test(pause, async () => {
+      const timer = clock();
+      let commits = 0;
+      await assert.rejects(scheduleFinishedRenewal(options, { ...timer, publisher: async () => baseline,
+        commitSigning: async () => {
+          ++commits;
+          if (pause === 'during durable claim') timer.advance(10_000);
+        },
+        run: async ({ execute }, hooks) => {
+          if (!execute) return ready;
+          timer.advance(50_000);
+          await hooks.beforeSign();
+          if (pause === 'after final check') timer.advance(10_000);
+          await hooks.commitSigning();
+          assert.fail('signed the purchase after the reviewed window ended');
+        },
+      }), { code: 'RENEWAL_START_WINDOW_CLOSED' });
+      assert.equal(commits, pause === 'during durable claim' ? 1 : 0);
+    });
+  }
+});
+
+test('an earlier live publisher cutoff also limits signing after the final check', async () => {
+  const timer = clock();
+  let publisherReads = 0;
+  await assert.rejects(scheduleFinishedRenewal(options, { ...timer,
+    publisher: async () => ++publisherReads === 1 ? baseline :
+      { ...baseline, wallClockCutover: '2026-11-26T12:03:55Z' },
+    commitSigning: () => assert.fail('committed signing after the revised cutoff reserve began'),
+    run: async ({ execute }, hooks) => {
+      if (!execute) return ready;
+      timer.advance(50_000);
+      await hooks.beforeSign();
+      timer.advance(6000);
+      await hooks.commitSigning();
+      assert.fail('signed after the revised cutoff reserve began');
+    },
+  }), { code: 'RENEWAL_START_WINDOW_CLOSED' });
+  assert.equal(publisherReads, 2);
+  assert(timer.now() < Date.parse(options.latestStart));
 });
 
 test('an unknown finality result is reported even after cutoff and is never retried', async () => {

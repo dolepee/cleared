@@ -93,11 +93,11 @@ async function readRenewal(request) {
     const length = ['brandRequest', 'order', 'file'].includes(field) ? value instanceof Blob && value.size :
       typeof value === 'string' && value.length;
     ensure(Object.hasOwn(limits, field) && !values.has(field) && length > 0 && length <= limits[field],
-      'INVALID_RENEWAL_UPLOAD', 'Choose one of each renewal file and enter the funded mandate, UTC time and fee limit.');
+      'INVALID_RENEWAL_UPLOAD', 'Choose one of each renewal file and enter the fee limit.');
     values.set(field, value);
   }
-  ensure(['order', 'file', 'scheduleAt', 'maxFee'].every((name) => values.has(name)),
-    'INVALID_RENEWAL_UPLOAD', 'Enter the schedule and fee limit, and choose the renewal order and exact MP4.');
+  ensure(['order', 'file', 'maxFee'].every((name) => values.has(name)),
+    'INVALID_RENEWAL_UPLOAD', 'Enter the fee limit and choose the renewal order and exact MP4.');
   let job;
   try { job = JSON.parse(await values.get('order').text()); }
   catch { throw new VerificationError('INVALID_FINISHED_JOB', 'Choose the verified purchase order exported from Campaign.'); }

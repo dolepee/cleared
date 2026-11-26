@@ -31,9 +31,9 @@
             <label class="field" for="renewal-mandate">Funded mandate ID</label>
             <input id="renewal-mandate" name="mandate" type="text" inputmode="numeric" autocomplete="off" pattern="0|[1-9][0-9]{0,19}" maxlength="20" disabled>
           </details>
-          <label class="field" for="renewal-schedule">Run at (UTC)</label>
-          <input id="renewal-schedule" name="scheduleAt" type="datetime-local" step="1" aria-describedby="renewal-time-note" required disabled>
-          <p class="hint" id="renewal-time-note">Enter a UTC date and time. Review checks the latest safe time to start.</p>
+          <label class="field" for="renewal-schedule">Run at (UTC, optional)</label>
+          <input id="renewal-schedule" name="scheduleAt" type="datetime-local" step="1" aria-describedby="renewal-time-note renewal-error" disabled>
+          <p class="hint" id="renewal-time-note">Leave blank for a suggested time. Review shows the time reserved for checks and for the brand to apply the grant.</p>
           <label class="field" for="renewal-fee">Maximum network fee (test CCD)</label>
           <input id="renewal-fee" name="maxFee" type="text" inputmode="decimal" autocomplete="off" pattern="[0-9]+([.][0-9]{1,6})?" maxlength="27" aria-describedby="renewal-note" required disabled>
           <p class="notice hint" id="renewal-note">Review compares the funded mandate and the brand’s approved placement. It makes no payment.</p>

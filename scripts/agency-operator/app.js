@@ -78,6 +78,18 @@ function units(value) {
   return String(whole) + (decimals ? '.' + decimals : '') + ' test CCD';
 }
 
+function duration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return undefined;
+  let seconds = Math.floor(ms / 1000);
+  const parts = [];
+  for (const [size, unit] of [[86400, 'd'], [3600, 'hr'], [60, 'min'], [1, 'sec']]) {
+    const count = Math.floor(seconds / size);
+    if (count) parts.push(`${count} ${unit}`);
+    seconds %= size;
+  }
+  return parts.join(' ') || '0 sec';
+}
+
 function renderRows(id, rows) {
   const list = named(id);
   list.replaceChildren();
@@ -284,8 +296,10 @@ function renderRenewalRows(next, hideRows) {
     ['Territory', placement.territory],
     ['Start (UTC)', placement.start],
     ['End, exclusive (UTC)', placement.endExclusive],
-    ['Scheduled start (UTC)', next.scheduleAt],
-    ['Latest safe start (UTC)', next.latestStart],
+    [next.status === 'ready' && next.suggestedTime ? 'Suggested start (UTC)' : 'Scheduled start (UTC)', next.scheduleAt],
+    ['Signing deadline (UTC)', next.latestStart],
+    ['Time for preflight checks', duration(next.preflightWindowMs)],
+    ['Time reserved for settlement and brand application', duration(next.settlementWindowMs)],
     ['Mandate licence cap', units(next.capMicroCcd)],
     ['Actual licence payment', units(next.paidMicroCcd)],
     ['Estimated network fee', units(next.quotedFeeMicroCcd)],
@@ -332,7 +346,6 @@ async function refreshRenewal(reportError = true) {
 }
 
 async function writeRenewal(path, options, message) {
-  const requestedAt = Date.now();
   renewalBusy = true;
   clearTimeout(renewalPoll);
   renewalReader?.abort();
@@ -346,7 +359,7 @@ async function writeRenewal(path, options, message) {
     const next = await response.json();
     if (path === 'renewal/review' && next.status === 'ready') {
       renewalReviewId = next.reviewId;
-      renewalReviewUntil = Math.min(requestedAt + 120_000, Date.parse(next.scheduleAt));
+      renewalReviewUntil = Date.parse(next.reviewExpiresAt);
       renewalReviewTimer = setTimeout(() => {
         clearRenewalReview();
         renewalEdited = true;
@@ -359,6 +372,8 @@ async function writeRenewal(path, options, message) {
     started = true;
   } catch (error) {
     if (renewal) renderRenewal(renewal);
+    if (path === 'renewal/review' && ['RENEWAL_TIME_PASSED', 'RENEWAL_PREFLIGHT_WINDOW_TOO_SHORT'].includes(error.code)
+        && named('renewal-schedule').value) named('renewal-schedule').setAttribute('aria-invalid', 'true');
     showRenewalError(error);
   } finally {
     renewalBusy = false;
@@ -370,6 +385,7 @@ async function writeRenewal(path, options, message) {
 }
 
 renewalForm.addEventListener('input', () => {
+  named('renewal-schedule').removeAttribute('aria-invalid');
   if (!renewalReviewId) return;
   clearRenewalReview();
   renewalEdited = true;
@@ -383,15 +399,17 @@ renewalForm.addEventListener('submit', async (event) => {
   if (!body.get('brandRequest')?.size) body.delete('brandRequest');
   if (!body.get('mandate')) body.delete('mandate');
   const schedule = named('renewal-schedule');
-  const time = new Date(schedule.value + 'Z');
-  if (!Number.isFinite(time.getTime())) {
-    schedule.setAttribute('aria-invalid', 'true');
-    showRenewalError(new Error('Enter a valid UTC date and time.'));
-    schedule.focus();
-    return;
-  }
+  if (schedule.value) {
+    const time = new Date(schedule.value + 'Z');
+    if (!Number.isFinite(time.getTime())) {
+      schedule.setAttribute('aria-invalid', 'true');
+      showRenewalError(new Error('Enter a valid UTC date and time.'));
+      schedule.focus();
+      return;
+    }
+    body.set('scheduleAt', time.toISOString());
+  } else body.delete('scheduleAt');
   schedule.removeAttribute('aria-invalid');
-  body.set('scheduleAt', time.toISOString());
   clearRenewalReview();
   await writeRenewal('renewal/review', { body }, 'Reviewing the renewal…');
   if (canArmRenewal()) renewalArm.focus();

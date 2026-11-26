@@ -62,9 +62,14 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
   onDue();
 
   const input = { job, file, mandate, deployment: PURCHASE_DEPLOYMENT.id, maxFee };
-  async function authorize(quote) {
+  let signingLimit = latest;
+  function checkSigningTime() {
     signal?.throwIfAborted();
-    ensure(now() < latest, 'RENEWAL_START_WINDOW_CLOSED', 'The armed purchase window has ended.');
+    ensure(now() < signingLimit, 'RENEWAL_START_WINDOW_CLOSED', 'The armed purchase window has ended. Review an earlier time.');
+  }
+
+  async function authorize(quote) {
+    checkSigningTime();
     const release = await publisher(request, { scope: request.scope, assetHash });
     signal?.throwIfAborted();
     ensure(release.tx === null, 'BRAND_GRANT_ALREADY_APPLIED', 'The brand already reports a grant. No purchase was attempted.');
@@ -73,6 +78,7 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
     const checkedAt = now();
     ensure(checkedAt >= executeAt && checkedAt < latest && checkedAt < mandateExpiry && checkedAt + RENEWAL_CUTOFF_LEAD_MS <= cutoff,
       'RENEWAL_DEADLINE_TOO_CLOSE', 'The mandate or brand cutoff leaves too little time to start a renewal.');
+    signingLimit = Math.min(latest, cutoff - RENEWAL_CUTOFF_LEAD_MS, mandateExpiry);
     return cutoff - brandReconcileReserveMs;
   }
 
@@ -91,7 +97,14 @@ export async function scheduleFinishedRenewal({ job, brandRequest, file, mandate
   }
 
   signal?.throwIfAborted();
-  return run({ ...input, execute: true, signerPath }, { now, beforeSign: () => authorize(quote), commitSigning, onJournaled });
+  return run({ ...input, execute: true, signerPath }, {
+    now, beforeSign: () => authorize(quote), onJournaled,
+    async commitSigning() {
+      checkSigningTime();
+      await commitSigning?.();
+      checkSigningTime();
+    },
+  });
 }
 
 async function main() {

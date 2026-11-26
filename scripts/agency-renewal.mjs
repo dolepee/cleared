@@ -14,6 +14,9 @@ import { RENEWAL_CUTOFF_LEAD_MS, renewalTimestamp, scheduleFinishedRenewal, veri
 
 const reviewLifetime = 120_000;
 const startGrace = 5 * 60_000;
+const minimumPreflight = 120_000;
+const suggestedApprovalTime = 60_000;
+const minimumSuggestedApprovalTime = 30_000;
 const maxSavedBytes = Math.ceil(MAX_RELEASE_FILE_BYTES / 3) * 4 + MAX_FINISHED_JOB_BYTES * 4;
 const isTransaction = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const active = (status) => ['scheduled', 'running', 'signing', 'awaiting-settlement'].includes(status);
@@ -239,7 +242,7 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
     const cap = parseCcd(input.maxFee);
     ensure(cap > 0n && cap <= feeCeiling && cap <= order.maxRedemptionFeeMicroCcd,
       'FEE_CAP_OUTSIDE_QUOTE', 'Enter a fee limit within the order reserve and operator ceiling.');
-    const scheduledAt = renewalTimestamp(input.scheduleAt);
+    const requestedTime = input.scheduleAt === undefined ? undefined : renewalTimestamp(input.scheduleAt);
     const quote = await inspect({ ...input, deployment: PURCHASE_DEPLOYMENT.id }, { now });
     ensure(quote.status === 'ready', 'MANDATE_NOT_READY', 'Choose a funded mandate with one eligible, unsold offer.');
     ensure(quote.delegate === delegate, 'DELEGATE_MISMATCH', 'The funded mandate names a different delegate.');
@@ -247,18 +250,29 @@ export function createAgencyRenewal({ agency, delegate, signerPath, feeCeiling, 
     const release = await publisher(request, { scope: request.scope, assetHash });
     ensure(release.tx === null, 'BRAND_GRANT_ALREADY_APPLIED', 'The brand already reports an applied grant.');
     const cutoff = Math.min(renewalTimestamp(release.wallClockCutover), contractualCutoff);
-    const latest = Math.min(scheduledAt + startGrace, cutoff - RENEWAL_CUTOFF_LEAD_MS, renewalTimestamp(quote.expiresAt) - 15_000);
-    ensure(now() < latest && scheduledAt < latest,
-      'INVALID_RENEWAL_TIME', 'Choose a time that leaves two minutes before the brand cutoff and time before mandate expiry.');
-    // Do not turn a timestamp that has already passed into an immediate spend.
-    ensure(scheduledAt > now(), 'RENEWAL_TIME_PASSED', 'Choose a future UTC run time and review again.');
+    const signingLimit = Math.min(cutoff - RENEWAL_CUTOFF_LEAD_MS, renewalTimestamp(quote.expiresAt) - 15_000);
+    const reviewedAt = now();
+    const latestRun = Math.floor((signingLimit - minimumPreflight) / 1000) * 1000;
+    const suggestedTime = Math.min(Math.ceil((reviewedAt + suggestedApprovalTime) / 1000) * 1000, latestRun);
+    const scheduledAt = requestedTime ?? suggestedTime;
+    ensure(requestedTime === undefined || requestedTime > reviewedAt, 'RENEWAL_TIME_PASSED',
+      'Choose a future UTC run time or clear the time for a suggestion.');
+    const canSuggest = suggestedTime - reviewedAt >= minimumSuggestedApprovalTime;
+    ensure(scheduledAt <= latestRun && (requestedTime !== undefined || canSuggest), 'RENEWAL_PREFLIGHT_WINDOW_TOO_SHORT',
+      canSuggest
+        ? `Start by ${new Date(latestRun).toISOString()} to leave two minutes for preflight. Clear the time for a suggestion.`
+        : 'Too little time remains to review and run this renewal safely. Check the mandate deadline and brand cutoff.');
+    const latest = Math.min(scheduledAt + startGrace, signingLimit);
+    const expiresAt = Math.min(reviewedAt + reviewLifetime, scheduledAt);
     const { creator, agreementRef, ...placement } = request.scope;
-    const view = { mandateId: input.mandate, offerId: quote.offerId, placement, scheduleAt: input.scheduleAt,
+    const view = { mandateId: input.mandate, offerId: quote.offerId, placement,
+      scheduleAt: new Date(scheduledAt).toISOString(), suggestedTime: requestedTime === undefined,
+      preflightWindowMs: latest - scheduledAt, settlementWindowMs: cutoff - latest,
       latestStart: new Date(latest).toISOString(), releaseStatusUrl: new URL('status', request.releaseUrl).href,
       capMicroCcd: quote.capMicroCcd, quotedFeeMicroCcd: quote.maximumFeeAtQuoteMicroCcd, maxFeeMicroCcd: cap.toString() };
-    review = { input: { ...input, latestStart: view.latestStart }, view, id: randomBytes(24).toString('base64url'),
-      expiresAt: Math.min(now() + reviewLifetime, scheduledAt) };
-    return { ...view, status: 'ready', reviewId: review.id };
+    review = { input: { ...input, scheduleAt: view.scheduleAt, latestStart: view.latestStart }, view,
+      id: randomBytes(24).toString('base64url'), expiresAt };
+    return { ...view, status: 'ready', reviewId: review.id, reviewExpiresAt: new Date(expiresAt).toISOString() };
   }
 
   async function arm(id) {
