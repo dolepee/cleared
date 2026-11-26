@@ -43,7 +43,8 @@ function upload(overrides = {}) {
   if (choices.packet !== undefined) data.set('brandRequest', new Blob([JSON.stringify(choices.packet)]), 'brand.json');
   data.set('file', new Blob([choices.file], { type: 'video/mp4' }), 'campaign.mp4');
   if (choices.mandate !== undefined) data.set('mandate', choices.mandate);
-  for (const field of ['scheduleAt', 'maxFee']) data.set(field, choices[field]);
+  if (choices.scheduleAt !== undefined) data.set('scheduleAt', choices.scheduleAt);
+  data.set('maxFee', choices.maxFee);
   return data;
 }
 
@@ -192,6 +193,70 @@ test('funded renewal orders reject mixed inputs and malformed or substituted evi
   await expectCode(await review({ order: { ...fundedOrder, policy: { ...policy,
     placement: { ...policy.placement, territory: 'EU' } } } }), 422, 'SCOPE_MISMATCH');
   await expectCode(await review({ file: Buffer.from('substituted clip') }), 422, 'FILE_MISMATCH');
+});
+
+test('a 20-second preflight window is refused and cannot arm an earlier review', async (t) => {
+  const directory = await privateDirectory(t);
+  let launches = 0;
+  const operator = await startOperator(t, directory, {
+    renewalPublisher: async () => ({ ...baseline, wallClockCutover: '2026-11-26T12:07:00.000Z' }),
+    renewalSchedule() { launches += 1; },
+  });
+  const early = await operator.review();
+  assert.equal(early.status, 200);
+  const { status, reviewId, suggestedTime } = await early.json();
+  assert.equal(status, 'ready');
+  assert.equal(suggestedTime, false);
+
+  await expectCode(await operator.review({ scheduleAt: '2026-11-26T12:04:40.000Z' }),
+    422, 'RENEWAL_PREFLIGHT_WINDOW_TOO_SHORT');
+  await expectCode(await operator.arm(reviewId), 422, 'REVIEW_REQUIRED');
+  assert.equal(launches, 0);
+  assert.deepEqual(await (await operator.get('status')).json(), { status: 'empty' });
+  await assert.rejects(stat(join(directory, 'renewal.json')), { code: 'ENOENT' });
+});
+
+test('slow review reads cannot leave a stale schedule and the suggestion uses the completed review time', async (t) => {
+  let now = testNow;
+  const operator = await startOperator(t, await privateDirectory(t), {
+    now: () => now,
+    async renewalInspect(input) {
+      assert.equal(input.execute, undefined);
+      now += 45_000;
+      return ready;
+    },
+    async renewalPublisher() {
+      now += 30_000;
+      return baseline;
+    },
+  });
+
+  await expectCode(await operator.review(), 422, 'RENEWAL_TIME_PASSED');
+  assert.equal(now - testNow, 75_000);
+  const response = await operator.post('review', fundedUpload({ scheduleAt: undefined }));
+  assert.equal(response.status, 200);
+  const review = await response.json();
+  assert.equal(review.status, 'ready');
+  assert.equal(review.suggestedTime, true);
+  assert.equal(now - testNow, 150_000);
+  assert.equal(review.scheduleAt, '2026-11-26T12:03:30.000Z');
+  assert.equal(review.reviewExpiresAt, review.scheduleAt);
+  assert.ok(review.preflightWindowMs >= 120_000);
+  assert.ok(review.settlementWindowMs >= 120_000);
+});
+
+test('a suggested schedule uses a shorter approval lead only when it keeps the preflight window', async (t) => {
+  const operator = await startOperator(t, await privateDirectory(t), {
+    renewalPublisher: async () => ({ ...baseline, wallClockCutover: '2026-11-26T12:04:40.000Z' }),
+  });
+  const response = await operator.review({ scheduleAt: undefined });
+  assert.equal(response.status, 200);
+  const review = await response.json();
+  assert.equal(review.status, 'ready');
+  assert.equal(review.suggestedTime, true);
+  assert.equal(review.scheduleAt, '2026-11-26T12:00:40.000Z');
+  assert.equal(review.latestStart, '2026-11-26T12:02:40.000Z');
+  assert.equal(review.preflightWindowMs, 120_000);
 });
 
 test('arming persists only the exact reviewed renewal and a restarted operator resumes it without the browser', async (t) => {
