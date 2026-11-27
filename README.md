@@ -30,6 +30,16 @@ node scripts/cleared-mcp.mjs --campaign examples/testnet-workspace-renewal/agent
 
 `get_campaign_context` supplies the intended release and cutoff. `check_campaign_rights` evaluates a structured placement that a model can derive from a producer’s message. The check requires the exact licensee, channel, territory and dates. A changed or uncertain cut requires a new rights decision. The test manifest reconstructs the actual settled offer decision, verifies the grant and supplies its Explorer link. For a brand-approved campaign without a purchase hash, the tool checks the indexed mandate first, then looks for a matching offer when the agency supplies an explicit licence cap. The result is a quote for agency approval. Funding, authorizing the delegate and releasing the material use the separate workspace controls.
 
+### Run a producer brief through Bankr and DeepSeek
+
+With a Bankr LLM Gateway credential loaded into the local process as `BANKR_LLM_KEY`, send a brief to the local adapter. Use a brief and campaign context you are permitted to share with Bankr.
+
+```sh
+node scripts/cleared-bankr-brief.mjs --campaign /path/to/agent-campaign.json --brief /path/to/producer-brief.txt
+```
+
+DeepSeek Flash reads the brief and the campaign's placement fields. Cleared runs the model's proposed rights check locally and returns the live Testnet quote, refusal or verified grant. The model can request only a read-only check. A quote still needs a separate agency approval before its delegate can redeem the offer.
+
 ## Campaign release website
 
 ```sh
