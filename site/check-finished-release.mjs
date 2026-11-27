@@ -6,7 +6,7 @@ import { verifyFinishedReleaseAuthority } from './finished-release-authority.mjs
 
 export async function checkFinishedRelease({ file, tx, evidence, authorization, card, config, requested }, {
   verify = verifyEvidence, verifyAuthorization = verifyFinishedExtension, verifyAuthority = verifyFinishedReleaseAuthority,
-  now, mode = 'release',
+  now, mode = 'release', readGrant,
 }) {
   const { placement, expected, evidence: evidenceKind } = config ?? {};
   const paid = evidenceKind === 'paid';
@@ -31,7 +31,7 @@ export async function checkFinishedRelease({ file, tx, evidence, authorization, 
   ensure(file.size > 0 && file.size <= MAX_RELEASE_FILE_BYTES, 'INVALID_INPUT',
     'Choose a nonempty finished MP4 within the supported size limit.');
   const approval = await parseEvidenceAttachment(evidence);
-  const result = await verify({ ...scope, file, tx, evidence: approval }, { now, mode });
+  const result = await verify({ ...scope, file, tx, evidence: approval }, { now, mode, readGrant });
   ensure(result?.evidence === (paid ? PAID_EVIDENCE : SIGNED_EVIDENCE), 'UNEXPECTED_EVIDENCE',
     'The proof does not satisfy the brand’s evidence policy.');
 

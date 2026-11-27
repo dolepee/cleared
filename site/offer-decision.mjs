@@ -21,13 +21,15 @@ async function checkedDigest(terms) {
 
 // The settlement commits to the redeemed offer and mandate. The decision is
 // reconstructed from the contract's offers at a named finalized block.
-export async function checkOfferDecision({ tx, offerIds, comparisonBlock, discover = false } = {}, { client = createReadClient() } = {}) {
+export async function checkOfferDecision({ tx, offerIds, comparisonBlock, discover = false } = {}, {
+  client = createReadClient(), readGrant = getFinalizedGrant,
+} = {}) {
   ensure(typeof discover === 'boolean' && (!discover || offerIds === undefined), 'INVALID_INPUT',
     'Choose either catalogue discovery or a supplied shortlist.');
   const ids = discover ? undefined : shortlist(offerIds);
   ensure(comparisonBlock === undefined || (typeof comparisonBlock === 'string' && /^[a-f0-9]{64}$/i.test(comparisonBlock)),
     'INVALID_INPUT', 'Enter a 64-character comparison block hash.');
-  const grant = await getFinalizedGrant(tx, { client });
+  const grant = await readGrant(tx, { client });
   const deployment = TRUSTED_DEPLOYMENTS.find(({ id }) => id === grant.deployment);
   ensure(deployment?.buyerAuthority, 'WRONG_CONTRACT', 'Use a settlement with recorded Concordium buyer authority.');
   if (ids) ensure(ids.includes(grant.offerId), 'INVALID_INPUT', 'Include the offer recorded in the finalized settlement.');
