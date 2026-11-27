@@ -1,34 +1,208 @@
 {
   "format": "cleared.hosted-cutoff-record/2",
-  "capturedOn": "2026-11-26",
+  "capturedOn": "2026-11-27",
   "clockMode": "synthetic-utc-accelerated",
   "mediaRequest": "full-get",
   "assetSha256": "45ca8474359cd2d5e873089ac7b173077704344398bac2239863ccc939c2c610",
-  "tx": "1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961",
-  "comparisonBlock": "fc986fd396869ea6600497a56b603afc7c62d9656cf4c34b6c0b78a679252996",
-  "firstAppliedObservationAt": "2026-11-26T11:44:20.324Z",
+  "tx": "2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15",
+  "comparisonBlock": "ed7b58d48653ebe6917d4933b8b1e324713944844d672fac31f65768890c4099",
+  "firstAppliedObservationAt": "2026-11-27T08:25:42.025Z",
   "us": {
-    "statusUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/disarm-second-retry-us/status",
-    "mediaUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/disarm-second-retry-us/campaign.mp4",
-    "wallClockCutoff": "2026-11-26T11:48:12.000Z",
+    "statusUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/scheduled-approval-us/status",
+    "mediaUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/scheduled-approval-us/campaign.mp4",
+    "wallClockCutoff": "2026-11-27T08:31:49.769Z",
     "originalEnd": "2026-12-14",
     "endExclusive": "2026-12-21",
     "httpBefore": 200,
     "httpAfter": 200,
-    "tx": "1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961",
-    "simulatedBefore": "2026-12-10T03:31:10.200Z",
-    "simulatedAfter": "2026-12-14T00:26:36.000Z"
+    "tx": "2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15",
+    "simulatedBefore": "2026-12-09T20:06:43.700Z",
+    "simulatedAfter": "2026-12-14T02:17:34.400Z"
   },
   "eu": {
-    "statusUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/disarm-second-retry-eu/status",
-    "mediaUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/disarm-second-retry-eu/campaign.mp4",
-    "wallClockCutoff": "2026-11-26T11:48:12.000Z",
+    "statusUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/scheduled-approval-eu/status",
+    "mediaUrl": "https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev/campaigns/scheduled-approval-eu/campaign.mp4",
+    "wallClockCutoff": "2026-11-27T08:31:49.769Z",
     "originalEnd": "2026-12-14",
     "endExclusive": "2026-12-14",
     "httpBefore": 200,
     "httpAfter": 404,
     "tx": null,
-    "simulatedBefore": "2026-12-10T03:31:36.000Z",
-    "simulatedAfter": "2026-12-14T00:09:00.600Z"
+    "simulatedBefore": "2026-12-09T20:04:43.650Z",
+    "simulatedAfter": "2026-12-14T02:17:38.250Z"
+  },
+  "scheduledRun": {
+    "producerBrief": "Keep the same North Brisa Trail ad unchanged. We need another week of paid social in the US. Use the same licensee. The extension starts 2026-12-14 UTC and stops 2026-12-21 UTC. Media budget is USD 20,000. The separate licence cap is 0.80 test CCD. Quote the licence and let the agency separately approve it.",
+    "producerLicenceCapMicroCcd": "800000",
+    "fundingTx": "c7ec35dc0edbbe71dc2f9931ba71131d198b678f86bcfabaece45c4d6481a6a4",
+    "mandateId": "19",
+    "offerId": "31",
+    "rejectedOfferId": "30",
+    "walletReturnedAt": "2026-11-27T08:21:49.603Z",
+    "mandateConfirmedAt": "2026-11-27T08:22:03.683Z",
+    "operatorBrowserClosedAt": "2026-11-27T08:23:41.180Z",
+    "scheduledAt": "2026-11-27T08:24:41.000Z",
+    "grantAt": "2026-11-27T08:25:25.433Z",
+    "walletRequests": 1,
+    "euRefusal": "SCOPE_MISMATCH",
+    "euWalletRequests": 0,
+    "replayNewSpendMicroCcd": "0",
+    "continuity": {
+      "range": "bytes=0-31",
+      "usObservations": [
+        {
+          "beganMsFromCutoff": -11997,
+          "completedMsFromCutoff": -10792,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -9789,
+          "completedMsFromCutoff": -9252,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -8249,
+          "completedMsFromCutoff": -7972,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -6970,
+          "completedMsFromCutoff": -6652,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -5631,
+          "completedMsFromCutoff": -5332,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -3891,
+          "completedMsFromCutoff": -3612,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -2371,
+          "completedMsFromCutoff": -1832,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -829,
+          "completedMsFromCutoff": -472,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 549,
+          "completedMsFromCutoff": 1639,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 2641,
+          "completedMsFromCutoff": 2939,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 3941,
+          "completedMsFromCutoff": 4188,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 5200,
+          "completedMsFromCutoff": 5578,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 6581,
+          "completedMsFromCutoff": 8879,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 9881,
+          "completedMsFromCutoff": 10318,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 11331,
+          "completedMsFromCutoff": 11668,
+          "status": 206
+        }
+      ],
+      "euObservations": [
+        {
+          "beganMsFromCutoff": -11994,
+          "completedMsFromCutoff": -11122,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -9788,
+          "completedMsFromCutoff": -9251,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -8248,
+          "completedMsFromCutoff": -7971,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -6969,
+          "completedMsFromCutoff": -6632,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -5630,
+          "completedMsFromCutoff": -5092,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -3890,
+          "completedMsFromCutoff": -3372,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -2371,
+          "completedMsFromCutoff": -1852,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -828,
+          "completedMsFromCutoff": -452,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 550,
+          "completedMsFromCutoff": 1638,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 2641,
+          "completedMsFromCutoff": 2938,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 3942,
+          "completedMsFromCutoff": 4197,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 5200,
+          "completedMsFromCutoff": 5579,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 6581,
+          "completedMsFromCutoff": 8879,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 9882,
+          "completedMsFromCutoff": 10328,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 11331,
+          "completedMsFromCutoff": 11668,
+          "status": 404
+        }
+      ]
+    }
   }
 }

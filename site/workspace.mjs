@@ -18,7 +18,7 @@ import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
 import { normalizeRightsScope } from './rights-scope.mjs';
-import { matchesCutoffRecord, packageReplayEvidence } from './hosted-replay.mjs';
+import { matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
 const buyer = createBuyerActions();
@@ -1386,18 +1386,20 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   const replayMedia = byId('agent-replay-media');
   const territoryCheck = byId('agent-replay-territory');
   const replayVideo = byId('agent-replay-video');
+  const fundingLink = byId('agent-replay-funding');
   const cutoffPanel = byId('agent-replay-cutoff');
   verifiedAgentReplay = undefined;
   resultPanel.hidden = true;
   resultLink.hidden = true;
   replayMedia.hidden = true;
+  fundingLink.hidden = true;
   territoryCheck.hidden = true;
   replayEvidenceActions.hidden = true;
   byId('agent-replay-brand-details').hidden = true;
   cutoffPanel.hidden = true;
   setNotice('agent-replay-eu-status', '');
   setNotice('agent-replay-download-status', '');
-  setNotice('agent-replay-status', 'Checking the offers and the finalized grant on Concordium testnet…');
+  setNotice('agent-replay-status', 'Checking the funded mandate, offers and finalized grant on Concordium Testnet…');
   if (agentReplayVideoUrl) {
     replayVideo.removeAttribute('src');
     replayVideo.load();
@@ -1405,19 +1407,25 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     agentReplayVideoUrl = undefined;
   }
   const { tx, comparisonBlock, files } = agentReplayExample;
-  const [decision, brand] = await Promise.allSettled([
-    checkOfferDecision({ tx, comparisonBlock, discover: true }),
+  const { scheduledRun } = cutoffRecord;
+  const decisionCheck = checkOfferDecision({ tx, comparisonBlock, discover: true });
+  const [decision, brand, funding] = await Promise.allSettled([
+    decisionCheck,
     loadExtensionFiles(files).then(async ({ policy, ...handoff }) => {
       const config = await parseEvidenceAttachment(policy);
       const verified = await checkFinishedRelease({ ...handoff, tx, config }, { mode: 'historical' });
       return { ...verified, handoff, policy, config };
     }),
+    decisionCheck.then(({ grant }) => buyerFor(selectDeployment(grant.deployment))
+      .recoverCreation({ txHash: scheduledRun.fundingTx, kind: 'mandate' })),
   ]);
   if (decision.status === 'rejected') throw decision.reason;
   const { grant, comparisonTimeMs, capMicroCcd, choices, placementOfferIds, selectedOfferId, matches } = decision.value;
   const placementOffers = choices.filter(({ id }) => placementOfferIds.includes(id));
+  const fundingVerified = funding.status === 'fulfilled' &&
+    matchesFundingApproval(scheduledRun, { grant, capMicroCcd, funding: funding.value });
   details('agent-replay-offers', [
-    ['Agency spending cap', formatCcd(capMicroCcd)],
+    [fundingVerified ? 'Finalized agency mandate' : 'Mandate in settlement', `#${grant.mandateId} · ${formatCcd(capMicroCcd)} escrow`],
     ...placementOffers.map(({ id, price, channel, reason }) =>
       [`Offer ${id}`, `${formatCcd(price)} · ${channel} · ${id === selectedOfferId ? 'selected' : reason}`]),
     ['Finalized payment', `Offer ${grant.offerId} · ${formatCcd(grant.paidMicroCcd)}`],
@@ -1425,14 +1433,20 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   details('agent-replay-details', [
     ...(brand.status === 'fulfilled' ? [['Licensee', brand.value.placement.licensee]] : []),
     ['Agency agent', `CIS-8004 #${grant.buyerTokenId}`],
+    ['Agency account', grant.principal],
+    ['Delegate account', grant.agent],
     ['Requested placement', `${grant.channel} · ${grant.territory}`],
     ['Requested window (UTC)', `${grant.runStart} to ${grant.runEnd} (exclusive)`],
     ['Offers checked on chain', String(choices.length)],
     ['Offers shown', `${placementOffers.length} for this file, licensee, territory and dates`],
-    ['Comparison time (UTC)', new Date(comparisonTimeMs).toISOString()],
-    ['Comparison block', decision.value.comparisonBlock],
+    ['Reconstructed snapshot time (UTC)', new Date(comparisonTimeMs).toISOString()],
+    ['Finalized comparison block', decision.value.comparisonBlock],
   ]);
   byId('agent-replay-payment').href = explorer(grant.tx);
+  if (fundingVerified) {
+    fundingLink.href = explorer(funding.value.txHash);
+    fundingLink.hidden = false;
+  }
   if (brand.status === 'fulfilled') {
     const { outputSha256, handoff, config, policy } = brand.value;
     setNotice('agent-replay-brand-status', 'The MP4, creator signature and pinned Agent Card match the finalized grant.');
@@ -1442,10 +1456,21 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     replayMedia.hidden = false;
     territoryCheck.hidden = false;
     verifiedAgentReplay = { handoff, config, tx };
-    if (matches && matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 })) {
+    if (matches && fundingVerified &&
+        matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 }) &&
+        matchesScheduledRun(cutoffRecord, decision.value)) {
+      const time = (value) => `${value.slice(11, 23)} UTC`;
+      byId('agent-replay-brief').textContent = scheduledRun.producerBrief;
       details('agent-replay-cutoff-details', [
-        ['US paid social', `${cutoffRecord.us.originalEnd} → ${cutoffRecord.us.endExclusive} UTC · Same MP4 URL served across cutoff`],
-        ['EU paid social', `${cutoffRecord.eu.endExclusive} UTC · Original cutoff held · HTTP ${cutoffRecord.eu.httpAfter} after cutoff`],
+        ['Allowance in the brief', formatCcd(scheduledRun.producerLicenceCapMicroCcd)],
+        ['Agency approval confirmed', `${time(scheduledRun.mandateConfirmedAt)} · One wallet request`],
+        ['Operator browser closed', time(scheduledRun.operatorBrowserClosedAt)],
+        ['Delegate scheduled to run', time(scheduledRun.scheduledAt)],
+        ['Creator payment finalized', time(scheduledRun.grantAt)],
+        ['Brand grant applied', `Observed at ${time(cutoffRecord.firstAppliedObservationAt)}`],
+        ['US at the original cutoff', `Same MP4 at the same URL · ${scheduledRun.continuity.usObservations.length} recorded byte-range responses · Extended to ${cutoffRecord.us.endExclusive} UTC`],
+        ['EU at the original cutoff', `Scope refused before a wallet request · Release expired · HTTP ${cutoffRecord.eu.httpAfter}`],
+        ['Repeat of the US brief', 'Existing grant recovered · 0 test CCD in new licence payments'],
       ]);
       byId('agent-replay-us-status').href = cutoffRecord.us.statusUrl;
       byId('agent-replay-control-status').href = cutoffRecord.eu.statusUrl;
@@ -1453,7 +1478,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
       verifiedAgentReplay.evidence = { ...handoff, policy, cutoff: cutoffRecord };
       replayEvidenceActions.hidden = false;
     } else if (matches) {
-      setNotice('agent-replay-brand-status', 'The MP4 and grant verified. The recorded cutoff could not be matched to this purchase.', true);
+      setNotice('agent-replay-brand-status', 'The MP4 and grant verified. The funding or recorded timeline needs another check.', true);
     }
   } else {
     const error = brand.reason;
@@ -1463,10 +1488,12 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   resultLink.hidden = false;
   if (!matches) {
     setNotice('agent-replay-status', 'The reconstructed decision differs from the finalized purchase.', true);
+  } else if (!fundingVerified) {
+    setNotice('agent-replay-status', 'The creator payment verified. Retry to verify its agency funding on Testnet.', true);
   } else if (cutoffPanel.hidden) {
-    setNotice('agent-replay-status', 'The purchase matches the offer decision. See verification results for the incomplete release check.', true);
+    setNotice('agent-replay-status', 'The funding and payment match. See verification results for the incomplete release check.', true);
   } else {
-    setNotice('agent-replay-status', 'The reconstructed choice matches the finalized purchase.');
+    setNotice('agent-replay-status', 'The funded mandate and creator payment match the reconstructed Testnet decision.');
   }
   if (!cutoffPanel.hidden && (document.activeElement === agentReplayButton || document.activeElement === document.body)) {
     resultPanel.focus();

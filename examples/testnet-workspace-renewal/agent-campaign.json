@@ -4,6 +4,6 @@
   "policy": "extension-policy.json",
   "authorization": "extension-approval.json",
   "card": "../../site/agents/licence-agent-1389.json",
-  "tx": "1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961",
-  "comparisonBlock": "fc986fd396869ea6600497a56b603afc7c62d9656cf4c34b6c0b78a679252996"
+  "tx": "2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15",
+  "comparisonBlock": "ed7b58d48653ebe6917d4933b8b1e324713944844d672fac31f65768890c4099"
 }

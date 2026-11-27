@@ -5,15 +5,21 @@ import test from 'node:test';
 import { unzipSync } from 'fflate';
 import cutoff from '../../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 import legacyCutoff from '../../examples/testnet-workspace-renewal/legacy-cutoff-record.json' with { type: 'json' };
-import { matchesCutoffRecord, packageReplayEvidence } from '../hosted-replay.mjs';
+import { matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from '../hosted-replay.mjs';
 
 const grant = {
-  tx: '1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961',
-  grantedAtMs: Date.parse('2026-11-26T11:41:36.495Z'),
+  tx: '2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15',
+  grantedAtMs: '1795767925433',
+  mandateId: '19', offerId: '31', paidMicroCcd: '650000',
+  principal: '3sEfMd2vtYC3dMr3umw7d5geh1CKkBMHrd3yE1kuspdmXyusBn',
+  agent: '4dxuzjaQ2EsKTocyfwxZrReNCrP5z5gtDHacfXnXERJ2zcjvJb',
+  buyerTokenId: '1389', buyerWalletNonce: '1',
+  termsDigest: '0303a3ca25eb37a1fb5bd86ae2d1d46229c17bd0216958297c041905e55b8859',
+  deployment: 'keyed-campaign-purchase',
   assetHash: '45ca8474359cd2d5e873089ac7b173077704344398bac2239863ccc939c2c610',
   runStart: '2026-12-14', runEnd: '2026-12-21', territory: 'US',
 };
-const comparisonBlock = 'fc986fd396869ea6600497a56b603afc7c62d9656cf4c34b6c0b78a679252996';
+const comparisonBlock = 'ed7b58d48653ebe6917d4933b8b1e324713944844d672fac31f65768890c4099';
 
 test('the recorded cutoff is presented for the exact settled grant and uploaded verification copy', async () => {
   const file = await readFile(new URL('../../examples/testnet-workspace-renewal/campaign.mp4', import.meta.url));
@@ -31,7 +37,54 @@ test('the recorded cutoff is presented for the exact settled grant and uploaded 
   assert(!matchesCutoffRecord(withoutObservation, { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...withoutObservation, applicationAlarmAt: observed }, { grant, comparisonBlock, outputSha256 }));
   assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: cutoff.us.wallClockCutoff }, { grant, comparisonBlock, outputSha256 }));
-  assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: '2026-11-26T11:41:36.494Z' }, { grant, comparisonBlock, outputSha256 }));
+  const beforeGrant = new Date(Number(grant.grantedAtMs) - 1).toISOString();
+  assert(!matchesCutoffRecord({ ...cutoff, firstAppliedObservationAt: beforeGrant }, { grant, comparisonBlock, outputSha256 }));
+});
+
+test('the funding transaction is matched to the exact settled mandate and agency authority', () => {
+  const { mandateId, deployment, principal, agent, buyerTokenId, buyerWalletNonce, termsDigest } = grant;
+  const settled = { grant, capMicroCcd: '650000' };
+  const run = cutoff.scheduledRun;
+  const funding = {
+    status: 'finalized', txHash: 'c7ec35dc0edbbe71dc2f9931ba71131d198b678f86bcfabaece45c4d6481a6a4', id: mandateId,
+    record: { id: mandateId, deployment, principal, agent, buyerTokenId, buyerWalletNonce,
+      terms: { termsDigest }, maxPrice: '650000' },
+  };
+  assert(matchesFundingApproval(run, { ...settled, funding }));
+  assert(!matchesFundingApproval(run, { ...settled, funding: { ...funding, status: 'pending' } }));
+  assert(!matchesFundingApproval(run, { ...settled, funding: { ...funding, id: '18' } }));
+  assert(!matchesFundingApproval(run, { ...settled, funding: { ...funding, txHash: 'a'.repeat(64) } }));
+  for (const change of [{ agent: principal }, { buyerWalletNonce: '7' }, { maxPrice: '800000' },
+    { terms: { termsDigest: 'a'.repeat(64) } }]) {
+    assert(!matchesFundingApproval(run, { ...settled, funding: { ...funding, record: { ...funding.record, ...change } } }));
+  }
+});
+
+test('the recorded schedule spans browser closure, the finalized payment, and observed cutoff', () => {
+  const decision = {
+    grant, capMicroCcd: '650000', selectedOfferId: '31', placementOfferIds: ['30', '31'],
+    choices: [{ id: '30', price: '400000', reason: 'wrong channel' }, { id: '31', price: '650000', reason: 'eligible' }],
+  };
+  const run = cutoff.scheduledRun;
+  assert(matchesScheduledRun(cutoff, decision));
+  const { continuity } = run;
+  const badUsResponse = continuity.usObservations.map((observation, index) =>
+    index === 0 ? { ...observation, status: 200 } : observation);
+  const badEuResponse = continuity.euObservations.map((observation) =>
+    observation.beganMsFromCutoff >= 0 ? { ...observation, status: 206 } : observation);
+  for (const change of [
+    { operatorBrowserClosedAt: run.grantAt },
+    { grantAt: cutoff.firstAppliedObservationAt },
+    { producerLicenceCapMicroCcd: '400000' },
+    { euWalletRequests: 1 },
+    { replayNewSpendMicroCcd: '650000' },
+    { continuity: { ...continuity, range: null } },
+    { continuity: { ...continuity, usObservations: badUsResponse } },
+    { continuity: { ...continuity, euObservations: badEuResponse } },
+    { continuity: { ...continuity, usObservations: [null, ...continuity.usObservations] } },
+    { continuity: { ...continuity, usObservations: continuity.usObservations.filter(({ beganMsFromCutoff }) => beganMsFromCutoff >= 0) } },
+  ]) assert(!matchesScheduledRun({ ...cutoff, scheduledRun: { ...run, ...change } }, decision));
+  assert(!matchesScheduledRun(cutoff, { ...decision, placementOfferIds: ['31'] }));
 });
 
 test('the historical byte-range record still verifies against its own finalized grant', () => {

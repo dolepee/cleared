@@ -2,11 +2,11 @@
 
 Cleared lets an agency’s registered agent buy another approved window for an existing ad. The brand verifies the finished MP4 and the signed terms, then extends that same file at the same destination. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
 
-Select **Verify on Testnet** beside the cutoff monitor. The browser compares the offers the agency’s agent considered, verifies the finalized Concordium testnet grant for the US placement and plays the verified synthetic MP4. Select **Check the grant for EU** to see the same grant refused for a different territory. No wallet is needed. [Start verification](https://cleared.dolepee.com/workspace/?replay=1#replay-testnet-decision) · [Finalized purchase on CCDExplorer](https://ccdexplorer.io/testnet/transaction/1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961)
+Select **Verify on Testnet** beside the cutoff monitor. The signed-out browser reconstructs the offer decision from a finalized pre-settlement block, checks the funding and settlement of mandate #19 on Concordium Testnet, and plays the verified synthetic MP4. Select **Check the grant for EU** to see the scope check refuse the same US grant. [Start verification](https://cleared.dolepee.com/workspace/?replay=1#replay-testnet-decision) · [Agency funding](https://ccdexplorer.io/testnet/transaction/c7ec35dc0edbbe71dc2f9931ba71131d198b678f86bcfabaece45c4d6481a6a4) · [Scheduled settlement](https://ccdexplorer.io/testnet/transaction/2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15)
 
-The replay includes the recorded cutoff test. The US release continued serving the same file at the same URL, and the EU control expired. Both test releases used accelerated clocks.
+The recorded run began with a producer brief for another week of US paid social. The agency approved 0.65 test CCD and armed the renewal, then closed the browser. The running local operator settled the mandate at its scheduled window and the brand applied the finalized grant before the accelerated cutoff. The same US URL served matching bytes in all 15 boundary samples. The EU control expired.
 
-After the replay passes, select **Download Testnet evidence ZIP**. The ZIP contains the verified MP4, signed extension, brand policy, exact Agent Card and recorded cutoff. Unpack it and rerun verification against finalized testnet data without a wallet.
+After the replay passes, select **Download Testnet evidence ZIP**. The ZIP contains the verified MP4, signed extension, brand policy, exact Agent Card and recorded schedule and cutoff observations. Unpack it to verify the grant directly against finalized Testnet data.
 
 ```sh
 npm ci
@@ -14,7 +14,7 @@ evidence=./cleared-testnet-renewal-evidence
 unzip cleared-testnet-renewal-evidence.zip -d "$evidence"
 node scripts/check-release.mjs --file "$evidence/campaign.mp4" \
   --brief "$evidence/extension-policy.json" \
-  --tx 1ec39f982c653e067ec3554d2ae3777139377165a98d8baa4a58d6fa8708d961 \
+  --tx 2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15 \
   --authorization "$evidence/extension-approval.json" --card "$evidence/agent-card.json" --historical
 ```
 
