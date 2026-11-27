@@ -37,7 +37,7 @@
         <div class="proof-banner">
           <div class="proof-intro">
             <h2 id="extension-title">Replay the <em>renewal.</em></h2>
-            <p>Check what the agency’s delegate bought and where the brand could keep running the ad.</p>
+            <p>Verify what the agency approved, what its delegate bought, and where the brand could keep running the ad.</p>
             <div class="actions">
               <button class="button button-primary" id="replay-testnet-decision" type="button" aria-describedby="agent-replay-help" disabled>Replay the latest renewal <span class="arrow" aria-hidden="true"></span></button>
               <a class="text-link" href="#manual-extension">Verify your own extension</a>
@@ -67,9 +67,10 @@
             </figure>
             <div class="proof-decision">
               <h4>What the agent bought</h4>
-              <p>The replay checks which offers matched the mandate before payment.</p>
+              <p>The replay reconstructs which offers matched the mandate from the finalized chain snapshot before payment.</p>
               <dl class="records" id="agent-replay-offers"></dl>
               <div class="actions">
+                <a class="text-link" id="agent-replay-funding" target="_blank" rel="noopener noreferrer" hidden>View finalized agency funding</a>
                 <a class="text-link" id="agent-replay-payment" target="_blank" rel="noopener noreferrer">View finalized payment</a>
               </div>
               <div id="agent-replay-evidence" hidden>
@@ -88,12 +89,16 @@
             </div>
           </div>
           <div class="proof-cutoff" id="agent-replay-cutoff" hidden>
-            <h4>What happened at the cutoff</h4>
-            <p class="muted">The two test releases used accelerated clocks.</p>
+            <h4>Recorded browser and cutoff test</h4>
+            <p class="muted">These observations came from synthetic releases with accelerated clocks.</p>
+            <details class="proof-brief">
+              <summary>Read the producer’s brief</summary>
+              <blockquote id="agent-replay-brief"></blockquote>
+            </details>
             <dl class="records" id="agent-replay-cutoff-details"></dl>
             <div class="actions">
-              <a class="text-link" id="agent-replay-us-status" target="_blank" rel="noopener noreferrer">US release status</a>
-              <a class="text-link" id="agent-replay-control-status" target="_blank" rel="noopener noreferrer">EU control status</a>
+              <a class="text-link" id="agent-replay-us-status" target="_blank" rel="noopener noreferrer">Current US endpoint status</a>
+              <a class="text-link" id="agent-replay-control-status" target="_blank" rel="noopener noreferrer">Current EU endpoint status</a>
               <a class="text-link" href="/examples/testnet-workspace-renewal/cutoff-record.json" target="_blank" rel="noopener noreferrer">Cutoff record</a>
             </div>
           </div>

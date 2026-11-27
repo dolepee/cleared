@@ -2,7 +2,7 @@
   "mode": "finished-file",
   "evidence": "paid",
   "placement": {
-    "licensee": "North Brisa Trail Collection",
+    "licensee": "North Brisa Trail Scheduled Approval November 27",
     "channel": "paid-social",
     "territory": "US",
     "start": "2026-12-14",
@@ -10,8 +10,8 @@
   },
   "expected": {
     "creator": "4Gq6ngGUtk9ZYNZ6ZdDcd7Ps59DEoQSEXdq3CGRd2K12Md761Y",
-    "agreementRef": "synthetic-disarm-second-us-20261126",
-    "termsDigest": "b0403124330c643a9cd96e47c322c79779e4a936c8a2ad99b433631e7f1181f2",
+    "agreementRef": "synthetic-browser-approval-us-20261127",
+    "termsDigest": "0303a3ca25eb37a1fb5bd86ae2d1d46229c17bd0216958297c041905e55b8859",
     "agent": {
       "principal": "3sEfMd2vtYC3dMr3umw7d5geh1CKkBMHrd3yE1kuspdmXyusBn",
       "buyerTokenId": "1389",

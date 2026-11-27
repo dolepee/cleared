@@ -2,18 +2,18 @@
   "format": "cleared.finished-extension/1",
   "terms": {
     "creator": "4Gq6ngGUtk9ZYNZ6ZdDcd7Ps59DEoQSEXdq3CGRd2K12Md761Y",
-    "licensee": "North Brisa Trail Collection",
+    "licensee": "North Brisa Trail Scheduled Approval November 27",
     "channel": "paid-social",
     "territory": "US",
     "start": "2026-12-14",
     "endExclusive": "2026-12-21",
-    "agreementRef": "synthetic-disarm-second-us-20261126",
+    "agreementRef": "synthetic-browser-approval-us-20261127",
     "assetHash": "45ca8474359cd2d5e873089ac7b173077704344398bac2239863ccc939c2c610",
-    "purchaseTermsDigest": "b0403124330c643a9cd96e47c322c79779e4a936c8a2ad99b433631e7f1181f2"
+    "purchaseTermsDigest": "0303a3ca25eb37a1fb5bd86ae2d1d46229c17bd0216958297c041905e55b8859"
   },
   "signature": {
     "0": {
-      "0": "4f7bc3faa2eefb2dd3c9a5b03886169d28a5fa70451d0e456433fe08b75e3c0e4f24f9bd0bc1f33dbfceecb14805674435cea51f710b6cc520af1ea641fcfc06"
+      "0": "720ed712ace7801be7360060d6572e82a94e907eae310370270c4e697a03bfebb0971509fd91b0eda4b7536f3153d92c52255de63d0644a3d696527d9f150003"
     }
   }
 }

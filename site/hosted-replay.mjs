@@ -29,6 +29,40 @@ export function matchesCutoffRecord(record, { grant, comparisonBlock, outputSha2
     eu.httpBefore === mediaSuccess && eu.httpAfter === 404 && crosses(eu, cutoff);
 }
 
+export function matchesFundingApproval(run, { grant, capMicroCcd, funding }) {
+  if (!run || funding?.status !== 'finalized' || !funding.record) return false;
+  const mandate = funding.record;
+  return funding.txHash === run.fundingTx &&
+    funding.id === grant.mandateId && mandate.id === grant.mandateId && run.mandateId === grant.mandateId &&
+    mandate.deployment === grant.deployment && mandate.principal === grant.principal && mandate.agent === grant.agent &&
+    mandate.buyerTokenId === grant.buyerTokenId && mandate.buyerWalletNonce === grant.buyerWalletNonce &&
+    mandate.terms?.termsDigest === grant.termsDigest && mandate.maxPrice === capMicroCcd;
+}
+
+export function matchesScheduledRun(cutoff, { grant, capMicroCcd, choices, placementOfferIds, selectedOfferId }) {
+  const run = cutoff.scheduledRun;
+  const continuity = run?.continuity;
+  if (!run || !continuity || typeof run.producerBrief !== 'string' || !run.producerBrief.trim() ||
+      !/^[1-9]\d{0,19}$/.test(run.producerLicenceCapMicroCcd)) return false;
+  const rejected = choices.find(({ id }) => id === run.rejectedOfferId);
+  const returnedAt = Date.parse(run.walletReturnedAt);
+  const confirmedAt = Date.parse(run.mandateConfirmedAt);
+  const browserClosedAt = Date.parse(run.operatorBrowserClosedAt);
+  const scheduledAt = Date.parse(run.scheduledAt);
+  const grantAt = Date.parse(run.grantAt);
+  return run.mandateId === grant.mandateId && run.offerId === grant.offerId && selectedOfferId === grant.offerId &&
+    placementOfferIds.includes(rejected?.id) && rejected.reason === 'wrong channel' &&
+    BigInt(rejected.price) < BigInt(grant.paidMicroCcd) && BigInt(capMicroCcd) <= BigInt(run.producerLicenceCapMicroCcd) &&
+    run.walletRequests === 1 && run.euWalletRequests === 0 && run.euRefusal === 'SCOPE_MISMATCH' &&
+    run.replayNewSpendMicroCcd === '0' &&
+    returnedAt <= confirmedAt && confirmedAt <= browserClosedAt && browserClosedAt < scheduledAt &&
+    scheduledAt <= grantAt && grantAt === Number(grant.grantedAtMs) &&
+    grantAt <= Date.parse(cutoff.firstAppliedObservationAt) &&
+    Number.isInteger(continuity.samplesPerTerritory) && continuity.samplesPerTerritory >= 2 &&
+    continuity.usLastBeforeCompletedMs < 0 && continuity.euLastBeforeCompletedMs < 0 &&
+    continuity.usFirstAfterStartedMs >= 0 && continuity.euFirstAfterStartedMs >= 0;
+}
+
 export async function packageReplayEvidence({ file, policy, authorization, card, cutoff }) {
   const sources = {
     'campaign.mp4': file,

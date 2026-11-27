@@ -104,6 +104,9 @@
 .proof-territory .button { margin-top: 12px; }
 .proof-territory .notice { margin-top: 10px; }
 .proof-decision .records, .proof-cutoff .records { margin-top: 10px; }
+.proof-brief { margin-top: 12px; font-size: .88rem; }
+.proof-brief summary { min-height: 44px; padding-block: 10px; cursor: pointer; font-weight: 700; }
+.proof-brief blockquote { margin: 0 0 12px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
 .proof-decision .records div:last-child { border-bottom-color: var(--green); }
 .proof-result .records dd { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .proof-result .actions { gap: 12px 20px; margin-top: 14px; }
