@@ -1,6 +1,7 @@
 import { openAsBlob } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -94,10 +95,7 @@ async function assess(campaign, { media, licenceCapCcd, ...intended }) {
     message: 'Review this exact offer in the agency workspace before funding a mandate.' };
 }
 
-async function main() {
-  const { values } = parseArgs({ options: { campaign: { type: 'string' } } });
-  ensure(values.campaign, 'INVALID_CAMPAIGN', 'Supply --campaign with a trusted local campaign manifest.');
-  const campaign = await loadCampaign(resolve(values.campaign));
+export function createClearedMcpServer(campaign) {
   const server = new McpServer({ name: 'cleared', version: '1.0.0' }, {
     instructions: 'Interpret a producer brief and use check_campaign_rights for a decision. Ask about ambiguous channel, territory, dates or edits. Media spend is separate from licence approval. Both tools are read-only and return evidence or the next human decision.',
   });
@@ -131,10 +129,19 @@ async function main() {
         : blocked('VERIFICATION_UNAVAILABLE', 'Could not complete the rights check. Retry before relying on the result.'));
     }
   });
-  await server.connect(new StdioServerTransport());
+  return server;
 }
 
-main().catch((error) => {
-  console.error(`Cleared MCP could not start: ${error.message}`);
-  process.exitCode = 1;
-});
+async function main() {
+  const { values } = parseArgs({ options: { campaign: { type: 'string' } } });
+  ensure(values.campaign, 'INVALID_CAMPAIGN', 'Supply --campaign with a trusted local campaign manifest.');
+  const campaign = await loadCampaign(resolve(values.campaign));
+  await createClearedMcpServer(campaign).connect(new StdioServerTransport());
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  main().catch((error) => {
+    console.error(`Cleared MCP could not start: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

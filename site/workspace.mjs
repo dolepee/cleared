@@ -17,6 +17,7 @@ import { checkFinishedRelease } from './check-finished-release.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
+import { normalizeRightsScope } from './rights-scope.mjs';
 import { matchesCutoffRecord, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
@@ -34,10 +35,14 @@ const approveFunding = byId('approve-funding');
 const campaignForm = byId('campaign-form');
 const renewalRequestField = byId('renewal-request-file');
 const renewalRequestRelease = byId('renewal-request-release');
+const localBriefPath = '/api/local-brief';
+const localBriefText = byId('local-brief-text');
+const checkLocalBrief = byId('check-local-brief');
 let fundingReview;
 let fundingRevision = 0;
 let finishedOrder;
 let importedRenewalRequest;
+let localBriefAvailable = false;
 
 const views = ['extension', 'campaign', 'creator', 'release', 'cut', 'composition'];
 function selectView(view) {
@@ -293,6 +298,7 @@ function clearCampaign() {
 
 function showRenewalRequest() {
   byId('renewal-request-controls').hidden = Boolean(activeSourceReview);
+  byId('local-brief-panel').hidden = !localBriefAvailable || Boolean(activeSourceReview);
   byId('renewal-request-actions').hidden = !renewalRequestField.files[0];
   byId('finished-purchase-evidence').hidden = Boolean(importedRenewalRequest || activeSourceReview);
   renewalRequestRelease.hidden = !importedRenewalRequest;
@@ -305,6 +311,7 @@ campaignForm.addEventListener('input', () => {
   states.campaignRevision += 1;
   clearCampaign();
   setNotice('campaign-status');
+  setNotice('local-brief-status');
   if (importedRenewalRequest?.file !== renewalRequestField.files[0]) importedRenewalRequest = undefined;
   showRenewalRequest();
   if (!renewalRequestField.files[0] || importedRenewalRequest) {
@@ -364,10 +371,114 @@ renewalPolicyField.addEventListener('change', async () => {
   }
 });
 
-handleForm('campaign-form', 'campaign-status', async (form) => {
+async function detectLocalBrief() {
+  if (location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') return;
+  try {
+    const response = await fetch(localBriefPath, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    localBriefAvailable = response.ok && (await response.json()).available === true;
+    showRenewalRequest();
+  } catch { /* The manual workspace is available without the local brief server. */ }
+}
+
+checkLocalBrief.addEventListener('click', async () => {
+  if (checkLocalBrief.disabled || !localBriefAvailable || activeSourceReview) return;
+  const revision = ++states.campaignRevision;
+  const current = () => revision === states.campaignRevision;
+  clearCampaign();
+  setNotice('campaign-status');
+  checkLocalBrief.disabled = true;
+  setNotice('local-brief-status', 'Checking the brief and Testnet offers…');
+  try {
+    const request = importedRenewalRequest?.request;
+    const file = campaignForm.elements.file.files[0];
+    const brief = localBriefText.value.trim();
+    if (!request) throw new Error('Import the brand’s renewal request first.');
+    if (!brief) throw new Error('Paste the producer’s changed brief first.');
+    validateMedia(file);
+    const assetHash = await sha256Hex(await file.arrayBuffer());
+    if (!current()) return;
+    if (assetHash !== request.assetHash) throw new Error('Choose the exact finished ad selected by the brand.');
+    const response = await fetch(localBriefPath, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, redirect: 'error',
+      cache: 'no-store', signal: AbortSignal.timeout(110_000),
+      body: JSON.stringify({ brief, releaseUrl: request.releaseUrl, policySha256: request.policySha256, assetHash }),
+    });
+    const result = await response.json();
+    if (!current()) return;
+    if (!response.ok) throw new Error(result.message || 'The local brief check failed.');
+    await useLocalBriefResult(result, { request, file, assetHash, current });
+  } catch (error) {
+    if (current()) setNotice('local-brief-status', error.message || 'The local brief check failed.', true);
+  } finally {
+    checkLocalBrief.disabled = false;
+  }
+});
+
+async function useLocalBriefResult({ quote, requested, status, message }, { request, file, assetHash, current }) {
+  if (status === 'clarification_required') {
+    setNotice('local-brief-status', message, true);
+    return;
+  }
+  if (quote?.status === 'blocked') {
+    setNotice('local-brief-status', `${quote.code} · ${quote.message}`, true);
+    return;
+  }
+  if (!quote || requested?.media !== 'unchanged') {
+    throw new Error('Confirm the brief uses the exact finished ad selected by the brand.');
+  }
+  const { creator, agreementRef } = request.scope;
+  const scope = normalizeRightsScope({ ...requested, creator, agreementRef }, { requireAgreement: true });
+  if (Object.entries(request.scope).some(([field, value]) => scope[field] !== value)) {
+    throw new Error('The interpreted brief differs from the brand’s approved placement.');
+  }
+  if (quote.status === 'agency_review_required') {
+    setNotice('local-brief-status', `Mandate ${quote.mandateId} already funds this scope. Look it up under Rights decision.`);
+    return;
+  }
+  if (quote.status === 'verified_settlement') {
+    if (!hashIsValid(quote.transaction) || quote.outputSha256 !== assetHash || quote.newLicenceSpendMicroCcd !== '0') {
+      throw new Error('The recovered grant does not match the selected ad.');
+    }
+    const publisher = await checkRenewalPublisher(request, { scope: request.scope, assetHash, allowExpired: true });
+    if (publisher.tx && publisher.tx !== quote.transaction) throw new Error('The brand publisher recorded a different grant.');
+    const authorization = new Blob([JSON.stringify(request.authorization)], { type: 'application/json' });
+    await checkFinishedRelease({ file, authorization, card: request.card, config: request.policy,
+      requested: request.scope, tx: quote.transaction }, { mode: 'historical' });
+    if (!current()) return;
+    setNotice('local-brief-status', 'Verified grant recovered · 0 CCD in new licence payments.');
+    byId('local-brief-status').append(' ', transactionLink(quote.transaction));
+    byId('decision-summary').textContent = publisher.tx
+      ? 'The brand publisher recorded the grant for the exact ad and placement.'
+      : 'The finalized grant is verified. The brand publisher is still waiting to apply it.';
+    return;
+  }
+  if (quote.status !== 'agency_approval_required' || typeof quote.offerId !== 'string' ||
+    typeof quote.priceMicroCcd !== 'string' || !/^[1-9][0-9]{0,19}$/.test(quote.priceMicroCcd)) {
+    throw new Error('Cleared did not return an exact live offer for approval.');
+  }
+  const state = await checkCampaign(campaignForm, { quote, cap: requested.licenceCapCcd, assetHash, file });
+  if (!current()) return;
+  if (state === 'settled') {
+    setNotice('local-brief-status', 'The grant finalized while the brief was being checked. Review it under Rights decision.');
+  } else if (state === 'quoted') {
+    setNotice('local-brief-status', `Offer ${quote.offerId} checked against Concordium at ${formatCcd(quote.priceMicroCcd)}. Review funding fees to continue.`);
+  }
+}
+
+handleForm('campaign-form', 'campaign-status', (form) => {
+  states.campaignRevision += 1;
+  setNotice('local-brief-status');
+  return checkCampaign(form);
+});
+
+async function checkCampaign(form, assisted) {
   clearCampaign();
   const revision = states.campaignRevision;
   const input = values(form);
+  if (assisted) {
+    if (input.file !== assisted.file) throw new Error('The ad changed while checking the brief. Run the producer brief again.');
+    input.cap = assisted.cap;
+  }
   const source = activeSourceReview;
   const request = importedRenewalRequest?.request;
   if (input.renewalRequest && importedRenewalRequest?.file !== input.renewalRequest) {
@@ -393,7 +504,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     if (input.existingTx || input.authorization) throw new Error('Clear other evidence to use the brand’s renewal request.');
     setNotice('renewal-request-status', 'Checking the approved ad and placement against the brand publisher…');
     try {
-      assetHash = await sha256Hex(await input.file.arrayBuffer());
+      assetHash = assisted?.assetHash ?? await sha256Hex(await input.file.arrayBuffer());
       publisher = await checkRenewalPublisher(request, { scope: input, assetHash });
     } catch (error) {
       if (revision !== states.campaignRevision) return;
@@ -416,7 +527,7 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     byId('decision-summary').textContent = 'The finalized grant and creator’s signed extension cover the brand’s approved placement.';
     setNotice('campaign-status', 'Finished-ad renewal verified · 0 CCD in new licence payments.');
     byId('campaign-status').append(' ', transactionLink(existingTx.toLowerCase()));
-    return;
+    return 'settled';
   }
   let covered;
   let scopeChanged = false;
@@ -442,9 +553,12 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
   const brief = await validateBrief({ ...input, assetHash: assetHash ?? await sha256Hex(await input.file.arrayBuffer()) });
   if (source) brief.termsDigest = source.termsDigest;
   if (policy) brief.termsDigest = policy.expected.termsDigest;
-  const offerIds = source ? [source.offerId] : parseOfferIds(input.offerIds);
+  const offerIds = source ? [source.offerId] : assisted ? undefined : parseOfferIds(input.offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;
+  if (assisted && (plan.selected?.id !== assisted.quote.offerId || plan.selected.price !== assisted.quote.priceMicroCcd)) {
+    throw new Error('The live offer changed while checking the brief. Run the producer brief again before approving.');
+  }
   listOffers(plan);
   if (!plan.selected) {
     byId('decision-summary').textContent = 'No active offer matches the exact brief and cap.';
@@ -465,7 +579,11 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     await validateFinishedOrder(renewal, redeemBy);
     if (revision !== states.campaignRevision || source !== activeSourceReview) return;
   }
-  states.campaign = { brief, plan, offerIds, source, renewal };
+  if (assisted) {
+    const { id, price } = plan.selected;
+    brief.capMicroCcd = BigInt(price);
+    states.campaign = { brief, plan: { ...plan, choices: [plan.selected] }, offerIds: [id], source, renewal };
+  } else states.campaign = { brief, plan, offerIds, source, renewal };
   byId('finished-fee-limits').hidden = !renewal;
   if (renewal) fundForm.elements.buyerTokenId.value = renewal.policy.expected.agent.buyerTokenId;
   const quote = `Offer ${plan.selected.id} currently matches at ${formatCcd(plan.selected.price)}. The mandate authorizes one exact-scope offer up to ${formatCcd(brief.capMicroCcd)}. Network fees are separate.`;
@@ -473,7 +591,8 @@ handleForm('campaign-form', 'campaign-status', async (form) => {
     scopeChanged ? `The previous evidence does not cover the changed brief. ${quote}` : quote;
   byId('fund-controls').hidden = !purchasesAvailable;
   setNotice('campaign-status', purchasesAvailable ? '' : 'Offer comparison is available. Funding opens on the updated testnet deployment.');
-});
+  return 'quoted';
+}
 
 async function validateFinishedOrder({ policy, authorization, file, card, terms, request }, redeemBy, funding) {
   const { placement, expected } = policy;
@@ -2014,3 +2133,5 @@ mountRegistrySetup({
     fundForm.dispatchEvent(new Event('input', { bubbles: true }));
   },
 });
+
+void detectLocalBrief();

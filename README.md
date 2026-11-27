@@ -40,6 +40,15 @@ node scripts/cleared-bankr-brief.mjs --campaign /path/to/agent-campaign.json --b
 
 DeepSeek Flash reads the brief and the campaign's placement fields. Cleared runs the model's proposed rights check locally and returns the live Testnet quote, refusal or verified grant. The model can request only a read-only check. A quote still needs a separate agency approval before its delegate can redeem the offer.
 
+To use that check from the agency workspace, build the site and start a local workspace with the brand’s downloaded renewal request and the exact final MP4. The Bankr credential stays in the local process.
+
+```sh
+npm run build:site
+node scripts/serve-agency-workspace.mjs --request /path/to/brand-renewal.json --file /path/to/exact-ad.mp4
+```
+
+Open the printed local address. Import that request and MP4 in **Agency**, paste the changed brief, and select **Check producer brief**. Cleared rechecks the selected offer and price before you review fees and authorize the mandate in your wallet. Use the funded renewal with the existing delegate workflow.
+
 ## Campaign release website
 
 ```sh

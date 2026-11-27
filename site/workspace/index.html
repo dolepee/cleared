@@ -179,6 +179,15 @@
               </div>
             </div>
             <label class="field">File to license <input type="file" accept="video/mp4,audio/mp4,.mp4,.m4a" name="file" required></label>
+            <section class="well" id="local-brief-panel" aria-labelledby="local-brief-title" hidden>
+              <h3 id="local-brief-title">Check a producer brief</h3>
+              <label class="field">Changed brief
+                <textarea id="local-brief-text" rows="4" maxlength="4096" aria-describedby="local-brief-help"></textarea>
+              </label>
+              <p class="muted" id="local-brief-help">Attach the brand request and exact MP4 first. Include a separate licence limit in test CCD. Only send brief and placement text you can share with Bankr.</p>
+              <div class="actions"><button class="button button-outline" id="check-local-brief" type="button">Check producer brief</button></div>
+              <p class="notice" id="local-brief-status" role="status"></p>
+            </section>
             <label class="field">Creator’s Concordium account <input name="creator" placeholder="Creator wallet address" required autocomplete="off" spellcheck="false"></label>
             <div class="fields">
               <label class="field">Brand or licensee <input name="licensee" required maxlength="160" autocomplete="organization"></label>
