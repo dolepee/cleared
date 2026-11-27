@@ -39,6 +39,20 @@ export function matchesFundingApproval(run, { grant, capMicroCcd, funding }) {
     mandate.terms?.termsDigest === grant.termsDigest && mandate.maxPrice === capMicroCcd;
 }
 
+function matchesRangeSamples(samples, afterStatus) {
+  if (!Array.isArray(samples) || samples.length < 2) return false;
+  return samples.every((sample) => {
+    if (!sample) return false;
+    const { beganMsFromCutoff, completedMsFromCutoff, status } = sample;
+    if (!Number.isSafeInteger(beganMsFromCutoff) || !Number.isSafeInteger(completedMsFromCutoff) ||
+        beganMsFromCutoff > completedMsFromCutoff) return false;
+    if (completedMsFromCutoff < 0) return status === 206;
+    if (beganMsFromCutoff >= 0) return status === afterStatus;
+    return status === 206 || status === afterStatus;
+  }) && samples.some(({ completedMsFromCutoff }) => completedMsFromCutoff < 0) &&
+    samples.some(({ beganMsFromCutoff }) => beganMsFromCutoff >= 0);
+}
+
 export function matchesScheduledRun(cutoff, { grant, capMicroCcd, choices, placementOfferIds, selectedOfferId }) {
   const run = cutoff.scheduledRun;
   const continuity = run?.continuity;
@@ -58,9 +72,8 @@ export function matchesScheduledRun(cutoff, { grant, capMicroCcd, choices, place
     returnedAt <= confirmedAt && confirmedAt <= browserClosedAt && browserClosedAt < scheduledAt &&
     scheduledAt <= grantAt && grantAt === Number(grant.grantedAtMs) &&
     grantAt <= Date.parse(cutoff.firstAppliedObservationAt) &&
-    Number.isInteger(continuity.samplesPerTerritory) && continuity.samplesPerTerritory >= 2 &&
-    continuity.usLastBeforeCompletedMs < 0 && continuity.euLastBeforeCompletedMs < 0 &&
-    continuity.usFirstAfterStartedMs >= 0 && continuity.euFirstAfterStartedMs >= 0;
+    continuity.range === 'bytes=0-31' &&
+    matchesRangeSamples(continuity.usObservations, 206) && matchesRangeSamples(continuity.euObservations, 404);
 }
 
 export async function packageReplayEvidence({ file, policy, authorization, card, cutoff }) {

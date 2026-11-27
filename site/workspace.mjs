@@ -1468,7 +1468,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
         ['Delegate scheduled to run', time(scheduledRun.scheduledAt)],
         ['Creator payment finalized', time(scheduledRun.grantAt)],
         ['Brand grant applied', `Observed at ${time(cutoffRecord.firstAppliedObservationAt)}`],
-        ['US at the original cutoff', `Same MP4 at the same URL · ${scheduledRun.continuity.samplesPerTerritory} range checks · Extended to ${cutoffRecord.us.endExclusive} UTC`],
+        ['US at the original cutoff', `Same MP4 at the same URL · ${scheduledRun.continuity.usObservations.length} recorded byte-range responses · Extended to ${cutoffRecord.us.endExclusive} UTC`],
         ['EU at the original cutoff', `Scope refused before a wallet request · Release expired · HTTP ${cutoffRecord.eu.httpAfter}`],
         ['Repeat of the US brief', 'Existing grant recovered · 0 test CCD in new licence payments'],
       ]);

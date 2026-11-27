@@ -48,11 +48,161 @@
     "euWalletRequests": 0,
     "replayNewSpendMicroCcd": "0",
     "continuity": {
-      "samplesPerTerritory": 15,
-      "usLastBeforeCompletedMs": -472,
-      "usFirstAfterStartedMs": 549,
-      "euLastBeforeCompletedMs": -452,
-      "euFirstAfterStartedMs": 550
+      "range": "bytes=0-31",
+      "usObservations": [
+        {
+          "beganMsFromCutoff": -11997,
+          "completedMsFromCutoff": -10792,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -9789,
+          "completedMsFromCutoff": -9252,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -8249,
+          "completedMsFromCutoff": -7972,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -6970,
+          "completedMsFromCutoff": -6652,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -5631,
+          "completedMsFromCutoff": -5332,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -3891,
+          "completedMsFromCutoff": -3612,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -2371,
+          "completedMsFromCutoff": -1832,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -829,
+          "completedMsFromCutoff": -472,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 549,
+          "completedMsFromCutoff": 1639,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 2641,
+          "completedMsFromCutoff": 2939,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 3941,
+          "completedMsFromCutoff": 4188,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 5200,
+          "completedMsFromCutoff": 5578,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 6581,
+          "completedMsFromCutoff": 8879,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 9881,
+          "completedMsFromCutoff": 10318,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 11331,
+          "completedMsFromCutoff": 11668,
+          "status": 206
+        }
+      ],
+      "euObservations": [
+        {
+          "beganMsFromCutoff": -11994,
+          "completedMsFromCutoff": -11122,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -9788,
+          "completedMsFromCutoff": -9251,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -8248,
+          "completedMsFromCutoff": -7971,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -6969,
+          "completedMsFromCutoff": -6632,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -5630,
+          "completedMsFromCutoff": -5092,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -3890,
+          "completedMsFromCutoff": -3372,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -2371,
+          "completedMsFromCutoff": -1852,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": -828,
+          "completedMsFromCutoff": -452,
+          "status": 206
+        },
+        {
+          "beganMsFromCutoff": 550,
+          "completedMsFromCutoff": 1638,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 2641,
+          "completedMsFromCutoff": 2938,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 3942,
+          "completedMsFromCutoff": 4197,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 5200,
+          "completedMsFromCutoff": 5579,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 6581,
+          "completedMsFromCutoff": 8879,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 9882,
+          "completedMsFromCutoff": 10328,
+          "status": 404
+        },
+        {
+          "beganMsFromCutoff": 11331,
+          "completedMsFromCutoff": 11668,
+          "status": 404
+        }
+      ]
     }
   }
 }

@@ -67,13 +67,22 @@ test('the recorded schedule spans browser closure, the finalized payment, and ob
   };
   const run = cutoff.scheduledRun;
   assert(matchesScheduledRun(cutoff, decision));
+  const { continuity } = run;
+  const badUsResponse = continuity.usObservations.map((observation, index) =>
+    index === 0 ? { ...observation, status: 200 } : observation);
+  const badEuResponse = continuity.euObservations.map((observation) =>
+    observation.beganMsFromCutoff >= 0 ? { ...observation, status: 206 } : observation);
   for (const change of [
     { operatorBrowserClosedAt: run.grantAt },
     { grantAt: cutoff.firstAppliedObservationAt },
     { producerLicenceCapMicroCcd: '400000' },
     { euWalletRequests: 1 },
     { replayNewSpendMicroCcd: '650000' },
-    { continuity: { ...run.continuity, usFirstAfterStartedMs: -1 } },
+    { continuity: { ...continuity, range: null } },
+    { continuity: { ...continuity, usObservations: badUsResponse } },
+    { continuity: { ...continuity, euObservations: badEuResponse } },
+    { continuity: { ...continuity, usObservations: [null, ...continuity.usObservations] } },
+    { continuity: { ...continuity, usObservations: continuity.usObservations.filter(({ beganMsFromCutoff }) => beganMsFromCutoff >= 0) } },
   ]) assert(!matchesScheduledRun({ ...cutoff, scheduledRun: { ...run, ...change } }, decision));
   assert(!matchesScheduledRun(cutoff, { ...decision, placementOfferIds: ['31'] }));
 });
