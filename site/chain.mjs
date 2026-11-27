@@ -339,10 +339,25 @@ export async function recoverMandateGrant(mandate, { client, snapshot, findSettl
 
 // The proof is fetched from the testnet node. Its chain, contract and module are
 // pinned here so a substituted receipt cannot nominate its own authority.
-export async function getFinalizedGrant(tx, { client = createReadClient() } = {}) {
+function grantHash(tx) {
   ensure(typeof tx === 'string' && /^[0-9a-f]{64}$/i.test(tx.trim()), 'INVALID_INPUT',
     'Enter the 64-character Concordium transaction hash.');
-  const hash = TransactionHash.fromHexString(tx.trim().toLowerCase());
+  return tx.trim().toLowerCase();
+}
+
+// One replay can share the exact finalized proof across its independent checks.
+export function createFinalizedGrantReader(tx, options) {
+  const pinnedTx = grantHash(tx);
+  let pending;
+  return (requested) => {
+    ensure(grantHash(requested) === pinnedTx, 'INVALID_PROOF', 'The replay requested a different purchase transaction.');
+    pending ??= getFinalizedGrant(pinnedTx, options).then(Object.freeze);
+    return pending;
+  };
+}
+
+export async function getFinalizedGrant(tx, { client = createReadClient() } = {}) {
+  const hash = TransactionHash.fromHexString(grantHash(tx));
   const [consensus, status] = await query(() => Promise.all([
     client.getConsensusStatus(),
     client.getBlockItemStatus(hash),
@@ -440,7 +455,8 @@ export async function verifyRelease({ tx, file, ...brief }, options = {}) {
   const { creator, licensee, channel, territory, start, endExclusive } = normalizeRightsScope(brief);
   const from = utcDay(start);
   const until = utcDay(endExclusive);
-  const grant = await getFinalizedGrant(tx, options);
+  const { readGrant = getFinalizedGrant } = options;
+  const grant = await readGrant(tx, options);
   await options.confirmPacket?.(grant);
   const [fileHash, licenseeHash] = await Promise.all([
     file.arrayBuffer().then(sha256),

@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import {
   AccountAddress, BlockHash, CcdAmount, ContractAddress, ModuleReference, Parameter, ReceiveName, ReturnValue, TransactionHash,
 } from '@concordium/web-sdk';
-import { buildTerms } from '../buyer.mjs';
-import { TESTNET_GENESIS } from '../chain.mjs';
+import { buildTerms, sha256Hex } from '../buyer.mjs';
+import { createFinalizedGrantReader, TESTNET_GENESIS } from '../chain.mjs';
+import { checkFinishedRelease } from '../check-finished-release.mjs';
 import { PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
 import { checkOfferDecision } from '../offer-decision.mjs';
 
@@ -23,8 +24,11 @@ const principal = account(7);
 const delegate = account(8);
 const creator = account(9);
 const display = AccountAddress.toBase58;
+const media = new Blob(['The recorded ad']);
+const licenseeName = 'Replay agency';
 const brief = {
-  creator: display(creator), assetHash: '19'.repeat(32), licensee: '25'.repeat(32), channel: 'paid-social', territory: 'US',
+  creator: display(creator), assetHash: await sha256Hex(await media.arrayBuffer()),
+  licensee: await sha256Hex(new TextEncoder().encode(licenseeName)), channel: 'paid-social', territory: 'US',
   runStart: String(Date.parse('2026-12-08T00:00:00Z')), runEnd: String(Date.parse('2026-12-15T00:00:00Z')),
 };
 const paidTerms = await buildTerms(brief, sellerToken, sellerNonce);
@@ -84,8 +88,11 @@ function fixture({
     ],
   };
   return { requests, client: {
-    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getConsensusStatus() {
+      return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS), lastFinalizedTime: new Date(settlementTime) };
+    },
     async getBlockItemStatus() {
+      requests.push(['getBlockItemStatus', settled]);
       return { status: pending ? 'committed' : 'finalized', outcome: { blockHash: BlockHash.fromHexString(settled), summary } };
     },
     async getBlockInfo(hash) {
@@ -170,6 +177,46 @@ test('reconstructs the paid choice and organic refusal at the finalized parent w
   ]);
   assert.ok(requests.filter(([name]) => name === 'cleared.getOffer' || name.startsWith('CIS-8004.'))
     .every(([, block]) => block === parent));
+});
+
+test('shares one pinned finalized grant between the decision, the finished release and the EU recheck', async () => {
+  const { client, requests } = fixture({ catalogue: true });
+  const readGrant = createFinalizedGrantReader(tx, { client });
+  const placement = { licensee: licenseeName, channel: brief.channel, territory: brief.territory,
+    start: '2026-12-08', endExclusive: '2026-12-15' };
+  const config = { placement, expected: { creator: brief.creator, agreementRef: 'campaign-agreement',
+    termsDigest: paidTerms.termsDigest, agent: { buyerTokenId: buyerToken } }, evidence: 'paid' };
+  const input = { file: media, tx, config, authorization: new Blob(['{}']), card: new Blob(['{}']) };
+  const authorityChecks = [];
+  const options = {
+    readGrant, mode: 'historical',
+    async verifyAuthorization({ purchase }) {
+      authorityChecks.push(purchase.tx);
+      return { agreementRef: 'campaign-agreement', blockHash: settled, blockTimeMs: settlementTime };
+    },
+    async verifyAuthority({ grant }) {
+      authorityChecks.push(grant.tx);
+      return { buyerTokenId: grant.buyerTokenId };
+    },
+  };
+  const [decision, release] = await Promise.all([
+    checkOfferDecision(request, { client, readGrant }),
+    checkFinishedRelease(input, options),
+  ]);
+  assert.equal(decision.matches, true);
+  assert.equal(decision.choices.length, 2);
+  assert.equal(release.outputSha256, brief.assetHash);
+  assert.equal(release.purchases[0].tx, tx);
+  assert.equal(await readGrant(tx.toUpperCase()), decision.grant);
+  const beforeRecheck = [...requests];
+  await assert.rejects(checkFinishedRelease({ ...input,
+    config: { ...config, placement: { ...placement, territory: 'EU' } } }, options), { code: 'SCOPE_MISMATCH' });
+  await assert.rejects(checkFinishedRelease({ ...input, tx: 'ff'.repeat(32) }, options), { code: 'INVALID_PROOF' });
+  assert.deepEqual(authorityChecks, [tx, tx]);
+  assert.deepEqual(requests, beforeRecheck);
+  assert.equal(requests.filter(([name]) => name === 'getBlockItemStatus').length, 1);
+  assert.equal(requests.filter(([name]) => name === 'cleared.getGrant').length, 1);
+  assert.equal(requests.filter(([name]) => name === 'cleared.getOffer').length, 2);
 });
 
 test('allows an earlier finalized comparison and reports a different reconstructed selection', async () => {

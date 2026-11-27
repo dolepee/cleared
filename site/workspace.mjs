@@ -1,5 +1,6 @@
 import { canonicalOfferIds, createBuyerActions, connectWallet, parseCcd, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
 import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { createFinalizedGrantReader } from './chain.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
 import { checkOfferDecision } from './offer-decision.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights, signFinishedExtension } from './existing-rights.mjs';
@@ -1408,15 +1409,16 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   }
   const { tx, comparisonBlock, files } = agentReplayExample;
   const { scheduledRun } = cutoffRecord;
-  const decisionCheck = checkOfferDecision({ tx, comparisonBlock, discover: true });
+  const offerIds = [scheduledRun.rejectedOfferId, scheduledRun.offerId];
+  const readGrant = createFinalizedGrantReader(tx);
   const [decision, brand, funding] = await Promise.allSettled([
-    decisionCheck,
+    checkOfferDecision({ tx, comparisonBlock, offerIds }, { readGrant }),
     loadExtensionFiles(files).then(async ({ policy, ...handoff }) => {
       const config = await parseEvidenceAttachment(policy);
-      const verified = await checkFinishedRelease({ ...handoff, tx, config }, { mode: 'historical' });
+      const verified = await checkFinishedRelease({ ...handoff, tx, config }, { mode: 'historical', readGrant });
       return { ...verified, handoff, policy, config };
     }),
-    decisionCheck.then(({ grant }) => buyerFor(selectDeployment(grant.deployment))
+    readGrant(tx).then(({ deployment }) => buyerFor(selectDeployment(deployment))
       .recoverCreation({ txHash: scheduledRun.fundingTx, kind: 'mandate' })),
   ]);
   if (decision.status === 'rejected') throw decision.reason;
@@ -1437,7 +1439,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     ['Delegate account', grant.agent],
     ['Requested placement', `${grant.channel} · ${grant.territory}`],
     ['Requested window (UTC)', `${grant.runStart} to ${grant.runEnd} (exclusive)`],
-    ['Offers checked on chain', String(choices.length)],
+    ['Recorded offers checked on chain', String(choices.length)],
     ['Offers shown', `${placementOffers.length} for this file, licensee, territory and dates`],
     ['Reconstructed snapshot time (UTC)', new Date(comparisonTimeMs).toISOString()],
     ['Finalized comparison block', decision.value.comparisonBlock],
@@ -1455,7 +1457,7 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     replayVideo.src = agentReplayVideoUrl;
     replayMedia.hidden = false;
     territoryCheck.hidden = false;
-    verifiedAgentReplay = { handoff, config, tx };
+    verifiedAgentReplay = { handoff, config, tx, readGrant };
     if (matches && fundingVerified &&
         matchesCutoffRecord(cutoffRecord, { grant, comparisonBlock: decision.value.comparisonBlock, outputSha256 }) &&
         matchesScheduledRun(cutoffRecord, decision.value)) {
@@ -1514,10 +1516,10 @@ const replayEu = byId('agent-replay-refuse-eu');
 replayEu.addEventListener('click', action(replayEu, 'agent-replay-eu-status', async () => {
   const verified = verifiedAgentReplay;
   if (!verified) return;
-  const { handoff, config, tx } = verified;
+  const { handoff, config, tx, readGrant } = verified;
   try {
     await checkFinishedRelease({ ...handoff, tx,
-      config: { ...config, placement: { ...config.placement, territory: 'EU' } } }, { mode: 'historical' });
+      config: { ...config, placement: { ...config.placement, territory: 'EU' } } }, { mode: 'historical', readGrant });
   } catch (error) {
     if (verified !== verifiedAgentReplay) return;
     if (error.code !== 'SCOPE_MISMATCH') throw error;
