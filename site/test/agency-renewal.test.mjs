@@ -9,6 +9,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { AccountAddress } from '@concordium/web-sdk';
 import { createAgencyOperatorServer } from '../../scripts/agency-operator.mjs';
 import { leaseDelegate, leaseStateDirectory, renewalStorage } from '../../scripts/agency-renewal.mjs';
+import { createHostedBrand } from '../../scripts/hosted-brand.mjs';
 import { checkRenewalPublisher } from '../renewal-request.mjs';
 
 const example = (file) => new URL(`../../examples/hosted-brand-reconcile/${file}`, import.meta.url);
@@ -384,6 +385,72 @@ test('after restart, pending or incompletely verified settlement is read-only an
   assert.equal(expired.brandStatus, 'applied');
   assert.equal(expired.brandPhase, 'expired');
   assert.equal(brandReads, 3);
+});
+
+test('an unapplied payment stays recoverable after a publisher outage through cutoff', async (t) => {
+  const directory = await privateDirectory(t);
+  const paid = { status: 'finalized', txHash, releaseVerified: true, paidMicroCcd: '650000', offerId: ready.offerId };
+  let paymentAttempts = 0;
+  let online = true;
+  let now = testNow;
+  const entries = new Map();
+  const state = { get: async (key) => entries.get(key), put: async (key, value) => { entries.set(key, value); } };
+  const baselinePolicy = JSON.parse(await readFile(example('baseline-policy.json'), 'utf8'));
+  const baselineApproval = JSON.parse(await readFile(example('baseline-approval.json'), 'utf8'));
+  const publisher = createHostedBrand({
+    fixture: { commit: '1'.repeat(40), baselinePolicy, baselineApproval, renewalPolicy: policy, renewalAuthorization: authorization },
+    storage: { get: state.get, transaction: (apply) => apply(state) },
+    publicPath: new URL(releaseUrl).pathname.slice(0, -1), cutover: baseline.wallClockCutover, clockRate: 350, now: () => now,
+    readFile: async () => new Blob([media], { type: 'video/mp4' }),
+    readCard: async () => new Blob([card], { type: 'application/json' }),
+    async checkBaseline() {
+      return { placement: baselinePolicy.placement, outputSha256: baseline.sha256, chainTimeMs: testNow,
+        purchases: [], verification: { ...baselinePolicy.expected, kind: 'signed' } };
+    },
+    async checkRenewal() {
+      assert.equal(paymentAttempts, 1);
+      return { tx: txHash, outputSha256: baseline.sha256, placement: policy.placement, chainTimeMs: testNow,
+        purchases: [{ tx: txHash, termsDigest: policy.expected.termsDigest }] };
+    },
+  });
+  const publisherRead = (file) => publisher.fetch(new Request(`https://brand.test/${file}`));
+  await publisher.initialize();
+  assert.deepEqual(Buffer.from(await (await publisherRead('campaign.mp4')).arrayBuffer()), media);
+  const operator = await startOperator(t, directory, {
+    now: () => now,
+    async renewalInspect() { return paymentAttempts ? { ...paid, status: 'already_redeemed' } : ready; },
+    async renewalSchedule() {
+      paymentAttempts += 1;
+      online = false;
+      return paid;
+    },
+    async renewalPublisher(request, options) {
+      return checkRenewalPublisher(request, { ...options,
+        fetchStatus: async () => online ? publisherRead('status') : new Response(null, { status: 503 }),
+      });
+    },
+  });
+  const review = await (await operator.review()).json();
+  assert.equal((await operator.arm(review.reviewId)).status, 202);
+  const outage = await tracking(operator, ({ status, brandStatus }) => status === 'finalized' && brandStatus === 'unavailable');
+  assert.equal(outage.txHash, txHash);
+  await expectCode(await operator.review(), 422, 'BRAND_RECONCILIATION_PENDING');
+
+  now = Date.parse(baseline.wallClockCutover);
+  online = true;
+  await assert.rejects(publisher.reconcile(), { code: 'RENEWAL_CUTOFF_PASSED' });
+  assert.equal((await publisherRead('campaign.mp4')).status, 404);
+  assert.equal((await (await publisherRead('status')).json()).tx, null);
+  const missed = await (await operator.get('status')).json();
+  assert.equal(missed.status, 'finalized');
+  assert.equal(missed.brandStatus, 'expired');
+  assert.equal(missed.brandPhase, 'expired');
+  assert.equal(missed.txHash, txHash);
+  assert.equal(missed.paidMicroCcd, paid.paidMicroCcd);
+  assert.equal(missed.releaseVerified, true);
+  await expectCode(await operator.review(), 422, 'MANDATE_NOT_READY');
+  await expectCode(await operator.arm(review.reviewId), 422, 'REVIEW_REQUIRED');
+  assert.equal(paymentAttempts, 1);
 });
 
 test('a failed listen never restores a job, and two instances cannot lease the same delegate', async (t) => {
