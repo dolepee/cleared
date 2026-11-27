@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { AccountAddress, BlockHash, ModuleReference, ReceiveName, ReturnValue, SequenceNumber } from '@concordium/web-sdk';
-import { approvalKey, canonicalPurchaseApprovalKeys, createApprovalJournal, purchaseScope } from '../approval-journal.mjs';
+import { approvalKey, canonicalPurchaseApprovalKeys, createApprovalJournal, followApprovalFinality, purchaseScope } from '../approval-journal.mjs';
 import { createBuyerActions } from '../buyer.mjs';
 import { TESTNET_GENESIS } from '../chain.mjs';
 import { PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
@@ -122,6 +122,48 @@ test('a late completion never overwrites or clears a different attempt', async (
   assert.equal(journal.attach(first, '42'.repeat(32)), null);
   journal.clear(first);
   assert.equal(journal.read(key).id, second.id);
+});
+
+test('a recorded approval follows pending finality and transient testnet errors to completion', async () => {
+  const finalized = { status: 'finalized', txHash: '42'.repeat(32) };
+  const delays = [];
+  let reads = 0;
+  const result = await followApprovalFinality(async () => {
+    reads += 1;
+    if (reads === 1) return { status: 'pending' };
+    if (reads === 2) throw Object.assign(new Error('Unavailable'), { code: 'CHAIN_UNAVAILABLE' });
+    return finalized;
+  }, () => true, async (ms) => delays.push(ms));
+  assert.equal(result, finalized);
+  assert.equal(reads, 3);
+  assert.deepEqual(delays, [2000, 3000]);
+});
+
+test('automatic finality checks are bounded while a transaction remains pending', async () => {
+  let reads = 0;
+  const result = await followApprovalFinality(async () => {
+    reads += 1;
+    return { status: 'pending' };
+  }, () => true, async () => {});
+  assert.deepEqual(result, { status: 'pending' });
+  assert.equal(reads, 7);
+});
+
+test('automatic follow-up drops a late result for a replaced approval', async () => {
+  let current = true;
+  const result = await followApprovalFinality(async () => {
+    current = false;
+    return { status: 'finalized' };
+  }, () => current, async () => assert.fail('Should not schedule another read'));
+  assert.equal(result, undefined);
+});
+
+test('automatic follow-up stops on a rejected or mismatched transaction', async () => {
+  const unexpectedWait = async () => assert.fail('Should not schedule another read');
+  const rejected = { status: 'rejected' };
+  assert.equal(await followApprovalFinality(async () => rejected, () => true, unexpectedWait), rejected);
+  const mismatch = Object.assign(new Error('Invalid transaction'), { code: 'INVALID_TRANSACTION' });
+  await assert.rejects(followApprovalFinality(async () => { throw mismatch; }, () => true, unexpectedWait), mismatch);
 });
 
 test('a dismissed cancellation can be retried after reload, while an uncertain retry keeps the history', async () => {
