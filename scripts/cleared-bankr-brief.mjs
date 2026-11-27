@@ -16,7 +16,7 @@ const instructions = [
   'Pass licenceCapCcd only when the producer explicitly supplies a test CCD cap for licensing. An ad budget is separate. Never infer approval, claim settlement, or suggest making a payment yourself.',
 ].join(' ');
 
-class BriefError extends Error {
+export class BriefError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 

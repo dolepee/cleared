@@ -143,3 +143,14 @@
   .proof-cover figcaption { flex-direction: column; padding: 0 0 3px; }
   .proof-result .records > div { grid-template-columns: minmax(7ch, .8fr) minmax(0, 1.2fr); }
 }
+#local-brief-text {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid #b9c5b7;
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--sheet);
+  font: inherit;
+  resize: vertical;
+}
