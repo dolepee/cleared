@@ -19,7 +19,7 @@ import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
 import { normalizeRightsScope } from './rights-scope.mjs';
-import { matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
+import { currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
 const buyer = createBuyerActions();
@@ -1379,7 +1379,10 @@ refuseExampleSignature.addEventListener('click', action(refuseExampleSignature, 
 const agentReplayButton = byId('replay-testnet-decision');
 const replayEvidenceActions = byId('agent-replay-evidence');
 const replayEvidenceButton = byId('download-replay-evidence');
+const replayAgentCard = byId('agent-replay-agent-card');
+const replayBadge = byId('agent-replay-badge');
 let agentReplayVideoUrl;
+let agentReplayCardUrl;
 let verifiedAgentReplay;
 agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-replay-status', async () => {
   const resultPanel = byId('agent-replay-result');
@@ -1389,6 +1392,12 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   const replayVideo = byId('agent-replay-video');
   const fundingLink = byId('agent-replay-funding');
   const cutoffPanel = byId('agent-replay-cutoff');
+  for (const link of [replayAgentCard, replayBadge]) {
+    link.hidden = true;
+    link.removeAttribute('href');
+  }
+  if (agentReplayCardUrl) URL.revokeObjectURL(agentReplayCardUrl);
+  agentReplayCardUrl = undefined;
   verifiedAgentReplay = undefined;
   resultPanel.hidden = true;
   resultLink.hidden = true;
@@ -1450,9 +1459,19 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
     fundingLink.hidden = false;
   }
   if (brand.status === 'fulfilled') {
-    const { outputSha256, handoff, config, policy } = brand.value;
+    const { outputSha256, handoff, config, policy, verification } = brand.value;
+    const { buyerTokenId, cardSha256 } = verification.agent;
     setNotice('agent-replay-brand-status', 'The MP4, creator signature and pinned Agent Card match the finalized grant.');
-    details('agent-replay-brand-details', [['MP4 SHA-256', outputSha256]]);
+    details('agent-replay-brand-details', [['MP4 SHA-256', outputSha256], ['Settlement Agent Card SHA-256', cardSha256]]);
+    agentReplayCardUrl = URL.createObjectURL(new Blob([handoff.card], { type: 'application/json' }));
+    replayAgentCard.href = agentReplayCardUrl;
+    replayAgentCard.hidden = false;
+    const badgeUrl = currentTestnetBadgeUrl(buyerTokenId);
+    if (badgeUrl && buyerTokenId === grant.buyerTokenId) {
+      replayBadge.href = badgeUrl;
+      replayBadge.textContent = `Check current badge for agent #${buyerTokenId}`;
+      replayBadge.hidden = false;
+    }
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
     replayVideo.src = agentReplayVideoUrl;
     replayMedia.hidden = false;

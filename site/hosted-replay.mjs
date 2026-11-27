@@ -1,4 +1,6 @@
+import { tokenAddressToBase58 } from '@concordium/web-sdk';
 import { strToU8, zipSync } from 'fflate';
+import { TESTNET_REGISTRY } from './deployments.mjs';
 
 const day = (value) => Date.parse(`${value}T00:00:00Z`);
 
@@ -6,6 +8,17 @@ const cutoffFormats = new Map([
   ['cleared.hosted-cutoff-record/1', { mediaRequest: 'byte-range', mediaSuccess: 206, timeField: 'applicationAlarmAt' }],
   ['cleared.hosted-cutoff-record/2', { mediaRequest: 'full-get', mediaSuccess: 200, timeField: 'firstAppliedObservationAt' }],
 ]);
+
+export function currentTestnetBadgeUrl(buyerTokenId) {
+  if (typeof buyerTokenId !== 'string' || !/^(0|[1-9]\d{0,19})$/.test(buyerTokenId)) return null;
+  const token = BigInt(buyerTokenId);
+  if (token >= 2n ** 64n) return null;
+  const bytes = new Uint8Array(8);
+  new DataView(bytes.buffer).setBigUint64(0, token, true);
+  const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const badge = tokenAddressToBase58({ contract: TESTNET_REGISTRY, id });
+  return `https://agent-registry-mcp.concordium.com/v1/check-badge/${badge}?network=testnet`;
+}
 
 function crosses(slot, cutoff) {
   return Date.parse(slot.simulatedBefore) < cutoff && Date.parse(slot.simulatedAfter) >= cutoff;

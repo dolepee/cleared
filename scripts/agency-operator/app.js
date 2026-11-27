@@ -50,7 +50,7 @@ const renewalStatuses = {
 const brandStatuses = {
   pending: 'Waiting for the publisher to apply the grant',
   applied: 'Grant applied to this release',
-  expired: 'Release window expired',
+  expired: 'Original release expired before the grant was applied',
   unavailable: 'Publisher status temporarily unavailable',
   conflict: 'The publisher reports conflicting evidence',
 };
@@ -271,10 +271,14 @@ function renderRenewal(next) {
   renewal = next;
   if (next.status !== 'ready' || next.reviewId !== renewalReviewId) clearRenewalReview();
   const ready = next.status === 'ready';
-  const message = ready && !renewalReviewId ? 'Review the files in this tab before arming the renewal.'
+  const missedCutoff = next.status === 'finalized' && next.brandStatus === 'expired';
+  const message = missedCutoff ? 'Payment finalized. The brand release missed cutoff.'
+    : ready && !renewalReviewId ? 'Review the files in this tab before arming the renewal.'
     : Object.hasOwn(renewalStatuses, next.status) ? renewalStatuses[next.status] : 'Check the renewal status.';
   if (renewalStatus.textContent !== message) renewalStatus.textContent = message;
-  named('renewal-detail').textContent = [next.message, next.code].filter(Boolean).join(' · ');
+  named('renewal-detail').textContent = missedCutoff
+    ? 'Use the existing payment reference to review the release with the brand before authorizing more spend.'
+    : [next.message, next.code].filter(Boolean).join(' · ');
   const hideRows = ready && renewalEdited;
   const rowsKey = JSON.stringify([next, hideRows]);
   if (renewalRowsKey !== rowsKey) {
