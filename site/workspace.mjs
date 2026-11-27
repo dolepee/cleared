@@ -9,7 +9,7 @@ import { createCompositionPacket, verifyCompositionRelease } from './composition
 import { quoteSourcePurchases, recoverSourcePurchases } from './source-purchase-plan.mjs';
 import { createCampaignProject, hashCampaignFile, planCampaignRevision, readCampaignProject, reviseCampaignProject } from './campaign-revisions.mjs';
 import { MAX_RELEASE_FILE_BYTES } from './limits.mjs';
-import { approvalKey, createApprovalJournal, purchaseScope } from './approval-journal.mjs';
+import { approvalKey, createApprovalJournal, followApprovalFinality, purchaseScope } from './approval-journal.mjs';
 import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-order.mjs';
 import { createRegistryActions } from './registry-actions.mjs';
 import { mountRegistrySetup } from './registry-setup-ui.mjs';
@@ -40,6 +40,7 @@ const localBriefText = byId('local-brief-text');
 const checkLocalBrief = byId('check-local-brief');
 let fundingReview;
 let fundingRevision = 0;
+let followedFundingId;
 let finishedOrder;
 let importedRenewalRequest;
 let localBriefAvailable = false;
@@ -207,7 +208,7 @@ async function getWallet(expected) {
   return { wallet: provider, account: expected || (accounts.includes(selected) ? selected : accounts[0]) };
 }
 
-async function withWalletAction(group, { description, subject, stillCurrent, relatedPurchaseKeys }, execute) {
+async function withWalletAction(group, { description, subject, stillCurrent, relatedPurchaseKeys, fundingMandateRevision }, execute) {
   let record;
   let stoppedBeforeSend = false;
   const checkCurrent = () => {
@@ -254,8 +255,21 @@ async function withWalletAction(group, { description, subject, stillCurrent, rel
   catch {
     throw new Error(`The approval was recorded. Keep transaction ${signed.txHash} for recovery.`);
   }
+  if (fundingMandateRevision === undefined) {
+    showRecoveries(group);
+    return resume(group, record);
+  }
+  const stillTracked = () => stillCurrent() && journal().read(record.key)?.id === record.id;
+  followedFundingId = record.id;
   showRecoveries(group);
-  return resume(group, record);
+  try {
+    return await resume(group, record, { stillTracked, mandateRevision: fundingMandateRevision });
+  } catch (error) {
+    if (stillTracked()) throw error;
+  } finally {
+    followedFundingId = undefined;
+    showRecoveries(group);
+  }
 }
 
 async function allowTerminalRetry(record, rejectedTxHash) {
@@ -800,6 +814,7 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
   }
   const outcome = await withWalletAction('campaign', {
     description: 'Fund mandate', subject: purchaseScope(brief), stillCurrent, relatedPurchaseKeys,
+    ...(current.renewal?.request && { fundingMandateRevision: states.mandateRevision }),
   }, (beforeApproval, beforeSend) => buyer.fundMandate({
     ...useWallet, ...fundingFields, brief, plan, redeemBy,
     beforeApproval: async (intent) => {
@@ -808,12 +823,15 @@ async function approveCampaignMandate({ current, fundingFields, stillCurrent, us
     },
     beforeSend, maxFundingFeeMicroCcd,
   }));
+  if (!stillCurrent()) return;
   if (outcome?.status === 'finalized') {
     if (states.mandate?.id === outcome.id && states.mandate.deployment === DEFAULT_DEPLOYMENT.id &&
         states.campaign === current && offerIds) {
       mandateOfferField.value = offerIds.join(', ');
     }
-    setNotice('campaign-status', `Mandate ${outcome.id} confirmed under Rights decision.`);
+    setNotice('campaign-status', currentFundedRenewal()
+      ? `Mandate ${outcome.id} confirmed. Download the funded renewal under Rights decision.`
+      : `Mandate ${outcome.id} confirmed under Rights decision.`);
   } else setNotice('campaign-status', 'Review the approval status under Rights decision.');
 }
 
@@ -852,15 +870,23 @@ function clearMandate() {
   updateFundedRenewalDownload();
 }
 
-async function showMandate(id, deployment) {
+function selectMandate(id, deployment) {
   clearMandate();
   const fields = byId('mandate-form').elements;
   fields.deployment.value = deployment.id;
   fields.mandateId.value = id;
+}
+
+async function showMandate(id, deployment) {
+  selectMandate(id, deployment);
   const revision = states.mandateRevision;
   const inspected = await buyerFor(deployment).inspectMandate(id);
   if (revision !== states.mandateRevision) return;
   if (!inspected) throw new Error('This contract has no finalized mandate with that ID.');
+  renderMandate(inspected, deployment);
+}
+
+function renderMandate(inspected, deployment) {
   const { mandate, isOpen, expired, authority } = inspected;
   states.mandate = mandate;
   const canRedeem = authority === 'current' && purchasesAvailable && deployment === PURCHASE_DEPLOYMENT;
@@ -1078,7 +1104,8 @@ function showRecoveries(group) {
     const button = document.createElement('button');
     button.className = 'button button-outline';
     button.type = 'button';
-    button.textContent = 'Check outcome';
+    button.disabled = Boolean(followedFundingId && followedFundingId === record.id);
+    button.textContent = button.disabled ? 'Checking automatically' : 'Check outcome';
     button.addEventListener('click', action(button, recoveryNotice(group), () => resume(group, record)));
     row.append(label, button);
     return row;
@@ -1098,17 +1125,43 @@ function showTransactionResult(notice, message, txHash, brandLink = false) {
   }
 }
 
-async function resume(group, record) {
+async function resume(group, record, follow) {
   const notice = recoveryNotice(group);
   const deploymentId = record.intent?.deployment ?? record.deployment;
   const deployment = selectDeployment(deploymentId);
   const readBuyer = buyerFor(deployment);
   const kind = record.intent?.kind ?? record.kind;
-  const outcome = record.intent
-    ? await readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash, repeated: record.repeated })
+  const readOutcome = () => record.intent
+    ? readBuyer.recoverApproval({ intent: record.intent, txHash: record.txHash, repeated: record.repeated })
     : kind === 'offer' || kind === 'mandate'
-      ? await readBuyer.recoverCreation({ txHash: record.txHash, kind })
-      : await readBuyer.checkTransaction({ txHash: record.txHash, entrypoint: kind });
+      ? readBuyer.recoverCreation({ txHash: record.txHash, kind })
+      : readBuyer.checkTransaction({ txHash: record.txHash, entrypoint: kind });
+  let outcome;
+  if (follow) {
+    const stillCurrent = () => follow.stillTracked() && follow.mandateRevision === states.mandateRevision;
+    if (!stillCurrent()) return;
+    showTransactionResult('campaign-status', 'Wallet approval recorded. Waiting for Concordium finality…', record.txHash);
+    let inspected;
+    outcome = await followApprovalFinality(async () => {
+      // Check the exact wallet hash while pending. Reconcile only when its status changes.
+      const transaction = await readBuyer.checkTransaction({
+        txHash: record.txHash, entrypoint: record.intent.entrypoint, intent: record.intent,
+      });
+      if (transaction.status === 'pending' || !stillCurrent()) return transaction;
+      const resolved = await readOutcome();
+      if (resolved.status !== 'finalized' || !stillCurrent()) return resolved;
+      inspected = await readBuyer.inspectMandate(resolved.id);
+      return inspected && inspected.authority !== 'unavailable' ? resolved : { status: 'pending' };
+    }, stillCurrent);
+    if (!outcome || !stillCurrent()) return;
+    if (outcome.status === 'finalized') {
+      selectMandate(outcome.id, deployment);
+      renderMandate(inspected, deployment);
+    }
+  } else {
+    outcome = await readOutcome();
+    if (followedFundingId && followedFundingId === record.id) return;
+  }
 
   const txHash = outcome.txHash ?? record.txHash;
   if (outcome.status === 'pending') {
@@ -1149,7 +1202,7 @@ async function resume(group, record) {
     else details('creator-details', [['Offer ID', outcome.id], ['Status', 'Finalized']]);
   } else if (kind === 'mandate') {
     if (deployment === DEFAULT_DEPLOYMENT) byId('fund-controls').hidden = true;
-    await showMandate(outcome.id, deployment);
+    if (!follow) await showMandate(outcome.id, deployment);
   } else if (states.mandate?.deployment === deploymentId && states.mandate.id === record.intent?.targetId) {
     await showMandate(record.intent.targetId, deployment);
   }

@@ -121,3 +121,16 @@ export function createApprovalJournal(storage) {
 
   return { read, reserve, allowTerminalRetry, attach, clear, list };
 }
+
+export async function followApprovalFinality(read, stillCurrent, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  for (const delay of [0, 2000, 3000, 5000, 8000, 12_000, 15_000]) {
+    if (delay) await wait(delay);
+    if (!stillCurrent()) return;
+    const outcome = await read().catch((error) => {
+      if (error?.code !== 'CHAIN_UNAVAILABLE' && stillCurrent()) throw error;
+    });
+    if (!stillCurrent()) return;
+    if (outcome && outcome.status !== 'pending') return outcome;
+  }
+  return { status: 'pending' };
+}
