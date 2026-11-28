@@ -3,9 +3,10 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
+import { AccountAddress, BlockHash, ContractAddress, Parameter, ReceiveName } from '@concordium/web-sdk';
 import cutoff from '../../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 import legacyCutoff from '../../examples/testnet-workspace-renewal/legacy-cutoff-record.json' with { type: 'json' };
-import { currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from '../hosted-replay.mjs';
+import { checkReplayPurchaseControls, currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from '../hosted-replay.mjs';
 
 const grant = {
   tx: '2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15',
@@ -20,6 +21,42 @@ const grant = {
   runStart: '2026-12-14', runEnd: '2026-12-21', territory: 'US',
 };
 const comparisonBlock = 'ed7b58d48653ebe6917d4933b8b1e324713944844d672fac31f65768890c4099';
+
+test('the recorded purchase controls change just one input against the same deployed contract and block', async () => {
+  const contract = ContractAddress.create(13103, 0);
+  const method = ReceiveName.fromString('cleared.redeem');
+  const rejected = (rejectReason) => ({
+    tag: 'failure', reason: { tag: 'RejectedReceive', rejectReason, contractAddress: contract, receiveName: method },
+  });
+  const expected = [
+    [grant.agent, '13000000000000001f00000000000000', { tag: 'success' }],
+    [grant.principal, '13000000000000001f00000000000000', rejected(-4)],
+    [grant.agent, '13000000000000001e00000000000000', rejected(-11)],
+  ];
+  let calls = 0;
+  const decision = { grant, comparisonBlock };
+  await checkReplayPurchaseControls(decision, '30', {
+    async invokeContract(request, block) {
+      const [invoker, parameter, result] = expected[calls++];
+      assert.equal(AccountAddress.toBase58(request.invoker), invoker);
+      assert.equal(Parameter.toHexString(request.parameter), parameter);
+      assert(ContractAddress.equals(request.contract, contract));
+      assert.equal(ReceiveName.toString(request.method), 'cleared.redeem');
+      assert.equal(BlockHash.toHexString(block), comparisonBlock);
+      return result;
+    },
+  });
+  assert.equal(calls, expected.length);
+
+  calls = 0;
+  await assert.rejects(checkReplayPurchaseControls(decision, '30', {
+    async invokeContract() {
+      const result = expected[calls++][2];
+      if (calls === 2) return { tag: 'failure', reason: { tag: 'OutOfEnergy' } };
+      return result;
+    },
+  }), /did not return the expected/);
+});
 
 test('the live badge link uses the exact Testnet buyer token', () => {
   assert.equal(currentTestnetBadgeUrl(grant.buyerTokenId),

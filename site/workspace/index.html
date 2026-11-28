@@ -73,6 +73,13 @@
                 <a class="text-link" id="agent-replay-funding" target="_blank" rel="noopener noreferrer" hidden>View finalized agency funding</a>
                 <a class="text-link" id="agent-replay-payment" target="_blank" rel="noopener noreferrer">View finalized payment</a>
               </div>
+              <div class="proof-territory" id="agent-replay-controls" hidden>
+                <h4>Could the agent make a different purchase?</h4>
+                <p id="agent-replay-controls-help">Simulate three calls on the deployed Testnet contract using finalized state before the recorded purchase. No wallet or payment is required.</p>
+                <button class="button button-outline" id="check-replay-controls" type="button" aria-describedby="agent-replay-controls-help">Test the purchase controls</button>
+                <p class="notice" id="agent-replay-controls-status" role="status"></p>
+                <dl class="records" id="agent-replay-controls-results" hidden></dl>
+              </div>
               <div id="agent-replay-evidence" hidden>
                 <div class="actions">
                   <button class="button button-primary" id="download-replay-evidence" type="button" aria-describedby="agent-replay-download-help">Download Testnet evidence ZIP</button>

@@ -19,7 +19,7 @@ import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
 import { normalizeRightsScope } from './rights-scope.mjs';
-import { currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
+import { checkReplayPurchaseControls, currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
 const buyer = createBuyerActions();
@@ -1381,6 +1381,8 @@ const replayEvidenceActions = byId('agent-replay-evidence');
 const replayEvidenceButton = byId('download-replay-evidence');
 const replayAgentCard = byId('agent-replay-agent-card');
 const replayBadge = byId('agent-replay-badge');
+const replayControlsPanel = byId('agent-replay-controls');
+const replayControlsButton = byId('check-replay-controls');
 let agentReplayVideoUrl;
 let agentReplayCardUrl;
 let verifiedAgentReplay;
@@ -1404,10 +1406,13 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   replayMedia.hidden = true;
   fundingLink.hidden = true;
   territoryCheck.hidden = true;
+  replayControlsPanel.hidden = true;
   replayEvidenceActions.hidden = true;
   byId('agent-replay-brand-details').hidden = true;
   cutoffPanel.hidden = true;
   setNotice('agent-replay-eu-status', '');
+  setNotice('agent-replay-controls-status');
+  byId('agent-replay-controls-results').hidden = true;
   setNotice('agent-replay-download-status', '');
   setNotice('agent-replay-status', 'Checking the funded mandate, offers and finalized grant on Concordium Testnet…');
   if (agentReplayVideoUrl) {
@@ -1497,6 +1502,8 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
       byId('agent-replay-control-status').href = cutoffRecord.eu.statusUrl;
       cutoffPanel.hidden = false;
       verifiedAgentReplay.evidence = { ...handoff, policy, cutoff: cutoffRecord };
+      verifiedAgentReplay.decision = decision.value;
+      replayControlsPanel.hidden = false;
       replayEvidenceActions.hidden = false;
     } else if (matches) {
       setNotice('agent-replay-brand-status', 'The MP4 and grant verified. The funding or recorded timeline needs another check.', true);
@@ -1521,6 +1528,29 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
   }
 }));
 agentReplayButton.disabled = false;
+
+replayControlsButton.addEventListener('click', action(replayControlsButton, 'agent-replay-controls-status', async () => {
+  const verified = verifiedAgentReplay;
+  if (!verified?.decision) return;
+  const { decision } = verified;
+  const { rejectedOfferId } = cutoffRecord.scheduledRun;
+  byId('agent-replay-controls-results').hidden = true;
+  setNotice('agent-replay-controls-status', 'Simulating the three purchases on Concordium Testnet…');
+  try {
+    await checkReplayPurchaseControls(decision, rejectedOfferId);
+  } catch {
+    if (verified === verifiedAgentReplay) setNotice('agent-replay-controls-status',
+      'Could not verify the three purchase decisions on Testnet. Try again shortly.', true);
+    return;
+  }
+  if (verified !== verifiedAgentReplay) return;
+  details('agent-replay-controls-results', [
+    [`Registered delegate · Offer ${decision.grant.offerId}`, 'Accepted in simulation'],
+    ['Agency account instead of registered delegate', 'Contract refused · NOT_AGENT'],
+    [`Registered delegate · Organic offer ${rejectedOfferId}`, 'Contract refused · TERMS_MISMATCH'],
+  ]);
+  setNotice('agent-replay-controls-status', 'The contract accepted only the approved purchase in simulation. No transaction was sent.');
+}));
 
 replayEvidenceButton.addEventListener('click', action(replayEvidenceButton, 'agent-replay-download-status', async () => {
   const verified = verifiedAgentReplay;
