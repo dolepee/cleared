@@ -6,6 +6,7 @@ import { TESTNET_GENESIS } from '../chain.mjs';
 import { checkFinishedRelease } from '../check-finished-release.mjs';
 import { prepareExistingRights, signFinishedExtension, verifyFinishedExtension } from '../existing-rights.mjs';
 import { PAID_EVIDENCE } from '../release-evidence.mjs';
+import { runFinishedMandate } from '../../scripts/exercise-finished-mandate.mjs';
 
 function signingKeys() {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -15,7 +16,7 @@ function signingKeys() {
   };
 }
 
-test('historical finished-release verification uses the purchase block after the creator rotates keys', async () => {
+test('historical finished-release verification uses the purchase block after the creator rotates keys', async (t) => {
   const original = signingKeys();
   const rotated = signingKeys();
   const address = AccountAddress.fromBuffer(new Uint8Array(32).fill(7));
@@ -84,4 +85,31 @@ test('historical finished-release verification uses the purchase block after the
   await assert.rejects(verifyFinishedExtension({ approval, scope,
     purchase: { ...proof, creator: AccountAddress.toBase58(AccountAddress.fromBuffer(new Uint8Array(32).fill(8))) },
   }, { client, mode: 'historical' }), { code: 'SCOPE_MISMATCH' });
+
+  await t.test('already-redeemed runner recovery forwards historical mode to its authorization callback', async () => {
+    reads.length = 0;
+    const job = { format: 'cleared.finished-purchase/1', policy: { mode: 'finished-file', ...input.config },
+      authorization: approval, cardBase64: Buffer.from(await input.card.arrayBuffer()).toString('base64'),
+      maxRedemptionFeeMicroCcd: '50000000' };
+    const outcome = await runFinishedMandate({ job, file, mandate: '19' }, {
+      client,
+      journal: { read: async () => null },
+      ops: {
+        selectedChain: async () => TESTNET_GENESIS,
+        read: async () => ({ record: { redeemedOffer: '31' }, snapshot: {} }),
+        recoverGrant: async () => ({ offerId: '31', tx: proof.tx, blockHash: proof.blockHash, feeMicroCcd: '0' }),
+      },
+      checkRelease: (input, options) => {
+        assert.equal(options.mode, 'historical');
+        return checkFinishedRelease(input, { ...options,
+          verify: async () => ({ evidence: PAID_EVIDENCE, proof }),
+          verifyAuthority: async () => ({ buyerTokenId: '123' }),
+        });
+      },
+    });
+    assert.equal(outcome.status, 'already_redeemed');
+    assert.equal(outcome.releaseVerified, true);
+    assert.equal(outcome.outputSha256, proof.assetHash);
+    assert.deepEqual(reads, [proof.blockHash]);
+  });
 });

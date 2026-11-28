@@ -56,7 +56,7 @@ function toCcd(amount) {
 }
 
 export async function runFinishedMandate({ job, file, mandate, deployment, execute = false, signerPath, maxFee, retry }, {
-  client = createReadClient(), now = Date.now, beforeSign, ...runner
+  client = createReadClient(), now = Date.now, beforeSign, checkRelease = checkFinishedRelease, ...runner
 } = {}) {
   const { policy, authorization, card, maxRedemptionFeeMicroCcd } = readFinishedPurchaseJob(job);
   const { placement, expected } = policy;
@@ -82,9 +82,9 @@ export async function runFinishedMandate({ job, file, mandate, deployment, execu
   });
   if (!['finalized', 'already_redeemed'].includes(outcome.status)) return outcome;
   try {
-    const result = await checkFinishedRelease({ file, tx: outcome.txHash, authorization, card, config: policy }, {
+    const result = await checkRelease({ file, tx: outcome.txHash, authorization, card, config: policy }, {
       mode: 'historical', verify: (input, options) => verifyEvidence(input, { ...options, client }),
-      verifyAuthorization: (input) => verifyFinishedExtension(input, { client }),
+      verifyAuthorization: (input, options) => verifyFinishedExtension(input, { ...options, client }),
       verifyAuthority: (input) => verifyFinishedReleaseAuthority(input, { client }),
     });
     return { ...outcome, releaseVerified: true, outputSha256: result.outputSha256, placement: result.placement,
