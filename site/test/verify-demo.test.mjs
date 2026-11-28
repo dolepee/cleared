@@ -32,9 +32,15 @@ test('the public read transport aborts an unreachable request', { timeout: 2000 
       options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true });
     });
   }, 20);
-  await assert.rejects(client.getConsensusStatus());
-  assert.equal(requests.length, 1);
-  assert.match(requests[0], /\/GetConsensusInfo$/);
+  // AbortSignal.timeout is unref'd; the mock has no socket to keep Node alive.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await assert.rejects(client.getConsensusStatus());
+    assert.equal(requests.length, 1);
+    assert.match(requests[0], /\/GetConsensusInfo$/);
+  } finally {
+    clearInterval(keepAlive);
+  }
 });
 
 async function recordedRun() {

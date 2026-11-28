@@ -51,7 +51,7 @@ export async function checkFinishedRelease({ file, tx, evidence, authorization, 
     proof.runEndMs === end.toString() && BigInt(proof.grantedAtMs) < start, 'SCOPE_MISMATCH',
   'The purchase must match the approved terms and exact placement window and finalize before it starts.');
   const [issuer, agent] = await Promise.all([
-    parseEvidenceAttachment(authorization).then((approval) => verifyAuthorization({ approval, scope, purchase: proof })),
+    parseEvidenceAttachment(authorization).then((approval) => verifyAuthorization({ approval, scope, purchase: proof }, { mode })),
     verifyAuthority({ grant: proof, card, expected: expected.agent }),
   ]);
   return {

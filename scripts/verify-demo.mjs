@@ -49,7 +49,7 @@ function verificationOperations(tx) {
     readGrant,
     decision: (input) => checkOfferDecision(input, { client, readGrant }),
     release: (input) => checkFinishedRelease(input, { mode: 'historical', readGrant,
-      verifyAuthorization: (input) => verifyFinishedExtension(input, { client }),
+      verifyAuthorization: (input, options) => verifyFinishedExtension(input, { ...options, client }),
       verifyAuthority: (input) => verifyFinishedReleaseAuthority(input, { client }),
     }),
     funding: (grant, txHash) => {

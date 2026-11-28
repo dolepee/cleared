@@ -177,7 +177,7 @@ Review the brand’s configured placement, choose the release ZIP and any separa
 
 ### Schedule a finished ad with an extended licence
 
-To review a finished-ad extension without publishing it, give the brand’s paid placement, the finalized purchase hash, the file, the signed extension and the pinned Agent Card to `scripts/check-release.mjs`. Use `--historical` to inspect a past placement. The purchase and agent are checked at settlement and the separate creator signature is checked against current finalized credentials. See the [worked example](examples/testnet-extension/README.md).
+To review a finished-ad extension without publishing it, give the brand’s paid placement, the finalized purchase hash, the file, the signed extension and the pinned Agent Card to `scripts/check-release.mjs`. Use `--historical` to inspect a past placement. The purchase and agent are checked at settlement. Historical verification checks the separate creator signature against the creator’s account keys in that finalized settlement block. A release check uses current finalized account keys. See the [worked example](examples/testnet-extension/README.md).
 
 For a new purchase, open **Campaign** with the exact MP4, paid placement policy from the brand, signed creator extension, and agency Agent Card. Check rights, supply the named delegate, and set separate licence and network fee limits. The funding quote and delegate fee reserve must fit the agency’s network fee limit. The mandate expires no later than the start of the extension. Download the verified renewal order and fund the mandate from the agency’s wallet.
 
