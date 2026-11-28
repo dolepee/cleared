@@ -1,6 +1,8 @@
-import { tokenAddressToBase58 } from '@concordium/web-sdk';
+import { AccountAddress, BlockHash, ContractAddress, Parameter, ReceiveName, tokenAddressToBase58 } from '@concordium/web-sdk';
 import { strToU8, zipSync } from 'fflate';
-import { TESTNET_REGISTRY } from './deployments.mjs';
+import { encodePurchaseCall } from './buyer.mjs';
+import { createReadClient } from './chain.mjs';
+import { TESTNET_REGISTRY, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 
 const day = (value) => Date.parse(`${value}T00:00:00Z`);
 
@@ -18,6 +20,42 @@ export function currentTestnetBadgeUrl(buyerTokenId) {
   const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
   const badge = tokenAddressToBase58({ contract: TESTNET_REGISTRY, id });
   return `https://agent-registry-mcp.concordium.com/v1/check-badge/${badge}?network=testnet`;
+}
+
+// These calls execute the deployed contract against the verified pre-purchase
+// block. No wallet is connected and the node discards all simulated writes.
+export async function checkReplayPurchaseControls({ grant, comparisonBlock }, rejectedOfferId, client = createReadClient()) {
+  const deployment = TRUSTED_DEPLOYMENTS.find(({ id }) => id === grant.deployment);
+  const mandateId = Number(grant.mandateId);
+  const paidOffer = Number(grant.offerId);
+  const wrongOffer = Number(rejectedOfferId);
+  const delegate = AccountAddress.fromBase58(grant.agent);
+  const principal = AccountAddress.fromBase58(grant.principal);
+  if (!deployment?.buyerAuthority || ![mandateId, paidOffer, wrongOffer].every(Number.isSafeInteger) ||
+      wrongOffer === paidOffer || AccountAddress.isAlias(principal, delegate)) {
+    throw new Error('This replay cannot compare distinct offers and accounts.');
+  }
+
+  const method = ReceiveName.fromString('cleared.redeem');
+  const block = BlockHash.fromHexString(comparisonBlock);
+  const simulate = (invoker, offerId) => client.invokeContract({
+    invoker, contract: deployment.contract, method,
+    parameter: Parameter.fromHexString(encodePurchaseCall('redeem', [mandateId, offerId])),
+  }, block);
+  const [approved, wrongCaller, wrongTerms] = await Promise.all([
+    simulate(delegate, paidOffer),
+    simulate(principal, paidOffer),
+    simulate(delegate, wrongOffer),
+  ]);
+  const rejectedWith = (result, code) => result.tag === 'failure' &&
+    result.reason?.tag === 'RejectedReceive' && result.reason.rejectReason === code &&
+    ContractAddress.equals(result.reason.contractAddress, deployment.contract) &&
+    ReceiveName.toString(result.reason.receiveName) === ReceiveName.toString(method);
+
+  // RedeemError::NotAgent and RedeemError::TermsMismatch in the deployed ABI.
+  if (approved.tag !== 'success' || !rejectedWith(wrongCaller, -4) || !rejectedWith(wrongTerms, -11)) {
+    throw new Error('The Testnet simulations did not return the expected purchase decisions.');
+  }
 }
 
 function crosses(slot, cutoff) {
