@@ -240,9 +240,14 @@ export async function verifyFinishedExtensionTerms({ approval, scope: input, ass
 export async function verifyFinishedExtension({ approval, scope: input, purchase }, options) {
   requireThat(purchase.creator === scope(input).creator, 'SCOPE_MISMATCH',
     'The finalized purchase names a different licensor than the brand expects.');
-  // Settlement does not timestamp the separate statement. Verify using current keys.
+  const historical = options?.mode === 'historical';
+  const block = historical ? purchase.blockHash : undefined;
+  requireThat(!historical || (typeof block === 'string' && /^[a-f0-9]{64}$/.test(block)),
+    'INVALID_PROOF', 'Historical signature verification requires the finalized purchase block.');
+  // The historical credential snapshot comes from the verified purchase.
+  // The separate statement remains off chain.
   return verifyFinishedExtensionTerms({ approval, scope: input, assetHash: purchase.assetHash,
-    termsDigest: purchase.termsDigest }, { client: options?.client });
+    termsDigest: purchase.termsDigest }, { client: options?.client, block });
 }
 
 export async function signComponentRights({ wallet, terms: input }, { client = createReadClient() } = {}) {

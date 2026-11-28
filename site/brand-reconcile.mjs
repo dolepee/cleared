@@ -93,7 +93,7 @@ export async function reconcileFinishedRenewal({ file, authorization, card, conf
   const result = await checkFinishedRelease({ file, tx, authorization, card, config }, {
     now,
     verify: (input, options) => verifyEvidence(input, { ...options, client }),
-    verifyAuthorization: (input) => verifyFinishedExtension(input, { client }),
+    verifyAuthorization: (input, options) => verifyFinishedExtension(input, { ...options, client }),
     verifyAuthority: (input) => verifyFinishedReleaseAuthority(input, { client }),
   });
   return { tx, ...result };

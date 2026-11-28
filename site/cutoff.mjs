@@ -31,10 +31,10 @@ function showCutoff() {
     explanation.textContent = `HTTP ${status}. The ${territory.toUpperCase()} placement was inside its original approved window.`;
   } else if (expired) {
     outcome.textContent = 'Release expired.';
-    explanation.textContent = 'HTTP 404. The US grant did not cover the EU placement, so its test URL stopped serving at cutoff.';
+    explanation.textContent = 'HTTP 404 in the recorded request after cutoff. The brand’s test publisher required an EU grant for this placement.';
   } else {
-    outcome.textContent = 'Same ad, same URL.';
-    explanation.textContent = `HTTP ${status}. The verified US grant kept the test release playable until ${formatDate.format(new Date(placement.endExclusive))} at 00:00 UTC.`;
+    outcome.textContent = 'US extension accepted.';
+    explanation.textContent = `HTTP ${status} in the recorded request after cutoff. The brand’s test publisher accepted the US extension through ${formatDate.format(new Date(placement.endExclusive))} at 00:00 UTC.`;
   }
 }
 
