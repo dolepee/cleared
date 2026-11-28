@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "check:sdk": "node scripts/check-sdk.mjs",
+    "verify:demo": "node scripts/verify-demo.mjs",
     "test:demo": "node --test demo/test/manifest.test.mjs demo/test/brief.test.mjs demo/test/startup.test.mjs",
     "build:site": "node scripts/build-site.mjs",
     "test:site": "node --test site/test/*.test.mjs"

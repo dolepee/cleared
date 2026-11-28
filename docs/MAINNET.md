@@ -22,6 +22,12 @@ CIS-8004 supplies the registered agency and creator agent authority checked at s
 
 The brand checks that its own agreement gives the named licensor the right to authorize the requested use. For source music, that includes rights to the composition and the specific recording where applicable. A rights claim escalates to the brand’s release operator and the named parties under their agreement. Preserve the grant, signatures and asset fingerprint so the parties can identify the release while the brand evaluates the claim. [U.S. Copyright Office guidance on audiovisual licensing](https://www.copyright.gov/music-modernization/educational-materials/musicians-income.pdf)
 
+## Publishing boundary
+
+The demonstrated publisher is controlled by the brand. It independently applies a verified licence to its own release URL. The US and EU examples represent requested licence territories. Visitor location is outside this check.
+
+Publishing the ad through Meta or TikTok requires the platform’s separate upload, campaign controls and creator authorization where applicable. Meta associates an uploaded video with a video ID, while TikTok Spark Ads require their own creator authorization. A production integration must coordinate those platform requirements with the acquired rights. [Meta video advertising](https://developers.facebook.com/docs/marketing-api/guides/lead-ads/create/v2.6/) · [TikTok authorization errors](https://ads.tiktok.com/resources/help/article/about-spark-ads-code-error-notifications-in-tiktok-ads-manager?lang=en)
+
 ## Settlement
 
 Cleared settles native CCD through a funded mandate. The agency approves one exact placement and cap, the delegate exercises it, and a single transaction pays the licensor and records the matching grant. This lets the brand recover the grant after a lost response and lets the principal recover unused escrow. An x402 checkout could support a future distribution channel, with the same mandate, licence evidence and replay guarantees required of its settlement path.

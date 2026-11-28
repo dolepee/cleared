@@ -1,6 +1,23 @@
 # Cleared
 
-Cleared lets an agency’s registered agent buy another approved window for an existing ad. The brand verifies the finished MP4 and the signed terms, then extends that same file at the same destination. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
+Cleared lets an agency’s registered agent buy a licence extension approved by the creator for an existing ad. The brand independently verifies the exact MP4, signed terms and finalized purchase against its own placement requirements. The Concordium contract checks both agents’ authority and the agency’s funded mandate before paying the creator and recording the scoped grant.
+
+## Verify the recorded campaign
+
+Open the [Testnet replay in your browser](https://cleared.dolepee.com/workspace/?replay=1#replay-testnet-decision) or run the independent checks from a clean checkout.
+
+```sh
+npm ci
+npm run verify:demo
+```
+
+The command checks the archived campaign against finalized Concordium Testnet data. It reports the funding, settlement, exact MP4 and signed permission, recorded offer decision, contract controls and EU refusal. It labels the browser and publisher timestamps as recorded operator observations. It requires network access to Concordium’s public node, and uses read-only queries over public evidence.
+
+The recorded producer brief separates a USD 20,000 media budget from a **0.80 test CCD licence cap**. The agency approved and funded **0.65 test CCD** for the matching offer. The delegate rejected a cheaper organic offer, paid the creator for the approved US paid-social window, and produced a grant the brand could independently recognize. Network fees are separate from the licence amount.
+
+All campaign participants and media in this example are controlled test fixtures. The publisher is controlled by the brand. It applies the acquired permission to its own release URL. Publishing through a social platform requires that platform’s separate authorization and campaign controls. See the [mainnet rollout plan](docs/MAINNET.md#publishing-boundary) for that boundary and the proposed customer pilot.
+
+## Inspect the result in the browser
 
 Select **Verify on Testnet** beside the cutoff monitor. The signed-out browser checks the two recorded offers at a finalized pre-settlement block, verifies the funding and settlement of mandate #19 on Concordium Testnet, and plays the verified synthetic MP4. Select **Check the grant for EU** to see the scope check refuse the same US grant. [Start verification](https://cleared.dolepee.com/workspace/?replay=1#replay-testnet-decision) · [Agency funding](https://ccdexplorer.io/testnet/transaction/c7ec35dc0edbbe71dc2f9931ba71131d198b678f86bcfabaece45c4d6481a6a4) · [Scheduled settlement](https://ccdexplorer.io/testnet/transaction/2ce7a7268141d104cf095b16ba8345337f70474cef65b774d63197d142a93d15)
 
