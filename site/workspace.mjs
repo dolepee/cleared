@@ -4,7 +4,7 @@ import { createFinalizedGrantReader } from './chain.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
 import { checkOfferDecision } from './offer-decision.mjs';
 import { prepareComponentRights, prepareExistingRights, signComponentRights, signExistingRights, signFinishedExtension } from './existing-rights.mjs';
-import { parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
+import { PAID_EVIDENCE, parseEvidenceAttachment, verifyEvidence } from './release-evidence.mjs';
 import { openCompositionPackage, packageAssembly, packageCompositionHandoff, packageCompositionRelease, packageRelease } from './release-package.mjs';
 import { createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
 import { quoteSourcePurchases, recoverSourcePurchases } from './source-purchase-plan.mjs';
@@ -15,7 +15,7 @@ import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-
 import { createRegistryActions } from './registry-actions.mjs';
 import { mountRegistrySetup } from './registry-setup-ui.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
-import { checkBadge } from './badge-gate.mjs';
+import { checkBadge, gateReleaseBadge } from './badge-gate.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
@@ -140,6 +140,12 @@ function decimalCcd(amount) {
 }
 
 function formatCcd(amount) { return `${decimalCcd(amount)} test CCD`; }
+
+function badgeStatus(badge) {
+  if (!badge) return 'Not checked';
+  if (badge.valid) return `Valid · ${badge.owner}`;
+  return `${badge.advisory ? 'Advisory' : 'Refused'} · ${badge.code ?? 'BADGE_INVALID'}`;
+}
 
 function download(blob, filename) {
   const link = document.createElement('a');
@@ -283,7 +289,12 @@ async function existingEvidence(input, tx, mode = 'release') {
   validateMedia(input.file);
   if (input.authorization && tx) throw new Error('Choose either a purchase transaction or a rights evidence file.');
   const evidence = await parseEvidenceAttachment(input.authorization);
-  return verifyEvidence({ ...input, tx, evidence }, { mode });
+  const result = await verifyEvidence({ ...input, tx, evidence }, { mode });
+  if (result?.evidence !== PAID_EVIDENCE) return result;
+  // The release form verifies a finalized purchase directly, so it applies the
+  // same fail-closed badge gate as the brand extension form.
+  const badge = await gateReleaseBadge(result.proof, { policy: mode === 'historical' ? 'advisory' : 'require' });
+  return { ...result, badge };
 }
 
 function listOffers(plan) {
@@ -1342,6 +1353,8 @@ async function verifyExtension(form, requestedWindow) {
   if (revision !== extensionRevision) return;
   const { placement, verification, outputSha256, issuerBlock } = result;
   const [purchase] = result.purchases;
+  const badge = result.badge ??
+    await gateReleaseBadge(verification.agent, { policy: mode === 'historical' ? 'advisory' : 'require' });
   details('extension-details', [
     ['Licensee', placement.licensee],
     ['Scope', `${placement.channel} · ${placement.territory}`],
@@ -1349,6 +1362,7 @@ async function verifyExtension(form, requestedWindow) {
     ['Creator agreement', verification.agreementRef],
     ['Licence paid', formatCcd(purchase.paidMicroCcd)],
     ['Agency delegate', `CIS-8004 #${verification.agent.buyerTokenId}`],
+    ['Verified by Concordium badge', badgeStatus(badge)],
     ['Agent Card SHA-256', verification.agent.cardSha256],
     ['MP4 SHA-256', outputSha256],
     ['Settlement block', verification.blockHash],
@@ -1661,6 +1675,7 @@ handleForm('release-form', 'release-status', async (form) => {
     ['Scope', `${input.channel} · ${input.territory}`], ['Run window', `${input.start} to ${input.endExclusive} (exclusive)`],
     ['Licence paid', proof.paidMicroCcd == null ? '0 test CCD · existing rights' : formatCcd(proof.paidMicroCcd)],
     ...(proof.buyerTokenId == null ? [] : [['Buyer at settlement', `CIS-8004 #${proof.buyerTokenId}`]]),
+    ...(result.badge ? [['Verified by Concordium badge', badgeStatus(result.badge)]] : []),
     ...(proof.contract ? [['Settlement contract', `Concordium testnet ${proof.contract.replace(',', '/')}`]] : []),
     ['Verification block', proof.blockHash],
     ['MP4 fingerprint', proof.assetHash],

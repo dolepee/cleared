@@ -2,7 +2,8 @@ import { zipSync, strToU8 } from 'fflate';
 import { sha256Hex } from './buyer.mjs';
 import { COMPOSITION_RELEASE_FORMAT, createCompositionPacket, verifyCompositionRelease } from './composition-release.mjs';
 import { COMPONENT_RIGHTS_FORMAT, PAID_COMPONENT_RIGHTS_FORMAT, readComponentPermission } from './existing-rights.mjs';
-import { RELEASE_NETWORK, RELEASE_PACKET_FORMAT, parseEvidenceAttachment, releaseProvenance, verifyEvidence } from './release-evidence.mjs';
+import { PAID_EVIDENCE, RELEASE_NETWORK, RELEASE_PACKET_FORMAT, parseEvidenceAttachment, releaseProvenance, verifyEvidence } from './release-evidence.mjs';
+import { gateReleaseBadge } from './badge-gate.mjs';
 import { checkReleaseWindow, ensure, normalizeRightsScope, plainObject, utcDay } from './rights-scope.mjs';
 
 // Match the supported assembly recipe's combined source and delivered cut limits.
@@ -59,6 +60,9 @@ export async function packageRelease(release, options) {
   }, options);
   ensure(verified?.proof.assetHash === release.proof.assetHash, 'INVALID_PROOF',
     'The rights evidence no longer confirms the file. Verify it again.');
+  // A paid release ZIP is a current-release export: re-apply the badge gate
+  // against the fresh proof rather than trusting the earlier record.
+  if (verified.evidence === PAID_EVIDENCE) await gateReleaseBadge(verified.proof);
   const receipt = {
     format: RELEASE_PACKET_FORMAT,
     network: RELEASE_NETWORK,

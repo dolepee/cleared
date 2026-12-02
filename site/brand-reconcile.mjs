@@ -64,7 +64,7 @@ async function finalizedBlockNear(time, { client, snapshot }) {
 }
 
 export async function reconcileFinishedRenewal({ file, authorization, card, config }, {
-  client = createReadClient(), deployment = PURCHASE_DEPLOYMENT, now,
+  client = createReadClient(), deployment = PURCHASE_DEPLOYMENT, now, verifyBadge, badgeOptions,
 } = {}) {
   const { placement, expected } = config ?? {};
   ensure(config?.mode === 'finished-file' && config.evidence === 'paid' && plainObject(placement) && plainObject(expected) &&
@@ -95,6 +95,7 @@ export async function reconcileFinishedRenewal({ file, authorization, card, conf
     verify: (input, options) => verifyEvidence(input, { ...options, client }),
     verifyAuthorization: (input, options) => verifyFinishedExtension(input, { ...options, client }),
     verifyAuthority: (input) => verifyFinishedReleaseAuthority(input, { client }),
+    verifyBadge, badgeOptions,
   });
   return { tx, ...result };
 }

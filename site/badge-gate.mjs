@@ -40,20 +40,24 @@ export async function checkBadge({ buyerTokenId, principal, fetchImpl = fetch, t
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response;
-  try {
-    response = await fetchImpl(url, { signal: controller.signal, headers: { accept: 'application/json' } });
-  } catch (error) {
-    ensure(false, 'BADGE_UNAVAILABLE', `The Concordium badge service could not be reached: ${error?.message ?? 'request failed'}.`);
-  } finally {
-    clearTimeout(timer);
-  }
-  ensure(response && response.ok, 'BADGE_UNAVAILABLE',
-    'The Concordium badge service did not return a successful answer.');
   let document;
   try {
-    document = await response.json();
-  } catch {
-    ensure(false, 'BADGE_UNAVAILABLE', 'The Concordium badge service returned a response that is not JSON.');
+    try {
+      response = await fetchImpl(url, { signal: controller.signal, headers: { accept: 'application/json' } });
+    } catch (error) {
+      ensure(false, 'BADGE_UNAVAILABLE', `The Concordium badge service could not be reached: ${error?.message ?? 'request failed'}.`);
+    }
+    ensure(response && response.ok, 'BADGE_UNAVAILABLE',
+      'The Concordium badge service did not return a successful answer.');
+    try {
+      // Headers can arrive while the body stalls. Keep the abort armed until
+      // the whole document has been consumed.
+      document = await response.json();
+    } catch {
+      ensure(false, 'BADGE_UNAVAILABLE', 'The Concordium badge service returned a response that is not JSON.');
+    }
+  } finally {
+    clearTimeout(timer);
   }
   ensure(describesBadge(document), 'BADGE_UNAVAILABLE',
     'The Concordium badge service returned an unexpected document.');
@@ -81,13 +85,20 @@ export async function checkBadge({ buyerTokenId, principal, fetchImpl = fetch, t
   };
 }
 
+// The gate a verified paid release calls. `proof` is the finalized grant, which
+// carries the agency principal and buyer agent token ID.
+export function gateReleaseBadge(proof, { policy = 'require', ...options } = {}) {
+  return verifyReleaseBadge({ principal: proof?.principal, buyerTokenId: proof?.buyerTokenId }, { policy, ...options });
+}
+
 // The gate the release path calls. A current release must present a valid
 // badge; a historical grant records the current answer without failing.
-export async function verifyReleaseBadge({ verification } = {}, { policy = 'require', ...options } = {}) {
+export async function verifyReleaseBadge({ verification, ...direct } = {}, { policy = 'require', ...options } = {}) {
   ensure(policy === 'require' || policy === 'advisory', 'BADGE_REQUEST', 'Choose require or advisory badge policy.');
-  ensure(verification && typeof verification === 'object' && !Array.isArray(verification), 'BADGE_REQUEST',
+  const verified = verification ?? direct;
+  ensure(verified && typeof verified === 'object' && !Array.isArray(verified), 'BADGE_REQUEST',
     'The verified grant must be an object.');
-  const agent = verification.agent && typeof verification.agent === 'object' ? verification.agent : verification;
+  const agent = verified.agent && typeof verified.agent === 'object' ? verified.agent : verified;
   ensure(typeof agent.principal === 'string' && typeof agent.buyerTokenId === 'string',
     'BADGE_REQUEST', 'The verified grant must name the agency principal and buyer agent token ID.');
   const input = { buyerTokenId: agent.buyerTokenId, principal: agent.principal };

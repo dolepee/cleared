@@ -3,10 +3,11 @@ import { PAID_EVIDENCE, SIGNED_EVIDENCE, parseEvidenceAttachment, verifyEvidence
 import { verifyFinishedExtension } from './existing-rights.mjs';
 import { ensure, normalizeRightsScope, plainObject, utcDay } from './rights-scope.mjs';
 import { verifyFinishedReleaseAuthority } from './finished-release-authority.mjs';
+import { verifyReleaseBadge } from './badge-gate.mjs';
 
 export async function checkFinishedRelease({ file, tx, evidence, authorization, card, config, requested }, {
   verify = verifyEvidence, verifyAuthorization = verifyFinishedExtension, verifyAuthority = verifyFinishedReleaseAuthority,
-  now, mode = 'release', readGrant,
+  verifyBadge = verifyReleaseBadge, now, mode = 'release', readGrant, badgeOptions,
 }) {
   const { placement, expected, evidence: evidenceKind } = config ?? {};
   const paid = evidenceKind === 'paid';
@@ -54,10 +55,18 @@ export async function checkFinishedRelease({ file, tx, evidence, authorization, 
     parseEvidenceAttachment(authorization).then((approval) => verifyAuthorization({ approval, scope, purchase: proof }, { mode })),
     verifyAuthority({ grant: proof, card, expected: expected.agent }),
   ]);
+  // A current release is refused unless Concordium reports a valid badge for
+  // the buyer agent that actually settled this grant. Historical checks keep
+  // the advisory answer in the replay rather than failing on current state.
+  const badge = mode === 'historical' ? undefined : await verifyBadge(
+    { principal: proof.principal, buyerTokenId: proof.buyerTokenId },
+    { policy: 'require', ...badgeOptions },
+  );
   return {
     file, outputSha256: proof.assetHash, placement: releasePlacement,
     purchases: [{ tx: proof.tx, termsDigest: proof.termsDigest, paidMicroCcd: proof.paidMicroCcd }],
     verification: { ...verification, agreementRef: issuer.agreementRef, termsDigest: proof.termsDigest, blockHash: proof.blockHash, agent },
+    badge,
     issuerBlock: issuer.blockHash, chainTimeMs: Math.max(proof.latestFinalizedTimeMs, issuer.blockTimeMs),
   };
 }

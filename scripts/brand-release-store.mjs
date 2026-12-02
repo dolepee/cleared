@@ -257,7 +257,7 @@ async function selectRenewal(plan, original, extensions, { tx, authorization, ca
 }
 
 export async function publishBrandRelease({ destination, package: path, video, audio, file, tx, evidence, authorization, card, policyVersion }, {
-  check = checkCompositionPackage, verify, verifyAuthorization, verifyAuthority, now = Date.now,
+  check = checkCompositionPackage, verify, verifyAuthorization, verifyAuthority, verifyBadge, badgeOptions, now = Date.now,
 } = {}) {
   const root = await brandRoot(destination);
   const config = await brandConfig(root);
@@ -275,7 +275,8 @@ export async function publishBrandRelease({ destination, package: path, video, a
     : { config, index: 0, previous: extensions[0], predecessor: original };
   const { bytes, outputSha256, placement, purchases, verification, issuerBlock, chainTimeMs } = finished
     ? await checkFinishedRelease({ file, tx, evidence, authorization, card, config: next.config }, {
-      verify, verifyAuthorization, verifyAuthority, now: now(), ...(plan && next.previous && { mode: 'historical' }),
+      verify, verifyAuthorization, verifyAuthority, verifyBadge, badgeOptions,
+      now: now(), ...(plan && next.previous && { mode: 'historical' }),
     })
     : await verifyComposition({ package: path, config, video, audio }, check);
   ensure(bytes.length > 0 && bytes.length <= MAX_RELEASE_FILE_BYTES && sha256(bytes) === outputSha256,

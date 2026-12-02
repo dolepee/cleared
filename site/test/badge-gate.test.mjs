@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { badgeUrl, checkBadge, checkBadgeAdvisory, verifyReleaseBadge } from '../badge-gate.mjs';
+import { badgeUrl, checkBadge, checkBadgeAdvisory, gateReleaseBadge, verifyReleaseBadge } from '../badge-gate.mjs';
+import { checkFinishedRelease } from '../check-finished-release.mjs';
+import { PAID_EVIDENCE } from '../release-evidence.mjs';
 
 const principal = '3sEfMd2vtYC3dMr3umw7d5geh1CKkBMHrd3yE1kuspdmXyusBn';
 const other = '4dxuzjaQ2EsKTocyfwxZrReNCrP5z5gtDHacfXnXERJ2zcjvJb';
@@ -77,4 +79,59 @@ test('advisory mode records an unreachable service instead of failing the grant'
   const result = await checkBadgeAdvisory({ buyerTokenId: '1389', principal }, { fetchImpl: stub(null, { status: 500 }).fetchImpl });
   assert.equal(result.valid, false);
   assert.equal(result.code, 'BADGE_UNAVAILABLE');
+});
+
+test('keeps the timeout armed while the badge response body stalls', async () => {
+  const fetchImpl = async (url, { signal }) => ({
+    ok: true,
+    json: () => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    }),
+  });
+  const started = Date.now();
+  await assert.rejects(checkBadge({ buyerTokenId: '1389', principal, fetchImpl, timeoutMs: 25 }),
+    { code: 'BADGE_UNAVAILABLE' });
+  assert.ok(Date.now() - started < 2000, 'the stalled body should abort near the timeout');
+});
+
+test('gates a finalized grant by its settlement principal and buyer token', async () => {
+  const proof = { principal, buyerTokenId: '1389' };
+  const ok = await gateReleaseBadge(proof, { fetchImpl: stub(document()).fetchImpl });
+  assert.equal(ok.valid, true);
+  await assert.rejects(gateReleaseBadge({ ...proof, buyerTokenId: null }, { fetchImpl: stub(document()).fetchImpl }),
+    { code: 'BADGE_REQUEST' });
+});
+
+test('the finished-ad release check gates on the finalized settlement badge', async () => {
+  const placement = { licensee: 'Brand', channel: 'paid-social', territory: 'US',
+    start: '2027-01-01', endExclusive: '2027-01-08' };
+  const termsDigest = 'ab'.repeat(32);
+  const config = { mode: 'finished-file', evidence: 'paid', placement,
+    expected: { creator: principal, agreementRef: 'Agreement', termsDigest,
+      agent: { principal, buyerTokenId: '1389', cardSha256: 'cd'.repeat(32) } } };
+  const proof = { tx: 'ef'.repeat(32), assetHash: '12'.repeat(32), termsDigest,
+    runStartMs: String(Date.parse('2027-01-01T00:00:00Z')), runEndMs: String(Date.parse('2027-01-08T00:00:00Z')),
+    grantedAtMs: String(Date.parse('2026-12-31T00:00:00Z')), paidMicroCcd: '1', principal, buyerTokenId: '1389',
+    blockHash: '34'.repeat(32), latestFinalizedTimeMs: Date.parse('2026-12-01T00:00:00Z') };
+  const input = { file: new Blob(['x']), tx: proof.tx, authorization: new Blob(['{}']), card: new Blob(['{}']), config };
+  const options = () => ({
+    now: Date.parse('2026-12-02T00:00:00Z'),
+    verify: async () => ({ proof, evidence: PAID_EVIDENCE }),
+    verifyAuthorization: async () => ({ agreementRef: 'Agreement', blockHash: '56'.repeat(32),
+      blockTimeMs: Date.parse('2026-11-01T00:00:00Z') }),
+    verifyAuthority: async () => ({ principal, buyerTokenId: '1389', cardSha256: 'cd'.repeat(32) }),
+  });
+  const seen = [];
+  const result = await checkFinishedRelease(input, { ...options(),
+    verifyBadge: async (grant) => { seen.push(grant); return { checked: true, valid: true, owner: principal }; } });
+  assert.deepEqual(seen, [{ principal, buyerTokenId: '1389' }]);
+  assert.equal(result.badge.valid, true);
+
+  const invalid = Object.assign(new Error('The badge service reports the badge as invalid.'), { code: 'BADGE_INVALID' });
+  await assert.rejects(checkFinishedRelease(input, { ...options(), verifyBadge: async () => { throw invalid; } }),
+    { code: 'BADGE_INVALID' });
+
+  const historical = await checkFinishedRelease(input, { ...options(), mode: 'historical',
+    verifyBadge: async () => assert.fail('A historical check must not gate on current badge state.') });
+  assert.equal(historical.badge, undefined);
 });
