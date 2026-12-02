@@ -73,6 +73,12 @@
                 <a class="text-link" id="agent-replay-funding" target="_blank" rel="noopener noreferrer" hidden>View finalized agency funding</a>
                 <a class="text-link" id="agent-replay-payment" target="_blank" rel="noopener noreferrer">View finalized payment</a>
               </div>
+              <div class="proof-territory" id="agent-replay-badge-gate" hidden>
+                <h4>Who is accountable for the agent</h4>
+                <p>The release gate asks Concordium’s registry service whether this agent still carries a valid Verified by Concordium badge. A current release is refused when it does not.</p>
+                <p class="notice" id="agent-replay-badge-status" role="status"></p>
+                <dl class="records" id="agent-replay-badge-details" hidden></dl>
+              </div>
               <div class="proof-territory" id="agent-replay-controls" hidden>
                 <h4>Could the agent make a different purchase?</h4>
                 <p id="agent-replay-controls-help">Simulate three calls on the deployed Testnet contract using finalized state before the recorded purchase. No wallet or payment is required.</p>

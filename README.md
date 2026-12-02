@@ -37,6 +37,16 @@ node scripts/check-release.mjs --file "$evidence/campaign.mp4" \
   --authorization "$evidence/extension-approval.json" --card "$evidence/agent-card.json" --historical
 ```
 
+## Badge gate
+
+A current release is refused unless the buyer agent still carries a valid Verified by Concordium badge. The contract can read the CIS-8004 registry's owner, status, wallet and card digest, but the registry exposes no badge field, so the gate runs in the release verifier and fails closed. An unreachable, malformed or non active answer refuses the release with `BADGE_UNAVAILABLE`, `BADGE_OWNER_MISMATCH` or `BADGE_INVALID`.
+
+Historical verification records the badge answer without failing, because Concordium's badge service reports current state and cannot attest the state at a past block.
+
+```sh
+node --test site/test/badge-gate.test.mjs
+```
+
 To verify from a clean checkout, use the [original finished-ad testnet example](examples/testnet-extension/README.md). See the [mainnet rollout plan](docs/MAINNET.md) for the operator, licensing, identity and fee responsibilities.
 
 ## Use Cleared from an MCP client

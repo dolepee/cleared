@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { parseEvidenceAttachment, verifyEvidence } from '../site/release-evidence.mjs';
 import { checkCompositionPackage, readReleaseConfig } from './check-composition-package.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
+import { verifyReleaseBadge } from '../site/badge-gate.mjs';
 
 async function checkPackage({ package: path, brief, video: videoPath, audio: audioPath }) {
   const config = await readReleaseConfig(brief);
@@ -26,6 +27,7 @@ async function checkExtension({ file, brief, tx, authorization, card, historical
   const result = await checkFinishedRelease({ file, tx, authorization, card, config }, {
     mode: historical ? 'historical' : 'release',
   });
+  const badge = await verifyReleaseBadge(result, { policy: historical ? 'advisory' : 'require' });
   console.log(JSON.stringify({
     status: historical ? 'historical' : 'verified',
     evidence: 'verified finished-ad extension',
@@ -33,6 +35,7 @@ async function checkExtension({ file, brief, tx, authorization, card, historical
     placement: result.placement,
     purchases: result.purchases,
     verification: result.verification,
+    badge,
     issuerBlock: result.issuerBlock,
   }));
 }

@@ -15,6 +15,7 @@ import { createRevisionWorkOrder, revisionAgencyAccount } from './revision-work-
 import { createRegistryActions } from './registry-actions.mjs';
 import { mountRegistrySetup } from './registry-setup-ui.mjs';
 import { checkFinishedRelease } from './check-finished-release.mjs';
+import { checkBadge } from './badge-gate.mjs';
 import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
@@ -1476,6 +1477,18 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
       replayBadge.href = badgeUrl;
       replayBadge.textContent = `Check current badge for agent #${buyerTokenId}`;
       replayBadge.hidden = false;
+      const gate = byId('agent-replay-badge-gate');
+      const gateStatus = byId('agent-replay-badge-status');
+      gate.hidden = false;
+      gateStatus.textContent = 'Checking the badge with Concordium’s registry service…';
+      try {
+        const badge = await checkBadge({ buyerTokenId, principal: verification.agent.principal });
+        gateStatus.textContent = `Badge gate passed. Agent #${buyerTokenId} carries a valid Verified by Concordium badge.`;
+        details('agent-replay-badge-details', [['Owner account', badge.owner], ['Badge service', badge.url]]);
+        byId('agent-replay-badge-details').hidden = false;
+      } catch (error) {
+        gateStatus.textContent = `Badge gate refused a current release: ${error.code ?? 'BADGE_UNAVAILABLE'} ${error.message ?? ''}`.trim();
+      }
     }
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);
     replayVideo.src = agentReplayVideoUrl;
