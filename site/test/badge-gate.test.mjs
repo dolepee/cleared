@@ -102,6 +102,16 @@ test('gates a finalized grant by its settlement principal and buyer token', asyn
     { code: 'BADGE_REQUEST' });
 });
 
+test('historical verification preserves legacy grants without a buyer token', async () => {
+  const result = await gateReleaseBadge({ principal, buyerTokenId: null }, {
+    policy: 'advisory',
+    fetchImpl: () => assert.fail('A legacy grant has no badge to resolve.'),
+  });
+  assert.equal(result.checked, false);
+  assert.equal(result.advisory, true);
+  assert.equal(result.code, 'BADGE_NOT_APPLICABLE');
+});
+
 test('the finished-ad release check gates on the finalized settlement badge', async () => {
   const placement = { licensee: 'Brand', channel: 'paid-social', territory: 'US',
     start: '2027-01-01', endExclusive: '2027-01-08' };
