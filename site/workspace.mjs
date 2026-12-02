@@ -1501,7 +1501,10 @@ agentReplayButton.addEventListener('click', action(agentReplayButton, 'agent-rep
         details('agent-replay-badge-details', [['Owner account', badge.owner], ['Badge service', badge.url]]);
         byId('agent-replay-badge-details').hidden = false;
       } catch (error) {
-        gateStatus.textContent = `Badge gate refused a current release: ${error.code ?? 'BADGE_UNAVAILABLE'} ${error.message ?? ''}`.trim();
+        const code = error?.code ?? 'BADGE_UNAVAILABLE';
+        gateStatus.textContent = code === 'BADGE_UNAVAILABLE'
+          ? 'Badge service unavailable. A current release would wait for verification.'
+          : `Badge gate refused a current release: ${code} ${error.message ?? ''}`.trim();
       }
     }
     agentReplayVideoUrl = URL.createObjectURL(brand.value.file);

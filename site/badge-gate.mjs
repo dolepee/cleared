@@ -100,7 +100,7 @@ export async function verifyReleaseBadge({ verification, ...direct } = {}, { pol
     'The verified grant must be an object.');
   const agent = verified.agent && typeof verified.agent === 'object' ? verified.agent : verified;
   const { buyerTokenId, principal } = agent;
-  if (policy === 'advisory' && buyerTokenId === null && typeof principal === 'string') {
+  if (policy === 'advisory' && buyerTokenId == null && typeof principal === 'string') {
     return { checked: false, valid: false, advisory: true, code: 'BADGE_NOT_APPLICABLE',
       message: 'This historical grant predates buyer agent registration.' };
   }
