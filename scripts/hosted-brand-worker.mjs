@@ -24,6 +24,30 @@ const notFound = () => new Response(null, { status: 404, headers: noStore });
 const methodNotAllowed = (allow) => new Response(null, { status: 405, headers: { ...noStore, Allow: allow } });
 const encoder = new TextEncoder();
 const campaignSetupPath = /^\/operator\/campaigns\/([^/]+)$/;
+const campaignResetPath = /^\/operator\/campaigns\/([^/]+)\/reset$/;
+const FAULT_COUNT_KEY = 'proof-badge-fault-count';
+
+// Proof only. A deployment that sets BRAND_PROOF_MODE=1 may inject a badge
+// verdict so the three release states can be reproduced at one URL without
+// changing the submitted agent's registry entry. Production ignores both vars.
+function proofBadgeFault(storage, spec) {
+  const [kind, limit] = spec.split(':');
+  const max = limit === undefined ? Infinity : Number(limit);
+  if (!['invalid', 'outage'].includes(kind) || Number.isNaN(max)) {
+    throw new Error('BRAND_BADGE_FAULT must be invalid, outage, or outage:N');
+  }
+  return async (input, options = {}) => {
+    if (kind === 'invalid') {
+      throw Object.assign(new Error('Proof fault: the badge service rejects this badge.'), { code: 'BADGE_INVALID' });
+    }
+    const seen = (await storage.get(FAULT_COUNT_KEY)) ?? 0;
+    if (seen < max) {
+      await storage.put(FAULT_COUNT_KEY, seen + 1);
+      throw Object.assign(new Error('Proof fault: the badge service is unavailable.'), { code: 'BADGE_UNAVAILABLE' });
+    }
+    return reconcileFinishedRenewal(input, options);
+  };
+}
 const campaignDeliveryPath = /^\/campaigns\/([^/]+)(\/|\/status|\/campaign\.mp4)?$/;
 const maxSetupBytes = 18 * 1024 * 1024;
 
@@ -144,13 +168,22 @@ export class BrandCampaign extends DurableObject {
     const testClocks = env.BRAND_CAMPAIGN_TEST_CLOCKS;
     const clocks = testClocks === undefined ? {} : JSON.parse(testClocks);
     const clock = Object.hasOwn(clocks, slug) ? clocks[slug] : null;
+    this.proofMode = env.BRAND_PROOF_MODE === '1';
+    const fault = this.proofMode && env.BRAND_BADGE_FAULT && env.BRAND_BADGE_FAULT !== 'none'
+      ? proofBadgeFault(ctx.storage, env.BRAND_BADGE_FAULT) : null;
     this.campaign = createHostedCampaign({ storage: ctx.storage, commit: env.BRAND_SOURCE_COMMIT, slug,
-      cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline, checkRenewal,
+      cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline,
+      ...(fault ? { checkRenewal: fault } : {}),
       checkAuthorization: (input) => verifyFinishedExtensionTerms(input, { client: readClient() }) });
   }
 
   async fetch(request) {
-    const setup = new URL(request.url).pathname === '/setup';
+    const path = new URL(request.url).pathname;
+    if (this.proofMode && path === '/reset') {
+      await this.ctx.storage.deleteAll();
+      return response({ campaign: this.ctx.id.name, reset: true }, 200);
+    }
+    const setup = path === '/setup';
     try {
       if (setup) {
         const campaign = this.ctx.id.name;
@@ -177,6 +210,15 @@ export default {
     if (url.pathname === '/brand-setup/' || url.pathname === '/brand-setup/app.js') {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       return url.pathname.endsWith('/app.js') ? setupScript() : setupPage();
+    }
+    if (env.BRAND_PROOF_MODE === '1') {
+      const reset = campaignResetPath.exec(url.pathname);
+      if (reset && CAMPAIGN_SLUG.test(reset[1])) {
+        if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return notFound();
+        if (request.method !== 'POST') return methodNotAllowed('POST');
+        if (await hasBody(request)) return response({ code: 'OPERATOR_BODY_UNSUPPORTED' }, 400);
+        return env.BRAND_CAMPAIGN.getByName(reset[1]).fetch(new Request('https://brand.internal/reset', { method: 'POST' }));
+      }
     }
     const setup = campaignSetupPath.exec(url.pathname);
     if (setup && CAMPAIGN_SLUG.test(setup[1])) {
