@@ -4,6 +4,7 @@ import baselinePolicy from '../examples/hosted-brand-reconcile/baseline-policy.j
 import baselineApproval from '../examples/hosted-brand-reconcile/baseline-approval.json' with { type: 'json' };
 import renewalPolicy from '../examples/hosted-brand-reconcile/extension-policy.json' with { type: 'json' };
 import renewalAuthorization from '../examples/hosted-brand-reconcile/extension-approval.json' with { type: 'json' };
+import { proofBadgeFault } from './proof-badge-fault.mjs';
 import { reconcileFinishedRenewal } from '../site/brand-reconcile.mjs';
 import { TESTNET_NODE } from '../site/chain.mjs';
 import { checkFinishedRelease } from '../site/check-finished-release.mjs';
@@ -25,101 +26,8 @@ const methodNotAllowed = (allow) => new Response(null, { status: 405, headers: {
 const encoder = new TextEncoder();
 const campaignSetupPath = /^\/operator\/campaigns\/([^/]+)$/;
 const campaignResetPath = /^\/operator\/campaigns\/([^/]+)\/reset$/;
-const FAULT_COUNT_KEY = 'proof-badge-fault-count';
-
-// Proof only. A deployment that sets BRAND_PROOF_MODE=1 may inject a badge
-// verdict so the three release states can be reproduced at one URL without
-// changing the submitted agent's registry entry. Production ignores both vars.
-function proofBadgeFault(storage, spec) {
-  const [kind, limit] = spec.split(':');
-  const max = limit === undefined ? Infinity : Number(limit);
-  if (!['invalid', 'outage'].includes(kind) || Number.isNaN(max)) {
-    throw new Error('BRAND_BADGE_FAULT must be invalid, outage, or outage:N');
-  }
-  return async (input, options = {}) => {
-    if (kind === 'invalid') {
-      throw Object.assign(new Error('Proof fault: the badge service rejects this badge.'), { code: 'BADGE_INVALID' });
-    }
-    const seen = (await storage.get(FAULT_COUNT_KEY)) ?? 0;
-    if (seen < max) {
-      await storage.put(FAULT_COUNT_KEY, seen + 1);
-      throw Object.assign(new Error('Proof fault: the badge service is unavailable.'), { code: 'BADGE_UNAVAILABLE' });
-    }
-    return reconcileFinishedRenewal(input, options);
-  };
-}
-const campaignDeliveryPath = /^\/campaigns\/([^/]+)(\/|\/status|\/campaign\.mp4)?$/;
-const maxSetupBytes = 18 * 1024 * 1024;
-
-function readClient() {
-  const { protocol, hostname, port } = new URL(TESTNET_NODE);
-  let requests = 0;
-  return new ConcordiumGRPCWebClient(`${protocol}//${hostname}`, Number(port), {
-    timeout: 10_000,
-    async fetch(input, init) {
-      if (++requests > 45) throw new Error('Testnet read budget exhausted');
-      const result = await fetch(input, init);
-      if (requests >= 45 || init?.signal?.aborted || ![502, 503, 504].includes(result.status)) return result;
-      await result.body?.cancel();
-      if (++requests > 45) throw new Error('Testnet read budget exhausted');
-      return fetch(input, init);
-    },
-  });
-}
-
-async function authorized(request, token) {
-  const supplied = request.headers.get('Authorization') ?? '';
-  if (!/^[a-f0-9]{64}$/.test(token ?? '') || !/^Bearer [a-f0-9]{64}$/.test(supplied)) return false;
-  const [actual, expected] = await Promise.all([supplied.slice(7), token].map((value) =>
-    crypto.subtle.digest('SHA-256', encoder.encode(value))));
-  return crypto.subtle.timingSafeEqual(actual, expected);
-}
-
-function slot(env) {
-  return env.BRAND_SLOT.get(env.BRAND_SLOT.idFromName('finished-ad'));
-}
-
-function checkBaseline(input, options) {
-  const client = readClient();
-  return checkFinishedRelease(input, { ...options, verify: (proof, scope) => verifyEvidence(proof, { ...scope, client }) });
-}
-
-const checkRenewal = (input, options) => reconcileFinishedRenewal(input, { ...options, client: readClient() });
-
-function requestError(error) {
-  const code = error?.code ?? 'BRAND_UNAVAILABLE';
-  if (code === 'RENEWAL_NOT_SETTLED') return response({ code }, 202);
-  if (['RENEWAL_CUTOFF_PASSED', 'BASELINE_NOT_INITIALIZED', 'RENEWAL_CONFLICT', 'BRAND_POLICY_CHANGED'].includes(code)) {
-    return response({ code }, 409);
-  }
-  if (code === 'SETUP_TOO_LARGE') return response({ code }, 413);
-  const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE', 'BADGE_UNAVAILABLE'].includes(code);
-  return response({ code }, unavailable ? 503 : 422);
-}
-
-async function setupForm(request) {
-  const type = request.headers.get('Content-Type') ?? '';
-  if (!request.body || !/^multipart\/form-data\s*;/i.test(type)) {
-    throw Object.assign(new Error('Expected campaign files.'), { code: 'INVALID_SETUP_FORM' });
-  }
-  const advertisedLength = Number(request.headers.get('Content-Length'));
-  let received = 0;
-  if (advertisedLength <= maxSetupBytes) {
-    const bounded = request.body.pipeThrough(new TransformStream({
-      transform(chunk, controller) {
-        received += chunk.byteLength;
-        if (received > maxSetupBytes) throw new Error('Campaign setup exceeds the upload limit.');
-        controller.enqueue(chunk);
-      },
-    }));
-    try {
-      return await new Response(bounded, { headers: { 'Content-Type': type } }).formData();
-    } catch (error) {
-      if (received <= maxSetupBytes) throw Object.assign(error, { code: 'INVALID_SETUP_FORM' });
-    }
-  }
-  throw Object.assign(new Error('Campaign setup exceeds the upload limit.'), { code: 'SETUP_TOO_LARGE' });
-}
+const campaignProofPath = /^\/operator\/campaigns\/([^/]+)\/proof$/;
+const PROOF_RESULT_KEY = 'proof-last-alarm';
 
 async function hasBody(request) {
   if (!request.body) return false;
@@ -169,11 +77,11 @@ export class BrandCampaign extends DurableObject {
     const clocks = testClocks === undefined ? {} : JSON.parse(testClocks);
     const clock = Object.hasOwn(clocks, slug) ? clocks[slug] : null;
     this.proofMode = env.BRAND_PROOF_MODE === '1';
-    const fault = this.proofMode && env.BRAND_BADGE_FAULT && env.BRAND_BADGE_FAULT !== 'none'
-      ? proofBadgeFault(ctx.storage, env.BRAND_BADGE_FAULT) : null;
+    const spec = this.proofMode ? env.BRAND_BADGE_FAULT : undefined;
+    const verifyBadge = spec && spec !== 'none' ? proofBadgeFault(ctx.storage, spec) : null;
     this.campaign = createHostedCampaign({ storage: ctx.storage, commit: env.BRAND_SOURCE_COMMIT, slug,
       cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline,
-      ...(fault ? { checkRenewal: fault } : {}),
+      checkRenewal: verifyBadge ? (input, options) => checkRenewal(input, { ...options, verifyBadge }) : checkRenewal,
       checkAuthorization: (input) => verifyFinishedExtensionTerms(input, { client: readClient() }) });
   }
 
@@ -182,6 +90,9 @@ export class BrandCampaign extends DurableObject {
     if (this.proofMode && path === '/reset') {
       await this.ctx.storage.deleteAll();
       return response({ campaign: this.ctx.id.name, reset: true }, 200);
+    }
+    if (this.proofMode && path === '/proof') {
+      return response({ campaign: this.ctx.id.name, last: (await this.ctx.storage.get(PROOF_RESULT_KEY)) ?? null }, 200);
     }
     const setup = path === '/setup';
     try {
@@ -197,9 +108,24 @@ export class BrandCampaign extends DurableObject {
   }
 
   async alarm() {
-    const result = await this.campaign.alarm();
-    if (result?.committed) console.log('Campaign renewal applied', { campaign: this.ctx.id.name, tx: result.tx });
-    else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
+    try {
+      const result = await this.campaign.alarm();
+      if (this.proofMode) {
+        await this.ctx.storage.put(PROOF_RESULT_KEY, {
+          at: new Date().toISOString(), state: result?.state ?? null, code: result?.code ?? null,
+          tx: result?.tx ?? null, committed: Boolean(result?.committed),
+        });
+      }
+      if (result?.committed) console.log('Campaign renewal applied', { campaign: this.ctx.id.name, tx: result.tx });
+      else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
+    } catch (error) {
+      if (!this.proofMode) throw error;
+      // A terminal refusal must be readable rather than retried forever.
+      await this.ctx.storage.put(PROOF_RESULT_KEY, {
+        at: new Date().toISOString(), state: 'refused', code: error?.code ?? 'ALARM_FAILED',
+        message: error?.message ?? null, committed: false,
+      });
+    }
   }
 }
 
@@ -213,11 +139,16 @@ export default {
     }
     if (env.BRAND_PROOF_MODE === '1') {
       const reset = campaignResetPath.exec(url.pathname);
-      if (reset && CAMPAIGN_SLUG.test(reset[1])) {
+      const proof = campaignProofPath.exec(url.pathname);
+      const target = reset ?? proof;
+      if (target && CAMPAIGN_SLUG.test(target[1])) {
         if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return notFound();
-        if (request.method !== 'POST') return methodNotAllowed('POST');
-        if (await hasBody(request)) return response({ code: 'OPERATOR_BODY_UNSUPPORTED' }, 400);
-        return env.BRAND_CAMPAIGN.getByName(reset[1]).fetch(new Request('https://brand.internal/reset', { method: 'POST' }));
+        if (reset ? request.method !== 'POST' : request.method !== 'GET') {
+          return methodNotAllowed(reset ? 'POST' : 'GET');
+        }
+        if (reset && await hasBody(request)) return response({ code: 'OPERATOR_BODY_UNSUPPORTED' }, 400);
+        return env.BRAND_CAMPAIGN.getByName(target[1]).fetch(new Request(`https://brand.internal${reset ? '/reset' : '/proof'}`,
+          { method: request.method }));
       }
     }
     const setup = campaignSetupPath.exec(url.pathname);
