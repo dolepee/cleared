@@ -28,6 +28,78 @@ const campaignSetupPath = /^\/operator\/campaigns\/([^/]+)$/;
 const campaignResetPath = /^\/operator\/campaigns\/([^/]+)\/reset$/;
 const campaignProofPath = /^\/operator\/campaigns\/([^/]+)\/proof$/;
 const PROOF_RESULT_KEY = 'proof-last-alarm';
+const campaignDeliveryPath = /^\/campaigns\/([^/]+)(\/|\/status|\/campaign\.mp4)?$/;
+const maxSetupBytes = 18 * 1024 * 1024;
+
+function readClient() {
+  const { protocol, hostname, port } = new URL(TESTNET_NODE);
+  let requests = 0;
+  return new ConcordiumGRPCWebClient(`${protocol}//${hostname}`, Number(port), {
+    timeout: 10_000,
+    async fetch(input, init) {
+      if (++requests > 45) throw new Error('Testnet read budget exhausted');
+      const result = await fetch(input, init);
+      if (requests >= 45 || init?.signal?.aborted || ![502, 503, 504].includes(result.status)) return result;
+      await result.body?.cancel();
+      if (++requests > 45) throw new Error('Testnet read budget exhausted');
+      return fetch(input, init);
+    },
+  });
+}
+
+async function authorized(request, token) {
+  const supplied = request.headers.get('Authorization') ?? '';
+  if (!/^[a-f0-9]{64}$/.test(token ?? '') || !/^Bearer [a-f0-9]{64}$/.test(supplied)) return false;
+  const [actual, expected] = await Promise.all([supplied.slice(7), token].map((value) =>
+    crypto.subtle.digest('SHA-256', encoder.encode(value))));
+  return crypto.subtle.timingSafeEqual(actual, expected);
+}
+
+function slot(env) {
+  return env.BRAND_SLOT.get(env.BRAND_SLOT.idFromName('finished-ad'));
+}
+
+function checkBaseline(input, options) {
+  const client = readClient();
+  return checkFinishedRelease(input, { ...options, verify: (proof, scope) => verifyEvidence(proof, { ...scope, client }) });
+}
+
+const checkRenewal = (input, options) => reconcileFinishedRenewal(input, { ...options, client: readClient() });
+
+function requestError(error) {
+  const code = error?.code ?? 'BRAND_UNAVAILABLE';
+  if (code === 'RENEWAL_NOT_SETTLED') return response({ code }, 202);
+  if (['RENEWAL_CUTOFF_PASSED', 'BASELINE_NOT_INITIALIZED', 'RENEWAL_CONFLICT', 'BRAND_POLICY_CHANGED'].includes(code)) {
+    return response({ code }, 409);
+  }
+  if (code === 'SETUP_TOO_LARGE') return response({ code }, 413);
+  const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE', 'BADGE_UNAVAILABLE'].includes(code);
+  return response({ code }, unavailable ? 503 : 422);
+}
+
+async function setupForm(request) {
+  const type = request.headers.get('Content-Type') ?? '';
+  if (!request.body || !/^multipart\/form-data\s*;/i.test(type)) {
+    throw Object.assign(new Error('Expected campaign files.'), { code: 'INVALID_SETUP_FORM' });
+  }
+  const advertisedLength = Number(request.headers.get('Content-Length'));
+  let received = 0;
+  if (advertisedLength <= maxSetupBytes) {
+    const bounded = request.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        if (received > maxSetupBytes) throw new Error('Campaign setup exceeds the upload limit.');
+        controller.enqueue(chunk);
+      },
+    }));
+    try {
+      return await new Response(bounded, { headers: { 'Content-Type': type } }).formData();
+    } catch (error) {
+      if (received <= maxSetupBytes) throw Object.assign(error, { code: 'INVALID_SETUP_FORM' });
+    }
+  }
+  throw Object.assign(new Error('Campaign setup exceeds the upload limit.'), { code: 'SETUP_TOO_LARGE' });
+}
 
 async function hasBody(request) {
   if (!request.body) return false;
@@ -120,7 +192,6 @@ export class BrandCampaign extends DurableObject {
       else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
     } catch (error) {
       if (!this.proofMode) throw error;
-      // A terminal refusal must be readable rather than retried forever.
       await this.ctx.storage.put(PROOF_RESULT_KEY, {
         at: new Date().toISOString(), state: 'refused', code: error?.code ?? 'ALARM_FAILED',
         message: error?.message ?? null, committed: false,

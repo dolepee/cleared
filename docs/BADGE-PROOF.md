@@ -79,10 +79,13 @@ campaign cutoff.
 ## Commands
 
 Build from the commit that contains this harness, and point `BRAND_SOURCE_COMMIT` at the
-commit you are demonstrating. Those are usually different commits.
+commit you are demonstrating. Those are usually different commits. Fetch the harness by its
+pull request ref so the checkout works in a fresh clone, and record `git rev-parse HEAD` in
+the proof log.
 
 ```sh
-git checkout saint/badge-proof
+git fetch origin pull/64/head:badge-proof
+git checkout badge-proof
 npm ci
 cp wrangler.brand-reconcile.jsonc wrangler.badge-proof.jsonc
 # set name to cleared-badge-proof and paste the vars block above
