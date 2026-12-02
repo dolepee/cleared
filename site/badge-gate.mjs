@@ -25,6 +25,8 @@ export function badgeUrl(buyerTokenId, { network = 'testnet', endpoint = DEFAULT
   const bytes = new Uint8Array(8);
   new DataView(bytes.buffer).setBigUint64(0, token, true);
   const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  ensure(network === 'testnet', 'BADGE_REQUEST',
+    'Only the Testnet badge registry is configured. A mainnet release needs a mainnet registry address first.');
   const address = tokenAddressToBase58({ contract: TESTNET_REGISTRY, id });
   return `${endpoint}/${address}?network=${network}`;
 }
@@ -45,7 +47,9 @@ export async function checkBadge({ buyerTokenId, principal, fetchImpl = fetch, t
     try {
       response = await fetchImpl(url, { signal: controller.signal, headers: { accept: 'application/json' } });
     } catch (error) {
-      ensure(false, 'BADGE_UNAVAILABLE', `The Concordium badge service could not be reached: ${error?.message ?? 'request failed'}.`);
+      ensure(false, 'BADGE_UNAVAILABLE', error?.name === 'AbortError'
+        ? `The Concordium badge service timed out after ${timeoutMs} ms.`
+        : `The Concordium badge service could not be reached: ${error?.message ?? 'request failed'}.`);
     }
     ensure(response && response.ok, 'BADGE_UNAVAILABLE',
       'The Concordium badge service did not return a successful answer.');
@@ -54,7 +58,9 @@ export async function checkBadge({ buyerTokenId, principal, fetchImpl = fetch, t
       // the whole document has been consumed.
       document = await response.json();
     } catch {
-      ensure(false, 'BADGE_UNAVAILABLE', 'The Concordium badge service returned a response that is not JSON.');
+      ensure(false, 'BADGE_UNAVAILABLE', controller.signal.aborted
+        ? `The Concordium badge service timed out after ${timeoutMs} ms while sending the badge.`
+        : 'The Concordium badge service returned a response that is not JSON.');
     }
   } finally {
     clearTimeout(timer);
@@ -69,6 +75,8 @@ export async function checkBadge({ buyerTokenId, principal, fetchImpl = fetch, t
     catch { return false; }
   })();
 
+  ensure(checks.on_chain_agent_found !== false && document.on_chain && typeof owner === 'string',
+    'BADGE_UNREGISTERED', 'The badge service has no registry entry for this agent.');
   ensure(ownerMatches, 'BADGE_OWNER_MISMATCH',
     'The badge service reports an owner account that is not the agency principal.');
   ensure(checks.status_active === true, 'BADGE_INVALID', 'The agent’s registry status is not active.');
@@ -107,6 +115,10 @@ export async function verifyReleaseBadge({ verification, ...direct } = {}, { pol
   ensure(typeof principal === 'string' && typeof buyerTokenId === 'string',
     'BADGE_REQUEST', 'The verified grant must name the agency principal and buyer agent token ID.');
   const input = { buyerTokenId, principal };
+  if (policy === 'require') {
+    ensure(options.endpoint === undefined && options.network === undefined, 'BADGE_REQUEST',
+      'A current release always asks Concordium’s fixed badge service. Overrides are only allowed in advisory mode.');
+  }
   return policy === 'advisory' ? checkBadgeAdvisory(input, options) : checkBadge({ ...input, ...options });
 }
 

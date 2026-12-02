@@ -146,3 +146,32 @@ test('the finished-ad release check gates on the finalized settlement badge', as
     verifyBadge: async () => assert.fail('A historical check must not gate on current badge state.') });
   assert.equal(historical.badge, undefined);
 });
+
+test('reports an unregistered agent separately from an owner mismatch', async () => {
+  const missing = document();
+  missing.checks.on_chain_agent_found = false;
+  delete missing.on_chain;
+  await assert.rejects(checkBadge({ buyerTokenId: '1389', principal, fetchImpl: stub(missing).fetchImpl }),
+    { code: 'BADGE_UNREGISTERED' });
+  await assert.rejects(checkBadge({ buyerTokenId: '1389', principal, fetchImpl: stub(document({ owner: other })).fetchImpl }),
+    { code: 'BADGE_OWNER_MISMATCH' });
+});
+
+test('a timeout is reported as a timeout, not as a malformed answer', async () => {
+  const aborting = async () => { const error = new Error('aborted'); error.name = 'AbortError'; throw error; };
+  await assert.rejects(checkBadge({ buyerTokenId: '1389', principal, fetchImpl: aborting, timeoutMs: 25 }),
+    { code: 'BADGE_UNAVAILABLE', message: /timed out after 25 ms/ });
+});
+
+test('refuses a mainnet badge lookup until a mainnet registry address exists', () => {
+  assert.throws(() => badgeUrl('1389', { network: 'mainnet' }), { code: 'BADGE_REQUEST' });
+});
+
+test('a current release cannot be pointed at another badge service', async () => {
+  const verification = { agent: { principal, buyerTokenId: '1389' } };
+  await assert.rejects(verifyReleaseBadge({ verification }, { policy: 'require', endpoint: 'https://example.test/check' }),
+    { code: 'BADGE_REQUEST' });
+  const advisory = await verifyReleaseBadge({ verification }, { policy: 'advisory', endpoint: 'https://example.test/check',
+    fetchImpl: stub(document()).fetchImpl });
+  assert.equal(advisory.valid, true);
+});
