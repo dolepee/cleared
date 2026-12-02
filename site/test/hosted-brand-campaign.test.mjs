@@ -154,7 +154,7 @@ test('a new hosted campaign persists its verified baseline and applies one grant
   assert.equal((await request(restarted, '/campaign.mp4')).status, 404);
 });
 
-for (const code of ['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH', 'SCOPE_MISMATCH']) {
+for (const code of ['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH', 'SCOPE_MISMATCH', 'BADGE_UNAVAILABLE']) {
   test(`a campaign with ${code} retains its original schedule and closes at cutoff`, async () => {
     const { app, storage, setProof, setTime } = createTestCampaign();
     await app.setup(form());
@@ -197,6 +197,32 @@ test('a transient Concordium failure retries in 30 seconds without releasing the
   });
   assert.equal(storage.nextAlarm(), cutoff - 10_000);
   assert.deepEqual(storage.dump(), baseline);
+});
+
+test('a paid renewal retries a badge outage and serves the same file once the badge is available', async () => {
+  const { app, storage, setProof, setTime } = createTestCampaign();
+  setTime(cutoff - 180_000);
+  await app.setup(form());
+  const before = await request(app, '/campaign.mp4');
+  assert.equal(before.status, 200);
+  const baseline = storage.dump();
+  const firstCheck = storage.nextAlarm();
+  setTime(firstCheck);
+  setProof(Object.assign(new Error('Badge service unavailable'), { code: 'BADGE_UNAVAILABLE' }));
+  assert.deepEqual(await storage.fireAlarm(app), {
+    state: 'pending', code: 'BADGE_UNAVAILABLE', tx: null, committed: false,
+  });
+  assert.equal(storage.nextAlarm(), firstCheck + 30_000);
+  assert.deepEqual(storage.dump(), baseline);
+
+  setTime(storage.nextAlarm());
+  setProof(renewalProof);
+  assert.deepEqual(await storage.fireAlarm(app), { state: 'renewal', tx, committed: true });
+  setTime(cutoff);
+  const after = await request(app, '/campaign.mp4');
+  assert.equal(after.status, 200);
+  assert.equal(after.headers.get('ETag'), before.headers.get('ETag'));
+  assert.equal(hash(new Uint8Array(await after.arrayBuffer())), assetHash);
 });
 
 test('invalid setup cannot publish a file or start an alarm', async () => {

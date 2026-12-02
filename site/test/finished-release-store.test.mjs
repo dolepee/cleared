@@ -150,10 +150,15 @@ function finalizedPurchase(placement, tx) {
   } };
 }
 
+// The badge service is external; these tests exercise the release verifier
+// with a stub that reports the fixture's own badge as current.
+const badgeOk = async () => ({ checked: true, valid: true, owner: display(principal) });
+
 function verificationWith(client) {
   return {
     now: () => now,
     verify: (request, options) => verifyEvidence(request, { ...options, client }),
+    verifyBadge: badgeOk,
   };
 }
 
@@ -217,7 +222,7 @@ test('brand reconciles a finalized signed renewal by agency and exact scope with
     },
   };
 
-  const recover = (overrides = {}) => reconcileFinishedRenewal({ ...config, ...overrides }, { client, now });
+  const recover = (overrides = {}) => reconcileFinishedRenewal({ ...config, ...overrides }, { client, now, verifyBadge: badgeOk });
   await assert.rejects(recover({ authorization: undefined }), { code: 'MISSING_RELEASE_EVIDENCE' });
   await assert.rejects(recover(), { code: 'RENEWAL_NOT_SETTLED' });
   indexed = open = true;

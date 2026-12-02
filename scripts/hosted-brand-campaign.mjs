@@ -15,7 +15,7 @@ const chunkBytes = 64 * 1024;
 const storageBatch = 64;
 const firstCheckMs = 20_000;
 const checkIntervalMs = 5 * 60_000;
-const chainRetryIntervalMs = 30_000;
+const dependencyRetryIntervalMs = 30_000;
 const finalReviewWindowMs = 2 * 60_000;
 const setupKey = 'campaign-setup';
 const cardKey = 'campaign-card';
@@ -25,7 +25,7 @@ const assetKey = (index) => `campaign-asset/${index}`;
 const unsigned64 = /^(0|[1-9]\d{0,19})$/;
 const hex = /^[a-f0-9]{64}$/;
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const retryableProofErrors = new Set(['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH', 'CHAIN_UNAVAILABLE',
+const retryableProofErrors = new Set(['RENEWAL_NOT_SETTLED', 'RENEWAL_MANDATE_MISMATCH',
   'AGENT_AUTHORITY_MISMATCH', 'AGENT_CARD_MISMATCH', 'AGENT_CARD_UNANCHORED', 'SCOPE_MISMATCH', 'INVALID_SIGNATURE',
   'INVALID_RENEWAL_PROOF']);
 
@@ -157,13 +157,14 @@ export function createHostedCampaign({ storage, commit, slug, cutover = null, cl
       return await storedBrand(setup).reconcile();
     } catch (error) {
       if (error?.code === 'RENEWAL_CUTOFF_PASSED') return { state: 'closed', committed: false, tx: null };
-      if (!retryableProofErrors.has(error?.code)) throw error;
+      const dependencyUnavailable = error?.code === 'CHAIN_UNAVAILABLE' || error?.code === 'BADGE_UNAVAILABLE';
+      if (!dependencyUnavailable && !retryableProofErrors.has(error?.code)) throw error;
       const checkedAt = now();
       const cutoff = deadline(setup.originalEnd);
       if (checkedAt < cutoff) {
         const finalReviewStarts = cutoff - finalReviewWindowMs;
-        const nextCheck = error.code === 'CHAIN_UNAVAILABLE' || checkedAt >= finalReviewStarts
-          ? checkedAt + chainRetryIntervalMs : Math.min(checkedAt + checkIntervalMs, finalReviewStarts);
+        const nextCheck = dependencyUnavailable || checkedAt >= finalReviewStarts
+          ? checkedAt + dependencyRetryIntervalMs : Math.min(checkedAt + checkIntervalMs, finalReviewStarts);
         await storage.setAlarm(Math.min(nextCheck, cutoff));
       }
       return { state: 'pending', code: error.code, committed: false, tx: null };

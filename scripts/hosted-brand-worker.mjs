@@ -69,7 +69,7 @@ function requestError(error) {
     return response({ code }, 409);
   }
   if (code === 'SETUP_TOO_LARGE') return response({ code }, 413);
-  const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE'].includes(code);
+  const unavailable = ['CHAIN_UNAVAILABLE', 'MISSING_BRAND_FILE', 'BRAND_UNAVAILABLE', 'BADGE_UNAVAILABLE'].includes(code);
   return response({ code }, unavailable ? 503 : 422);
 }
 
