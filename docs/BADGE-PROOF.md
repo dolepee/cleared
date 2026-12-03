@@ -56,7 +56,13 @@ Campaign fixtures come from `examples/testnet-workspace-renewal/`:
   `5f0ce706...` value above. There is no separate copy under `examples/`.
 
 The original placement and its signed approval are entered in the setup form; the form
-builds the baseline policy from those fields.
+builds the baseline policy from those fields. That signed original approval
+(`baselineApproval`) is required and is **not** in this repository for this campaign:
+`examples/testnet-extension/baseline-approval.json` signs a different file, creator and
+window, so it cannot verify here. Run this trial from a machine that holds the original
+approval for the campaign, or point the fixtures at the campaign whose approval is
+shipped. Without it the form stops before a campaign exists, which is why this trial is
+parked rather than reproducible from a fresh clone.
 
 ## Configuration
 
