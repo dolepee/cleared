@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { badgeUrl, checkBadge, checkBadgeAdvisory, gateReleaseBadge, verifyReleaseBadge } from '../badge-gate.mjs';
 import { checkFinishedRelease } from '../check-finished-release.mjs';
@@ -37,6 +38,14 @@ test('accepts a valid badge and asks Concordium’s own service', async () => {
   assert.equal(calls.length, 1);
   assert.match(calls[0], /^https:\/\/agent-registry-mcp\.concordium\.com\/v1\/check-badge\/[1-9A-HJ-NP-Za-km-z]+\?network=testnet$/);
   assert.equal(calls[0], badgeUrl('1389'));
+});
+
+test('the deployed browser policy permits the official badge lookup path', async () => {
+  const headers = await readFile(new URL('../_headers', import.meta.url), 'utf8');
+  const connectSources = headers.match(/\bconnect-src ([^;]+)/)?.[1].split(/\s+/) ?? [];
+  const lookup = new URL(badgeUrl('1389'));
+  const lookupPrefix = lookup.href.slice(0, lookup.href.lastIndexOf('/') + 1);
+  assert.ok(connectSources.includes(lookupPrefix), `connect-src must allow ${lookupPrefix}`);
 });
 
 test('refuses an invalid badge, a suspended agent, a missing badge or a malformed extension', async () => {

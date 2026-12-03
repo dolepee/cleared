@@ -2,4 +2,4 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=()
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; media-src 'self' blob:; connect-src 'self' https://grpc.testnet.concordium.com:20000 https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; media-src 'self' blob:; connect-src 'self' https://grpc.testnet.concordium.com:20000 https://cleared-brand-reconcile-test-auto.qdworld001.workers.dev https://agent-registry-mcp.concordium.com/v1/check-badge/; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'
