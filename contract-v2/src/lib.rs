@@ -450,7 +450,10 @@ fn create_offer_with_permit(
     if push_offer(state, param.terms, param.price, param.expiry).is_none() {
         return Err(CreateOfferWithPermitError::IdExhausted);
     }
-    let _ = state.consumed_permits.insert(permit_digest, now);
+    // Record when this permit dies, not when it was spent: a pruner can then
+    // delete an entry once `permit_expiry < slot_time` without recomputing the
+    // signed bytes, and the presence check above is unaffected.
+    let _ = state.consumed_permits.insert(permit_digest, permit.permit_expiry);
     Ok(())
 }
 
