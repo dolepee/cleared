@@ -90,7 +90,7 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
 
   for (const asset of coverage.assets.filter((entry) => entry.missingDays > 0)) {
     // Two identical placements are one thing to buy, not two.
-    const scopeKey = [asset.assetHash, asset.creator ?? '', asset.channel, asset.territory,
+    const scopeKey = [asset.assetHash, asset.creator ?? '', asset.licensee, asset.channel, asset.territory,
       asset.requested.start, asset.requested.endExclusive].join('|');
     if (seenScopes.has(scopeKey)) continue;
     seenScopes.add(scopeKey);
@@ -186,7 +186,7 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
   for (const request of requests) {
     if (usedOffers.has(request.offerId)) {
       unmet.push({
-        assetHash: request.assetHash, channel: request.channel, territory: request.territory,
+        assetHash: request.assetHash, licensee: request.licensee, channel: request.channel, territory: request.territory,
         covers: request.covers, reason: 'SINGLE_SALE',
       });
       continue;

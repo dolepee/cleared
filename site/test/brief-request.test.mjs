@@ -296,3 +296,25 @@ test('an offer scoped to another brand is refused even when everything else matc
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'LICENSEE' }]);
 });
+
+test('the same window for two brands is two scopes, not a duplicate', () => {
+  const coverage = deriveCoverage({
+    brief: {
+      assetHash: asset,
+      placements: [
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Rival Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+      ],
+    },
+  });
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 1, licensee: 'North Brisa Trial', runEndExclusive: '2026-12-05' }),
+      offer({ id: 2, licensee: 'North Brisa Rival Trial', runEndExclusive: '2026-12-05' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests.map((request) => request.offerId).sort(), ['1', '2']);
+  assert.deepEqual(plan.requests.map((request) => request.licensee).sort(), ['North Brisa Rival Trial', 'North Brisa Trial']);
+});
