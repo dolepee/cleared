@@ -104,3 +104,29 @@ test('the interval helpers are pure and keep half-open boundaries', () => {
     [{ start: 0, end: 2 }, { start: 4, end: 6 }]);
   assert.deepEqual(complement({ start: 0, end: 2 }, [{ start: 0, end: 4 }]), []);
 });
+
+test('creator identifiers are compared exactly, since Concordium addresses are case-sensitive', () => {
+  const result = deriveCoverage({
+    brief: brief([placement({ creator: 'ccd:test:Creator' })]),
+    holdings: [holding({ creator: 'ccd:test:creator' })],
+  });
+  assert.equal(result.covered, false);
+  assert.equal(result.missingDays, 7);
+});
+
+test('impossible calendar dates are refused instead of being rolled over', () => {
+  for (const [start, endExclusive] of [['2026-02-30', '2026-03-05'], ['2026-13-01', '2026-13-05'], ['2026-04-31', '2026-05-05']]) {
+    assert.throws(
+      () => deriveCoverage({ brief: brief([placement({ start, endExclusive })]) }),
+      (error) => error.code === 'INVALID_INPUT' && /real calendar date|YYYY-MM-DD/.test(error.message),
+      `${start} to ${endExclusive}`,
+    );
+  }
+});
+
+test('a leap day is accepted in a leap year and refused otherwise', () => {
+  const leap = deriveCoverage({ brief: brief([placement({ start: '2028-02-29', endExclusive: '2028-03-01' })]) });
+  assert.equal(leap.assets[0].requested.start, '2028-02-29');
+  assert.throws(() => deriveCoverage({ brief: brief([placement({ start: '2027-02-29', endExclusive: '2027-03-01' })]) }),
+    (error) => error.code === 'INVALID_INPUT');
+});

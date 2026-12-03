@@ -71,6 +71,7 @@ byId('brief-form').addEventListener('submit', (event) => {
     const brief = {
       assetHash: byId('asset').value.trim(),
       placements: [{
+        creator: byId('creator').value.trim(),
         channel: byId('channel').value,
         territory: byId('territory').value,
         start: byId('start').value,

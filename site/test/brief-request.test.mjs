@@ -9,7 +9,7 @@ const coverageFor = (placements, holdings = []) =>
 
 const placement = { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
 const offer = (overrides = {}) => ({
-  id: 7, assetHash: asset, channel: 'paid-social', territory: 'US',
+  id: 7, assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
   runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, ...overrides,
 });
 
@@ -73,4 +73,35 @@ test('offers are compared as integers, not strings', () => {
     offers: [offer({ id: 1, priceMicroCcd: '9' }), offer({ id: 2, priceMicroCcd: '10' })],
   });
   assert.equal(plan.request.offerId, '1');
+});
+
+test('another creator\'s offer is refused even when window and price fit', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, offers: [offer({ creator: 'ccd:test:someone-else' })] });
+  assert.equal(plan.request, null);
+  assert.equal(plan.reason, 'NO_MATCHING_OFFER');
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
+});
+
+test('creator addresses are compared case-sensitively, because Base58 is', () => {
+  const coverage = coverageFor([placement]);
+  // One character differs only in case. Concordium addresses treat that as a
+  // different account, so the offer must not match.
+  const plan = planPurchase({ coverage, offers: [offer({ creator: 'ccd:test:Creator' })] });
+  assert.equal(plan.request, null);
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
+});
+
+test('an asset hash still matches when its hex case differs', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, offers: [offer({ assetHash: asset.toUpperCase() })] });
+  assert.equal(plan.request.offerId, '7');
+});
+
+test('an offer dated with an impossible calendar date is refused, not rolled over', () => {
+  const coverage = coverageFor([placement]);
+  assert.throws(
+    () => planPurchase({ coverage, offers: [offer({ runStart: '2026-02-30' })] }),
+    (error) => error.code === 'INVALID_INPUT' && /real calendar date/.test(error.message),
+  );
 });

@@ -10,16 +10,31 @@ import { ensure } from './rights-scope.mjs';
 
 const DAY = 86_400_000;
 
-function day(value, label) {
+export function utcDay(value, label) {
   ensure(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value), 'INVALID_INPUT',
     `${label} must be a UTC date in YYYY-MM-DD form.`);
-  const parsed = Date.parse(`${value}T00:00:00.000Z`);
-  ensure(Number.isFinite(parsed), 'INVALID_INPUT', `${label} is not a real date.`);
+  const [year, month, date] = value.split('-').map(Number);
+  const parsed = Date.UTC(year, month - 1, date);
+  // Date.parse rolls impossible dates over (2026-02-30 becomes 2 March), which
+  // would quietly widen a licence window. Require the round trip to survive.
+  const check = new Date(parsed);
+  ensure(check.getUTCFullYear() === year && check.getUTCMonth() === month - 1 && check.getUTCDate() === date,
+    'INVALID_INPUT', `${label} is not a real calendar date.`);
   return parsed;
 }
 
-const same = (value, other) =>
+const day = utcDay;
+
+// Asset hashes are hex, so case carries nothing. Channel and territory are
+// labels, so case is cosmetic. Creator identifiers are Concordium Base58
+// addresses, where case is significant: comparing them case-insensitively can
+// match a different account.
+const sameHex = (value, other) =>
   String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
+const sameLabel = (value, other) =>
+  String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
+const sameAddress = (value, other) =>
+  String(value ?? '').trim() === String(other ?? '').trim();
 
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 
@@ -92,10 +107,10 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
     ensure(requested.start < requested.endExclusive, 'INVALID_INPUT',
       'A placement must end after it starts.');
     const owned = holdings
-      .filter((grant) => same(grant?.assetHash, requested.assetHash) &&
-        same(grant?.channel, requested.channel) &&
-        same(grant?.territory, requested.territory) &&
-        (!requested.creator || same(grant?.creator, requested.creator)))
+      .filter((grant) => sameHex(grant?.assetHash, requested.assetHash) &&
+        sameLabel(grant?.channel, requested.channel) &&
+        sameLabel(grant?.territory, requested.territory) &&
+        (!requested.creator || sameAddress(grant?.creator, requested.creator)))
       .map((grant) => ({ start: day(grant.start, 'a held start'), end: day(grant.endExclusive, 'a held end') }))
       .filter((span) => span.start < span.end);
 

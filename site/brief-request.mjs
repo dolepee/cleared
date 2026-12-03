@@ -7,15 +7,23 @@
 // exact terms and price cap before anything is authorized.
 
 import { ensure } from './rights-scope.mjs';
+import { utcDay } from './coverage.mjs';
 
-const same = (value, other) =>
+// Same rule as coverage: hashes and labels fold case, Concordium Base58 creator
+// addresses do not.
+const sameHex = (value, other) =>
   String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const day = (value) => Date.parse(`${value}T00:00:00.000Z`);
+const sameLabel = (value, other) =>
+  String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
+const sameAddress = (value, other) =>
+  String(value ?? '').trim() === String(other ?? '').trim();
+const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 const micro = (value) => BigInt(value ?? 0);
 
 function covers(offer, span) {
-  return day(offer.runStart) <= day(span.start) && day(offer.runEndExclusive) >= day(span.endExclusive);
+  return day(offer.runStart, 'the offer start') <= day(span.start) &&
+    day(offer.runEndExclusive, 'the offer end') >= day(span.endExclusive);
 }
 
 /**
@@ -40,9 +48,15 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
   const candidates = [];
   for (const offer of offers) {
     if (offer?.active === false) continue;
-    if (!same(offer.assetHash, asset.assetHash)) continue;
-    if (!same(offer.channel, asset.channel)) continue;
-    if (!same(offer.territory, asset.territory)) {
+    if (!sameHex(offer.assetHash, asset.assetHash)) continue;
+    if (!sameLabel(offer.channel, asset.channel)) continue;
+    // A different creator's offer is not this brief's to buy, however well the
+    // window and price fit.
+    if (asset.creator && !sameAddress(offer.creator, asset.creator)) {
+      rejected.push({ id: offer.id, reason: 'CREATOR' });
+      continue;
+    }
+    if (!sameLabel(offer.territory, asset.territory)) {
       rejected.push({ id: offer.id, reason: 'TERRITORY' });
       continue;
     }
