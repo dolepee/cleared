@@ -39,7 +39,7 @@ node scripts/check-release.mjs --file "$evidence/campaign.mp4" \
 
 ## Badge gate
 
-A current paid finished-ad release requires the buyer agent that settled the grant to carry a valid Verified by Concordium badge. The contract checks CIS-8004 authority at settlement. The brand's release verifier checks the current badge in the CLI, browser release forms, release ZIP export and hosted renewal. An unavailable badge service, mismatched owner or invalid badge prevents the extension. The hosted publisher retries temporary service outages until the original cutoff.
+A current paid finished-ad release requires the buyer agent that settled the grant to carry a valid Verified by Concordium badge. The contract checks CIS-8004 authority at settlement. The brand's release verifier checks the current badge in the CLI, browser release forms, release ZIP export and hosted renewal. An unavailable badge service, mismatched owner or invalid badge prevents the extension. Automated tests cover the hosted publisher retrying a temporary badge-service outage and withholding the renewal when badge verification stays unavailable through the original cutoff. The public replay shows the recorded same-URL renewal and lets judges verify the finalized purchase, current badge, and territory refusal.
 
 Historical verification treats the current badge as advisory because Concordium's service reports current state. Grants issued without a buyer agent token report `BADGE_NOT_APPLICABLE` while retaining their finalized settlement evidence.
 
