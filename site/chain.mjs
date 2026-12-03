@@ -15,6 +15,9 @@ import { checkReleaseWindow, ensure, normalizeRightsScope, utcDay, VerificationE
 export { VerificationError } from './rights-scope.mjs';
 
 export const TESTNET_NODE = 'https://grpc.testnet.concordium.com:20000';
+export const READ_TIMEOUT_MS = 10_000;
+export const RETRY_DELAY_MS = 400;
+export const RETRY_BUDGET_MS = 22_000;
 export const TESTNET_GENESIS = '4221332d34e1694168c2a0c0b3fd0f273809612cb13d000d5c2e00e85f50f796';
 export const CLEARED_CONTRACT = DEFAULT_DEPLOYMENT.contract;
 const encoder = new TextEncoder();
@@ -22,17 +25,51 @@ const decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function createReadClient() {
   const url = new URL(TESTNET_NODE);
-  return new ConcordiumGRPCWebClient(`${url.protocol}//${url.hostname}`, Number(url.port), { timeout: 10_000 });
+  return new ConcordiumGRPCWebClient(`${url.protocol}//${url.hostname}`, Number(url.port), { timeout: READ_TIMEOUT_MS });
 }
 
-async function query(operation) {
-  try {
-    return await operation();
-  } catch (error) {
-    if (error?.code === 'NOT_FOUND') {
-      throw new VerificationError('NOT_FOUND', 'The record was not found on Concordium testnet. Check its reference and try again.');
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A public read can fail once for reasons that say nothing about the record: a
+// dropped connection, a browser-level fetch failure or a deadline. Retry that
+// class exactly once, inside a fixed wall-clock budget. Never retry a decision
+// this module already made, so a scope refusal stays a refusal.
+//
+// Everything passed to this function is a read or a read-only contract
+// simulation. No signer, wallet or submission is involved, so a retry cannot
+// send a transaction.
+export function isTransientReadError(error) {
+  if (!error || error instanceof VerificationError) return false;
+  const code = error.code ?? error.cause?.code;
+  if (code === 14 || code === 4) return true; // gRPC UNAVAILABLE, DEADLINE_EXCEEDED
+  const message = `${error.message ?? ''} ${error.cause?.message ?? ''}`;
+  return /failed to fetch|network ?error|load failed|fetch failed|connection (closed|reset)|socket|aborted|timed? ?out/i.test(message);
+}
+
+export async function query(operation, {
+  delayMs = RETRY_DELAY_MS,
+  budgetMs = RETRY_BUDGET_MS,
+  now = Date.now,
+  wait: pause = wait,
+} = {}) {
+  const startedAt = now();
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error?.code === 'NOT_FOUND') {
+        throw new VerificationError('NOT_FOUND', 'The record was not found on Concordium testnet. Check its reference and try again.');
+      }
+      // A verification decision already reached by the read is not a transport
+      // problem. Surface it unchanged and never retry it.
+      if (error instanceof VerificationError) throw error;
+      const remaining = budgetMs - (now() - startedAt);
+      if (attempt === 0 && isTransientReadError(error) && remaining > delayMs) {
+        await pause(delayMs);
+        continue;
+      }
+      throw new VerificationError('CHAIN_UNAVAILABLE', 'Could not reach Concordium testnet. Try again shortly.', { cause: error });
     }
-    throw new VerificationError('CHAIN_UNAVAILABLE', 'Could not reach Concordium testnet. Try again shortly.', { cause: error });
   }
 }
 
