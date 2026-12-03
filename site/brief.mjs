@@ -141,7 +141,8 @@ export function render({ coverage, plan, brand }) {
     const money = plan.requests.length > 1 ? ` Together: ${plan.totalMicroCcd} microCCD.` : '';
     const over = plan.withinCap ? '' : ` That total is above the cap you set.`;
     const unusable = rejected ? ` Not usable: ${rejected}.` : '';
-    request.textContent = `${asks}.${money}${rest}${over}${unusable} Nothing is authorized here; the next step is the existing purchase flow.`;
+    const next = handoff ? ' Review the exact offer in the purchase workspace.' : ' This plan is for review.';
+    request.textContent = `${asks}.${money}${rest}${over}${unusable}${next}`;
   } else {
     const base = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
     request.textContent = rejected ? `${base} Not usable: ${rejected}.` : base;

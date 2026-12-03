@@ -1,6 +1,8 @@
 import { parseOfferId } from './offer-id.mjs';
 
 export const BRIEF_HANDOFF_KEY = 'cleared.brief-purchase/1';
+const purchaseChannels = new Set(['paid-social', 'organic-social']);
+const purchaseTerritories = new Set(['EU', 'US', 'UK', 'NG']);
 
 export function prepareBriefHandoff(plan, licensee) {
   if (!plan.needed || !plan.complete || plan.requests.length !== 1) return null;
@@ -8,12 +10,13 @@ export function prepareBriefHandoff(plan, licensee) {
   const [span] = offer.spans;
   if (offer.spans.length !== 1 || span.start !== offer.purchaseWindow.start ||
     span.endExclusive !== offer.purchaseWindow.endExclusive ||
-    !parseOfferId(offer.offerId) || BigInt(offer.priceMicroCcd) <= 0n) return null;
+    !parseOfferId(offer.offerId) || BigInt(offer.priceMicroCcd) <= 0n ||
+    !purchaseChannels.has(offer.channel) || !purchaseTerritories.has(offer.territory)) return null;
 
   return {
     offerId: offer.offerId,
     priceMicroCcd: offer.priceMicroCcd,
-    assetHash: offer.assetHash,
+    assetHash: offer.assetHash.toLowerCase(),
     fields: {
       creator: offer.creator, licensee, channel: offer.channel, territory: offer.territory,
       start: span.start, endExclusive: span.endExclusive, offerIds: offer.offerId,

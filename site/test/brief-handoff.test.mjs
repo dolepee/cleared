@@ -26,12 +26,16 @@ test('the workspace accepts only the planned offer, asset, price and missing win
   }
   assert.throws(() => checkBriefHandoff(handoff, brief, ['8']), /changed/);
   assert.throws(() => checkBriefHandoff(handoff, brief, ['7'], { id: '7', price: 600000n }), /changed/);
+  assert.equal(prepareBriefHandoff({ ...plan, requests: [{ ...offer, assetHash: 'AB'.repeat(32) }] }, 'North Brisa').assetHash,
+    'ab'.repeat(32));
 });
 
-test('covered, partial, multi-offer and wider-window plans stay in the planner', () => {
+test('covered, partial, multi-offer, wider or unsupported plans stay in the planner', () => {
   for (const change of [
     { needed: false }, { complete: false }, { requests: [offer, offer] },
     { requests: [{ ...offer, purchaseWindow: { ...window, start: '2027-01-01' } }] },
+    { requests: [{ ...offer, territory: 'CA' }] },
+    { requests: [{ ...offer, channel: 'broadcast' }] },
   ]) {
     assert.equal(prepareBriefHandoff({ ...plan, ...change }, 'North Brisa'), null);
   }
