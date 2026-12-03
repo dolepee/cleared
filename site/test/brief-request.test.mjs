@@ -379,6 +379,49 @@ test('one broad offer closes two placements in the same scope for one price', ()
   assert.equal(plan.totalMicroCcd, '500');
 });
 
+test('an uncoverable leading span does not stop the later span being planned', () => {
+  // Held 5-10 Dec leaves 1-5 and 10-15 missing. Only the later span has an
+  // offer, so the plan must still recommend it and name 1-5 as uncovered.
+  const coverage = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    start: '2026-12-05', endExclusive: '2026-12-10',
+  }]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [offer({ id: 1, runStart: '2026-12-10', runEndExclusive: '2026-12-15', priceMicroCcd: '100' })],
+  });
+  assert.equal(plan.complete, false);
+  assert.equal(plan.reason, 'PARTIAL_COVERAGE');
+  assert.deepEqual(plan.requests.map((request) => request.covers), [
+    { start: '2026-12-10', endExclusive: '2026-12-15' },
+  ]);
+  assert.deepEqual(plan.unmet.map((entry) => entry.covers), [
+    { start: '2026-12-01', endExclusive: '2026-12-05' },
+  ]);
+});
+
+test('each request claims only the days its own offer closes', () => {
+  // Two abutting placements closed by two different offers must not each claim
+  // the whole merged window.
+  const coverage = coverageFor([
+    { ...placement, start: '2026-12-01', endExclusive: '2026-12-05' },
+    { ...placement, start: '2026-12-05', endExclusive: '2026-12-15' },
+  ]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [
+      offer({ id: 1, runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '100' }),
+      offer({ id: 2, runStart: '2026-12-05', runEndExclusive: '2026-12-15', priceMicroCcd: '100' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  const spans = plan.requests.flatMap((request) => request.spans)
+    .map((span) => `${span.start}/${span.endExclusive}`).sort();
+  assert.deepEqual(spans, ['2026-12-01/2026-12-05', '2026-12-05/2026-12-15']);
+});
+
 test('an oversized numeric expiry is refused, not read as never expiring', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({

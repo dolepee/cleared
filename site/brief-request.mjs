@@ -131,7 +131,7 @@ function cheapestCover(spans, candidates) {
       required.push({ start, end });
     }
   }
-  if (required.length === 0) return { chosen: [], unmet: [] };
+  if (required.length === 0) return { chosen: [], unmet: [], required: [] };
 
   const options = candidates.map((entry) => {
     const start = day(entry.offer.runStart, 'the offer start');
@@ -157,22 +157,34 @@ function cheapestCover(spans, candidates) {
         choice[position] = entry;
       }
     }
+    // A segment no offer can reach must not strand the segments after it. Carry
+    // the cost across it at zero and leave the choice empty, so reconstruction
+    // reports that segment as unmet while still planning the reachable rest.
+    if (dp[position] === null) {
+      const coverable = options.some((entry) => entry.lo <= position - 1 && entry.hi >= position - 1);
+      if (!coverable) {
+        dp[position] = dp[position - 1];
+        choice[position] = null;
+      }
+    }
   }
 
-  let reachable = required.length;
-  while (reachable > 0 && dp[reachable] === null) reachable -= 1;
-
+  // Walk back from the end. An empty choice is a segment nobody could cover.
   const chosen = [];
-  for (let position = reachable; position > 0;) {
+  const gaps = [];
+  for (let position = required.length; position > 0;) {
     const entry = choice[position];
+    if (!entry) {
+      gaps.push(required[position - 1]);
+      position -= 1;
+      continue;
+    }
     chosen.push({ entry, from: entry.lo, to: entry.hi });
     position = entry.lo;
   }
 
-  // Anything past the furthest covered segment stays unbought, reported as the
-  // spans it covers rather than as an empty gap.
   const unmet = [];
-  for (const segment of required.slice(reachable)) {
+  for (const segment of gaps.reverse()) {
     const last = unmet.at(-1);
     if (last && segment.start <= last.end) last.end = Math.max(last.end, segment.end);
     else unmet.push({ start: segment.start, end: segment.end });
@@ -250,18 +262,21 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
       if (!spans_overlap(entry.offer, group.spans)) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
     }
 
-    const { chosen, unmet: unmetSpans } = cheapestCover(group.spans, scoped);
+    const { chosen, unmet: unmetSpans, required } = cheapestCover(group.spans, scoped);
+    const placementSpans = mergeDaySpans(group.spans.map((span) => [span.start, span.endExclusive]));
     for (const { entry, from, to } of chosen) {
-      const window = {
-        start: day(entry.offer.runStart, 'the offer start'),
-        endExclusive: day(entry.offer.runEndExclusive, 'the offer end'),
-      };
-      const relevant = mergeDaySpans(group.spans.map((span) => [span.start, span.endExclusive]))
-        .filter((span) => day(span.start) < window.endExclusive && day(span.endExclusive) > window.start);
-      for (const span of relevant) {
-        requests.push(detail(entry, span, asset));
+      // The offer is charged for exactly the segments the programme assigned to
+      // it. Report only the requested days inside that range: a broad offer
+      // that also spans a gap between placements must not claim the gap, and an
+      // offer that closes one placement must not claim its neighbour's days.
+      const covered = { start: required[from].start, endExclusive: required[to].end };
+      for (const span of placementSpans) {
+        const start = Math.max(day(span.start), covered.start);
+        const endExclusive = Math.min(day(span.endExclusive), covered.endExclusive);
+        if (start < endExclusive) {
+          requests.push(detail(entry, { start: iso(start), endExclusive: iso(endExclusive) }, asset));
+        }
       }
-      void from; void to;
     }
     for (const span of unmetSpans) {
       unmet.push({
