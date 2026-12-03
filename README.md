@@ -23,7 +23,7 @@ Select **Verify on Testnet** beside the cutoff monitor. The signed-out browser c
 
 Select **Test the purchase controls** to run three simulations against the deployed contract on the same finalized snapshot. It accepts the named delegate with the paid-social offer, rejects another account with that offer, and rejects the organic offer even when the named delegate requests it. The simulations send no transactions.
 
-The recorded run began with a producer brief for another week of US paid social. The agency approved 0.65 test CCD and armed the renewal, then closed the browser. The running local operator settled the mandate at its scheduled window and the brand applied the finalized grant before the accelerated cutoff. The same US URL served matching bytes in all 15 boundary samples. The EU control expired.
+The recorded run began with a producer brief for another week of US paid social. The agency approved 0.65 test CCD and armed the renewal, then closed the browser. The running local operator settled the mandate at its scheduled window and the brand applied the finalized grant before the accelerated cutoff. The recorded US URL returned successful byte-range responses in all 15 boundary samples. The MP4 was verified separately. The EU control expired.
 
 After the replay passes, select **Download Testnet evidence ZIP**. The ZIP contains the verified MP4, signed extension, brand policy, exact Agent Card and recorded schedule and cutoff observations. Unpack it to verify the grant directly against finalized Testnet data.
 
