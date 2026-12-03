@@ -62,7 +62,13 @@ export function render({ coverage, plan }) {
       .map((entry) => {
         const spans = (entry.spans?.length ? entry.spans : [entry.covers])
           .map((span) => `${span.start} to ${span.endExclusive}`).join(' and ');
-        return `Offer #${entry.offerId} covers ${entry.licensee} ${entry.territory} ${spans} at ${entry.priceMicroCcd} microCCD`;
+        const buy = entry.purchaseWindow;
+        const exact = entry.spans?.length === 1 && entry.spans[0].start === buy.start &&
+          entry.spans[0].endExclusive === buy.endExclusive;
+        // The buyer needs the brief's dates to equal the offer's, so say the
+        // window the licence is actually bought for when it is wider.
+        const asBought = exact ? '' : ` (the licence is bought for ${buy.start} to ${buy.endExclusive})`;
+        return `Offer #${entry.offerId} covers ${entry.licensee} ${entry.territory} ${spans} at ${entry.priceMicroCcd} microCCD${asBought}`;
       })
       .join('; ');
     const rest = plan.unmet.length > 0

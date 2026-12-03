@@ -89,6 +89,18 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
       rejected.push({ id, reason: 'EXPIRED' });
       continue;
     }
+    // An offer with a recorded sale cannot be bought again. Absent means the
+    // paste did not carry the field, not that it is sold.
+    if (offer?.purchasedBy !== undefined && offer?.purchasedBy !== null) {
+      rejected.push({ id, reason: 'SOLD' });
+      continue;
+    }
+    // The purchase path refuses a changed creator authority, so a preview must
+    // not recommend it as complete.
+    if (offer?.authorityValid === false) {
+      rejected.push({ id, reason: 'AUTHORITY' });
+      continue;
+    }
     let scope;
     try {
       scope = normalizeScope(offer, 'the offer');
@@ -111,7 +123,10 @@ function detail(entry, span, asset) {
     territory: asset.territory,
     priceMicroCcd: entry.price.toString(),
     covers: { start: span.start, endExclusive: span.endExclusive },
-    offerWindow: {
+    // The exact window the purchase brief must use. The buyer requires the
+    // mandate's dates to equal the offer's, so this is the buyable product even
+    // when `covers` is narrower than the licence it grants.
+    purchaseWindow: {
       start: iso(day(entry.offer.runStart, 'the offer start')),
       endExclusive: iso(day(entry.offer.runEndExclusive, 'the offer end')),
     },

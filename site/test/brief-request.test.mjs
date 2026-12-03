@@ -463,6 +463,34 @@ test('overlapping offers each report only the boundary they close', () => {
   assert.deepEqual(spans, ['2026-12-01/2026-12-05', '2026-12-05/2026-12-15']);
 });
 
+test('a wider offer records the exact window the purchase brief must use', () => {
+  // The buyer requires the brief's dates to equal the offer's, so a 1-10 offer
+  // covering a 1-5 placement is bought as 1-10. The request says both.
+  const coverage = coverageFor([{ ...placement, start: '2026-12-01', endExclusive: '2026-12-05' }]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [offer({ id: 4, runStart: '2026-12-01', runEndExclusive: '2026-12-10', priceMicroCcd: '100' })],
+  });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests[0].covers, { start: '2026-12-01', endExclusive: '2026-12-05' });
+  assert.deepEqual(plan.requests[0].purchaseWindow, { start: '2026-12-01', endExclusive: '2026-12-10' });
+});
+
+test('an offer with a recorded sale is refused as unbuyable', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ purchasedBy: '0xabc' })] });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'SOLD' }]);
+});
+
+test('an offer whose creator authority changed is refused as unbuyable', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ authorityValid: false })] });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'AUTHORITY' }]);
+});
+
 test('an oversized numeric expiry is refused, not read as never expiring', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({
