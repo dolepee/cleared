@@ -63,14 +63,22 @@ function covers(offer, span) {
  * @returns {{eligible: {offer: object, price: bigint, expiry: number, scope: object}[], rejected: object[]}}
  */
 const UINT64_MAX = 2n ** 64n - 1n;
+// The buyer's canonical spelling: no padding, no leading zeroes, no signs.
+const CANONICAL_U64 = /^(0|[1-9]\d{0,19})$/;
 
-// The purchase flow addresses offers by uint64 id, so an offer without one
-// cannot be bought and must not be recommended.
+// The purchase flow addresses offers by uint64 id and validates the untrimmed
+// spelling, so accept exactly what it accepts and hand back its canonical form.
+// Anything else would be recommended and then refused at purchase time.
 function readOfferId(value) {
-  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 && BigInt(value) <= UINT64_MAX;
-  if (typeof value === 'bigint') return value >= 0n && value <= UINT64_MAX;
-  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return BigInt(value.trim()) <= UINT64_MAX;
-  return false;
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) return null;
+    return BigInt(value) <= UINT64_MAX ? value : null;
+  }
+  if (typeof value === 'bigint') return value >= 0n && value <= UINT64_MAX ? String(value) : null;
+  if (typeof value === 'string' && CANONICAL_U64.test(value)) {
+    return BigInt(value) <= UINT64_MAX ? value : null;
+  }
+  return null;
 }
 
 export function parseOffers(offers, { nowMs = Date.now() } = {}) {
@@ -78,10 +86,10 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   const eligible = [];
   const rejected = [];
   for (const offer of offers) {
-    const id = offer?.id ?? null;
     // The purchase path needs a truthy active flag, so anything else is
     // malformed data rather than a live offer.
-    if (!readOfferId(offer?.id)) {
+    const id = readOfferId(offer?.id);
+    if (id === null) {
       rejected.push({ id: null, reason: 'INVALID_ID' });
       continue;
     }
@@ -123,14 +131,14 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
       rejected.push({ id, reason: 'SCOPE' });
       continue;
     }
-    eligible.push({ offer, price, expiry, scope });
+    eligible.push({ offer, id, price, expiry, scope });
   }
   return { eligible, rejected };
 }
 
 function detail(entry, span, asset) {
   return {
-    offerId: String(entry.offer.id),
+    offerId: String(entry.id),
     assetHash: asset.assetHash,
     creator: asset.creator,
     licensee: asset.licensee,
@@ -278,7 +286,7 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
   if (cap !== null) {
     for (let index = eligible.length - 1; index >= 0; index -= 1) {
       if (eligible[index].price > cap) {
-        rejected.push({ id: eligible[index].offer.id, reason: 'ABOVE_CAP' });
+        rejected.push({ id: eligible[index].id, reason: 'ABOVE_CAP' });
         eligible.splice(index, 1);
       }
     }
@@ -307,9 +315,9 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
     offersFor.set(entry, matches);
     if (matches.length === 0) {
       const reason = groups.map((group) => scopeMismatch(entry.scope, group.asset)).find(Boolean);
-      rejected.push({ id: entry.offer.id, reason: reason ?? 'SCOPE' });
+      rejected.push({ id: entry.id, reason: reason ?? 'SCOPE' });
     } else if (!matches.some((group) => spans_overlap(entry.offer, group.spans))) {
-      rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
+      rejected.push({ id: entry.id, reason: 'WINDOW' });
     }
   }
 

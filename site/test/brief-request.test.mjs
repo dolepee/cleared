@@ -529,3 +529,17 @@ test('two territories with one offer each do not refuse each other', () => {
   assert.deepEqual(plan.requests.map((request) => request.offerId).sort(), ['1', '2']);
   assert.deepEqual(plan.rejected, []);
 });
+
+test('a padded or zero-padded id is refused, because the buyer refuses it', () => {
+  for (const bad of [' 7 ', '07', '+7', '7.0']) {
+    const coverage = coverageFor([placement]);
+    const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: bad })] });
+    assert.equal(plan.requests.length, 0, `id ${JSON.stringify(bad)}`);
+    assert.deepEqual(plan.rejected, [{ id: null, reason: 'INVALID_ID' }], `id ${JSON.stringify(bad)}`);
+  }
+  // The canonical forms the buyer accepts are accepted here too, and are
+  // reported in the same spelling.
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: '7' })] });
+  assert.deepEqual(plan.requests.map((request) => request.offerId), ['7']);
+});
