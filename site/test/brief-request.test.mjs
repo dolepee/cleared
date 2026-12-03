@@ -612,6 +612,26 @@ test('a catalogue window off a day boundary is refused, and the rest still plans
   assert.equal(plan.complete, true);
 });
 
+test('out-of-range catalogue values do not prevent choosing a valid offer', () => {
+  const plan = planPurchase({
+    coverage: coverageFor([placement]),
+    nowMs: NOW,
+    offers: [
+      catalogueOffer({ id: '1', terms: { ...catalogueOffer().terms, runEnd: '8640000086400000' } }),
+      catalogueOffer({ id: '2', price: '18446744073709551616' }),
+      catalogueOffer({ id: '3', expiry: 1n << 1024n }),
+      catalogueOffer({ id: '4' }),
+    ],
+  });
+  assert.deepEqual(plan.rejected, [
+    { id: '1', reason: 'INVALID_WINDOW' },
+    { id: '2', reason: 'INVALID_PRICE' },
+    { id: '3', reason: 'NO_EXPIRY' },
+  ]);
+  assert.deepEqual(plan.requests.map((request) => request.offerId), ['4']);
+  assert.equal(plan.complete, true);
+});
+
 test('an offer with no sale state is refused rather than read as unsold', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ purchasedBy: undefined })] });

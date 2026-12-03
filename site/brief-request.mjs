@@ -17,12 +17,13 @@
 import { ensure } from './rights-scope.mjs';
 import { utcDay } from './coverage.mjs';
 import { normalizeScope, sameScope, scopeMismatch } from './scope.mjs';
-import { parseOfferId } from './offer-id.mjs';
+import { MAX_U64, parseOfferId } from './offer-id.mjs';
 
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 const iso_of = (value) => (typeof value === 'number' ? iso(value) : iso(day(value, 'a span date')));
 const DAY_MS = 86_400_000;
+const LAST_UTC_DAY = Date.UTC(9999, 11, 31);
 
 // A licence window as the purchase flow models it: whole UTC days, start before
 // end. The catalogue stores milliseconds since the epoch; the readable form
@@ -32,7 +33,8 @@ const DAY_MS = 86_400_000;
 export function windowDay(value) {
   if (typeof value === 'number' || typeof value === 'bigint') {
     const milliseconds = Number(value);
-    if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds % DAY_MS !== 0) return null;
+    if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 ||
+      milliseconds > LAST_UTC_DAY || milliseconds % DAY_MS !== 0) return null;
     return iso(milliseconds);
   }
   if (typeof value === 'string') {
@@ -114,7 +116,7 @@ export function readPrice(value) {
 // A timestamp in milliseconds, or an ISO instant. Null when unreadable.
 export function readInstant(value) {
   if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : null;
-  if (typeof value === 'bigint') return value >= 0n ? Number(value) : null;
+  if (typeof value === 'bigint') return readInstant(Number(value));
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (/^\d+$/.test(trimmed)) {
@@ -187,7 +189,7 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
       continue;
     }
     const price = readPrice(record.priceMicroCcd);
-    if (price === null) {
+    if (price === null || price > MAX_U64) {
       rejected.push({ id, reason: 'INVALID_PRICE' });
       continue;
     }
