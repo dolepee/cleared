@@ -21,7 +21,7 @@ const DAYS = ['2026-12-01', '2026-12-05', '2026-12-08', '2026-12-10', '2026-12-1
 
 function makeCase(random) {
   const placement = {
-    creator: 'ccd:test:creator',
+    creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
     licensee: BRANDS[Math.floor(random() * BRANDS.length)],
     channel: CHANNELS[Math.floor(random() * CHANNELS.length)],
     territory: TERRITORIES[Math.floor(random() * TERRITORIES.length)],
@@ -31,7 +31,7 @@ function makeCase(random) {
   const offers = Array.from({ length: 4 }, (_, index) => ({
     id: index + 1,
     assetHash: HASH,
-    creator: 'ccd:test:creator',
+    creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
     licensee: BRANDS[Math.floor(random() * BRANDS.length)],
     channel: CHANNELS[Math.floor(random() * CHANNELS.length)],
     territory: TERRITORIES[Math.floor(random() * TERRITORIES.length)],
@@ -43,7 +43,7 @@ function makeCase(random) {
   }));
   const holdings = random() > 0.5 ? [{
     assetHash: HASH,
-    creator: 'ccd:test:creator',
+    creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
     licensee: placement.licensee,
     channel: placement.channel,
     territory: placement.territory,

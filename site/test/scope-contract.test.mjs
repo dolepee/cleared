@@ -7,7 +7,7 @@ const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 
 const base = {
   assetHash: 'ab'.repeat(32),
-  creator: 'ccd:test:creator',
+  creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
   licensee: 'North Brisa Trial',
   channel: 'paid-social',
   territory: 'US',

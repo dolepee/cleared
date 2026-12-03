@@ -8,16 +8,16 @@ const NOW = Date.parse('2026-12-01T00:00:00.000Z');
 const coverageFor = (placements, holdings = []) =>
   deriveCoverage({ brief: { assetHash: asset, placements }, holdings });
 
-const placement = { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
+const placement = { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
 const offer = (overrides = {}) => ({
-  id: 7, assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+  id: 7, assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
   runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, expiry: '2030-01-01',
   purchasedBy: null, ...overrides,
 });
 
 test('a fully covered brief asks for nothing', () => {
   const coverage = coverageFor([{ ...placement, endExclusive: '2026-12-08' }], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-08',
   }]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer()] });
@@ -51,7 +51,7 @@ test('an offer that covers part of the gap buys only that part and reports the r
 
 test('a gap at the front does not block buying a span behind it', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-05',
   }]);
   const plan = planPurchase({
@@ -98,7 +98,7 @@ test('offers are compared as integers, not strings', () => {
 
 test('another creator\'s offer is refused even when window and price fit', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:someone-else' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: '3esksk1MSKmPdxkB2Q6y7km23gTmCz4MGEJyC8GJ81fAEZUjjW' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CREATOR' }]);
@@ -108,7 +108,7 @@ test('creator addresses are compared case-sensitively, because Base58 is', () =>
   const coverage = coverageFor([placement]);
   // One character differs only in case. Concordium addresses treat that as a
   // different account, so the offer must not match.
-  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:Creator' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: '3RAoGfw2vFuaHcxG1GYSxu3Po16KhTKnRTJbsFLVUu75FnFuMM' })] });
   assert.equal(plan.requests.length, 0);
   assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CREATOR' }]);
 });
@@ -130,7 +130,7 @@ test('an offer dated with an impossible calendar date is refused, not rolled ove
 test('a middle gap prefers one offer that closes every span, not the cheapest sliver', () => {
   // Held 5-10 Dec, requested 1-15, so the missing spans are 1-5 and 10-15.
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   assert.deepEqual(coverage.assets[0].missing, [
@@ -152,7 +152,7 @@ test('a middle gap prefers one offer that closes every span, not the cheapest sl
 
 test('without a whole-window offer it asks per span and reports what stays unmet', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -170,8 +170,8 @@ test('every uncovered placement is planned, not just the first', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -192,8 +192,8 @@ test('the price cap applies to the total when several offers are needed', () => 
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -223,12 +223,12 @@ test('an offer without an explicit price is malformed, never free', () => {
 
 test('channel and territory case differences are not coverage', () => {
   const upper = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'us',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'us',
     start: '2026-12-01', endExclusive: '2026-12-15',
   }]);
   assert.equal(upper.covered, false);
   const channel = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'Paid-Social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'Paid-Social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-15',
   }]);
   assert.equal(channel.covered, false);
@@ -236,7 +236,7 @@ test('channel and territory case differences are not coverage', () => {
 
 test('a cheaper split plan beats a dearer whole-window offer', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -254,7 +254,7 @@ test('a cheaper split plan beats a dearer whole-window offer', () => {
 
 test('a complete whole-window offer beats an incomplete split plan even when dearer', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -282,8 +282,8 @@ test('duplicate placements are bought once, not twice', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
       ],
     },
   });
@@ -295,7 +295,7 @@ test('duplicate placements are bought once, not twice', () => {
 
 test('one single-sale offer cannot be counted twice for two spans', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   // One offer spans only 1-5; it would be picked for the first span and, if not
@@ -323,8 +323,8 @@ test('the same window for two brands is two scopes, not a duplicate', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Rival Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Rival Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -365,8 +365,8 @@ test('one broad offer closing two sub-windows is bought once and merged', () => 
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-10', endExclusive: '2026-12-15' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-10', endExclusive: '2026-12-15' },
       ],
     },
   });
@@ -403,7 +403,7 @@ test('an uncoverable leading span does not stop the later span being planned', (
   // Held 5-10 Dec leaves 1-5 and 10-15 missing. Only the later span has an
   // offer, so the plan must still recommend it and name 1-5 as uncovered.
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -575,7 +575,7 @@ test('the same offer pasted twice is one offer, not two', () => {
 const catalogueOffer = (overrides = {}) => ({
   id: '7',
   terms: {
-    creator: 'ccd:test:creator', agentTokenId: '1', expectedWalletNonce: '0',
+    creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', agentTokenId: '1', expectedWalletNonce: '0',
     assetHash: asset, licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     runStart: String(Date.parse('2026-12-01T00:00:00.000Z')),
     runEnd: String(Date.parse('2026-12-15T00:00:00.000Z')),
@@ -624,7 +624,7 @@ test('duplicates that disagree only on sale state are a conflict, not a clean of
   const plan = planPurchase({
     coverage,
     nowMs: NOW,
-    offers: [offer({ id: 7 }), offer({ id: 7, purchasedBy: 'ccd:test:buyer' })],
+    offers: [offer({ id: 7 }), offer({ id: 7, purchasedBy: '3taiUp5fxPdCzJY63XfVGcUeJMnne7ZFLdVztPxMWohQR4iuNK' })],
   });
   assert.equal(plan.requests.length, 0);
   assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CONFLICTING_ID' }]);
@@ -634,7 +634,7 @@ test('a finalized grant is read as a held right, not as empty coverage', () => {
   const coverage = deriveCoverage({
     brief: { assetHash: asset, placements: [placement] },
     holdings: [{
-      assetHash: asset, creator: 'ccd:test:creator', licenseeHash: 'North Brisa Trial',
+      assetHash: asset, creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr', licenseeHash: 'North Brisa Trial',
       channel: 'paid-social', territory: 'US',
       runStart: '2026-12-01', runEnd: '2026-12-15',
       tx: 'ab'.repeat(32), offerId: '4', deployment: 'testnet',

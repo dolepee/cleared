@@ -7,7 +7,7 @@ const asset = 'ab'.repeat(32);
 const brief = (placements) => ({ assetHash: asset, placements });
 const holding = (overrides = {}) => ({
   assetHash: asset,
-  creator: 'ccd:test:creator',
+  creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
   licensee: 'North Brisa Trial',
   channel: 'paid-social',
   territory: 'US',
@@ -16,7 +16,7 @@ const holding = (overrides = {}) => ({
   ...overrides,
 });
 const placement = (overrides = {}) => ({
-  creator: 'ccd:test:creator',
+  creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr',
   licensee: 'North Brisa Trial',
   channel: 'paid-social',
   territory: 'US',
@@ -73,7 +73,7 @@ test('a holding on another asset does not count', () => {
 });
 
 test('a holding from another creator does not count when the brief names one', () => {
-  const result = deriveCoverage({ brief: brief([placement()]), holdings: [holding({ creator: 'ccd:test:other' })] });
+  const result = deriveCoverage({ brief: brief([placement()]), holdings: [holding({ creator: '3BTqfbriQC3kwHALz8yvp3KmYKitBvbDabSwXYLNUKEadYGVcL' })] });
   assert.equal(result.covered, false);
 });
 
@@ -109,8 +109,8 @@ test('the interval helpers are pure and keep half-open boundaries', () => {
 
 test('creator identifiers are compared exactly, since Concordium addresses are case-sensitive', () => {
   const result = deriveCoverage({
-    brief: brief([placement({ creator: 'ccd:test:Creator' })]),
-    holdings: [holding({ creator: 'ccd:test:creator' })],
+    brief: brief([placement({ creator: '3RAoGfw2vFuaHcxG1GYSxu3Po16KhTKnRTJbsFLVUu75FnFuMM' })]),
+    holdings: [holding({ creator: '3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr' })],
   });
   assert.equal(result.covered, false);
   assert.equal(result.missingDays, 7);
@@ -151,5 +151,12 @@ test('a placement that names no licensee is refused instead of assuming one', ()
   assert.throws(
     () => deriveCoverage({ brief: brief([placement({ licensee: '   ' })]) }),
     (error) => error.code === 'INVALID_INPUT' && /licensee/.test(error.message),
+  );
+});
+
+test('a creator that is not an account address is refused, not matched', () => {
+  assert.throws(
+    () => deriveCoverage({ brief: brief([placement({ creator: 'ccd:test:creator' })]) }),
+    (error) => error.code === 'INVALID_INPUT' && /creator account address/.test(error.message),
   );
 });
