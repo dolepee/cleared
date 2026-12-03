@@ -51,6 +51,14 @@ export function render({ coverage, plan }) {
   }
 
   const request = byId('result-request');
+  const rejections = {
+    EXPIRED: 'expired', NOT_ACTIVE: 'closed', NO_EXPIRY: 'has no expiry',
+    INVALID_PRICE: 'has no readable price', SCOPE: 'is for a different scope',
+    WINDOW: 'does not overlap the missing days', ABOVE_CAP: 'is above the cap',
+  };
+  const rejected = (plan.rejected ?? [])
+    .map((entry) => `#${entry.id} (${rejections[entry.reason] ?? entry.reason.toLowerCase().replaceAll('_', ' ')})`)
+    .join(', ');
   const reasons = {
     NO_MATCHING_OFFER: 'No open offer matches this channel, territory and window.',
     ABOVE_CAP: 'The matching offers are above the price cap you set.',
@@ -76,9 +84,11 @@ export function render({ coverage, plan }) {
       : '';
     const money = plan.requests.length > 1 ? ` Together: ${plan.totalMicroCcd} microCCD.` : '';
     const over = plan.withinCap ? '' : ` That total is above the cap you set.`;
-    request.textContent = `${asks}.${money}${rest}${over} Nothing is authorized here; the next step is the existing purchase flow.`;
+    const unusable = rejected ? ` Not usable: ${rejected}.` : '';
+    request.textContent = `${asks}.${money}${rest}${over}${unusable} Nothing is authorized here; the next step is the existing purchase flow.`;
   } else {
-    request.textContent = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
+    const base = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
+    request.textContent = rejected ? `${base} Not usable: ${rejected}.` : base;
   }
   result.hidden = false;
 }
