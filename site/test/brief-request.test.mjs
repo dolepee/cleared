@@ -359,3 +359,33 @@ test('one broad offer closing two sub-windows is bought once and merged', () => 
     { start: '2026-12-10', endExclusive: '2026-12-15' },
   ]);
 });
+
+test('one broad offer closes two placements in the same scope for one price', () => {
+  const coverage = coverageFor([
+    { ...placement, start: '2026-12-01', endExclusive: '2026-12-05' },
+    { ...placement, start: '2026-12-10', endExclusive: '2026-12-15' },
+  ]);
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 2, runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '500' }),
+      offer({ id: 3, runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '300' }),
+      offer({ id: 4, runStart: '2026-12-10', runEndExclusive: '2026-12-15', priceMicroCcd: '300' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.equal(plan.requests.length, 1);
+  assert.equal(plan.requests[0].offerId, '2');
+  assert.equal(plan.totalMicroCcd, '500');
+});
+
+test('an oversized numeric expiry is refused, not read as never expiring', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [offer({ expiry: '9'.repeat(400) })],
+  });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected.map((entry) => entry.reason), ['NO_EXPIRY']);
+});

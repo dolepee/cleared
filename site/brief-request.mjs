@@ -18,6 +18,9 @@ import { normalizeScope, sameScope, scopeMismatch } from './scope.mjs';
 
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
+const iso_of = (value) => (typeof value === 'number' ? iso(value) : iso(day(value, 'a span date')));
+const spans_overlap = (offer, spans) => spans.some((span) =>
+  day(offer.runStart, 'the offer start') <= day(span.start) && day(offer.runEndExclusive, 'the offer end') >= day(span.endExclusive));
 
 // An explicit non-negative integer, or nothing. Never a silent zero: a missing
 // price would otherwise sort first and read as a free purchase.
@@ -34,7 +37,12 @@ export function readInstant(value) {
   if (typeof value === 'bigint') return value >= 0n ? Number(value) : null;
   if (typeof value === 'string') {
     const trimmed = value.trim();
-    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    if (/^\d+$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      // An oversized digit string becomes Infinity, which would read as a
+      // permit that never expires.
+      return Number.isSafeInteger(numeric) ? numeric : null;
+    }
     const parsed = Date.parse(trimmed);
     return Number.isFinite(parsed) ? parsed : null;
   }
@@ -108,6 +116,70 @@ function detail(entry, span, asset) {
   };
 }
 
+// Cheapest way to cover every required segment with offers that may each be
+// bought once. Greedy per placement is what produced a dozen review findings:
+// it cannot see that one broad offer is cheaper than two narrow ones, or that
+// the same offer closes two placements. This is a small dynamic programme over
+// the day boundaries instead.
+function cheapestCover(spans, candidates) {
+  const points = [...new Set(spans.flatMap((span) => [day(span.start), day(span.endExclusive)]))].sort((a, b) => a - b);
+  const required = [];
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    const start = points[index];
+    const end = points[index + 1];
+    if (spans.some((span) => day(span.start) <= start && day(span.endExclusive) >= end)) {
+      required.push({ start, end });
+    }
+  }
+  if (required.length === 0) return { chosen: [], unmet: [] };
+
+  const options = candidates.map((entry) => {
+    const start = day(entry.offer.runStart, 'the offer start');
+    const end = day(entry.offer.runEndExclusive, 'the offer end');
+    let lo = required.findIndex((segment) => segment.start >= start && segment.end <= end);
+    if (lo === -1) return { ...entry, lo: -1, hi: -1 };
+    let hi = lo;
+    while (hi + 1 < required.length && required[hi + 1].end <= end) hi += 1;
+    return { ...entry, lo, hi };
+  }).filter((entry) => entry.lo !== -1);
+
+  const dp = new Array(required.length + 1).fill(null);
+  const choice = new Array(required.length + 1).fill(null);
+  dp[0] = 0n;
+  for (let position = 1; position <= required.length; position += 1) {
+    for (const entry of options) {
+      if (entry.hi < position - 1 || entry.lo > position - 1) continue;
+      const previous = dp[entry.lo];
+      if (previous === null) continue;
+      const total = previous + entry.price;
+      if (dp[position] === null || total < dp[position]) {
+        dp[position] = total;
+        choice[position] = entry;
+      }
+    }
+  }
+
+  let reachable = required.length;
+  while (reachable > 0 && dp[reachable] === null) reachable -= 1;
+
+  const chosen = [];
+  for (let position = reachable; position > 0;) {
+    const entry = choice[position];
+    chosen.push({ entry, from: entry.lo, to: entry.hi });
+    position = entry.lo;
+  }
+
+  // Anything past the furthest covered segment stays unbought, reported as the
+  // spans it covers rather than as an empty gap.
+  const unmet = [];
+  for (const segment of required.slice(reachable)) {
+    const last = unmet.at(-1);
+    if (last && segment.start <= last.end) last.end = Math.max(last.end, segment.end);
+    else unmet.push({ start: segment.start, end: segment.end });
+  }
+  return { chosen: chosen.reverse(), unmet, required };
+}
+
 function mergeDaySpans(spans) {
   const sorted = [...spans].sort((a, b) => day(a[0]) - day(b[0]) || day(a[1]) - day(b[1]));
   const merged = [];
@@ -154,75 +226,50 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
   const unmet = [];
   const seenScopes = new Set();
 
+  const groups = [];
   for (const asset of coverage.assets.filter((entry) => entry.missingDays > 0)) {
-    const key = [asset.assetHash, asset.creator, asset.licensee, asset.channel, asset.territory,
-      asset.requested.start, asset.requested.endExclusive].join('\u0000');
-    if (seenScopes.has(key)) continue;
-    seenScopes.add(key);
+    const existing = groups.find((group) => sameScope(group.asset, asset));
+    if (existing) {
+      existing.spans.push(...asset.missing.map((span) => ({ start: span.start, endExclusive: span.endExclusive })));
+      continue;
+    }
+    groups.push({ asset, spans: asset.missing.map((span) => ({ start: span.start, endExclusive: span.endExclusive })) });
+  }
 
+  for (const group of groups) {
+    const { asset } = group;
     const scoped = [];
     for (const entry of eligible) {
-      if (sameScope(entry.scope, asset)) {
-        scoped.push(entry);
-      } else {
+      if (sameScope(entry.scope, asset)) scoped.push(entry);
+      else {
         const reason = scopeMismatch(entry.scope, asset);
         if (reason) rejected.push({ id: entry.offer.id, reason });
       }
     }
-    const spans = asset.missing;
-    const overall = { start: spans[0].start, endExclusive: spans.at(-1).endExclusive };
-    const cheapest = (left, right) =>
-      (left.price < right.price ? -1 : left.price > right.price ? 1 : 0) || Number(left.offer.id) - Number(right.offer.id);
-
     for (const entry of scoped) {
-      if (!spans.some((span) => covers(entry.offer, span))) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
+      if (!spans_overlap(entry.offer, group.spans)) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
     }
 
-    const options = [];
-    const whole = scoped.filter((entry) => covers(entry.offer, overall)).sort(cheapest);
-    if (whole.length > 0) {
-      options.push({
-        complete: true,
-        total: whole[0].price,
-        requests: [detail(whole[0], overall, asset)],
-        unmet: [],
-      });
-    }
-
-    const splitRequests = [];
-    const splitUnmet = [];
-    for (const span of spans) {
-      const matching = scoped.filter((entry) => covers(entry.offer, span)).sort(cheapest);
-      if (matching.length > 0) splitRequests.push(detail(matching[0], span, asset));
-      else {
-        splitUnmet.push({
-          assetHash: asset.assetHash, creator: asset.creator, licensee: asset.licensee,
-          channel: asset.channel, territory: asset.territory,
-          covers: { start: span.start, endExclusive: span.endExclusive },
-        });
+    const { chosen, unmet: unmetSpans } = cheapestCover(group.spans, scoped);
+    for (const { entry, from, to } of chosen) {
+      const window = {
+        start: day(entry.offer.runStart, 'the offer start'),
+        endExclusive: day(entry.offer.runEndExclusive, 'the offer end'),
+      };
+      const relevant = mergeDaySpans(group.spans.map((span) => [span.start, span.endExclusive]))
+        .filter((span) => day(span.start) < window.endExclusive && day(span.endExclusive) > window.start);
+      for (const span of relevant) {
+        requests.push(detail(entry, span, asset));
       }
+      void from; void to;
     }
-    if (splitRequests.length > 0) {
-      options.push({
-        complete: splitUnmet.length === 0,
-        total: splitRequests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n),
-        requests: splitRequests,
-        unmet: splitUnmet,
+    for (const span of unmetSpans) {
+      unmet.push({
+        assetHash: asset.assetHash, creator: asset.creator, licensee: asset.licensee,
+        channel: asset.channel, territory: asset.territory,
+        covers: { start: iso_of(span.start), endExclusive: iso_of(span.end) },
       });
     }
-
-    if (options.length === 0) {
-      unmet.push(...splitUnmet);
-      continue;
-    }
-
-    options.sort((left, right) => {
-      if (left.complete !== right.complete) return left.complete ? -1 : 1;
-      if (left.total !== right.total) return left.total < right.total ? -1 : 1;
-      return left.requests.length - right.requests.length;
-    });
-    requests.push(...options[0].requests);
-    unmet.push(...options[0].unmet);
   }
 
   // One offer can close several placements, but it is bought once: merge the
