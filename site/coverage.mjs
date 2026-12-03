@@ -25,15 +25,13 @@ export function utcDay(value, label) {
 
 const day = utcDay;
 
-// Asset hashes are hex, so case carries nothing. Channel and territory are
-// labels, so case is cosmetic. Creator identifiers are Concordium Base58
-// addresses, where case is significant: comparing them case-insensitively can
-// match a different account.
+// Only asset hashes fold case, because they are hex. Channel, territory and
+// creator all compare exactly, because the authorization path compares them
+// exactly: a case difference here would report coverage that the purchase then
+// refuses as a scope mismatch.
 const sameHex = (value, other) =>
   String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const sameLabel = (value, other) =>
-  String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const sameAddress = (value, other) =>
+const sameExactly = (value, other) =>
   String(value ?? '').trim() === String(other ?? '').trim();
 
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
@@ -79,7 +77,7 @@ function normalizePlacement(placement, assetHash, label) {
     assetHash,
     creator: placement?.creator ? String(placement.creator).trim() : null,
     channel: String(placement?.channel ?? '').trim(),
-    territory: String(placement?.territory ?? '').trim().toUpperCase(),
+    territory: String(placement?.territory ?? '').trim(),
     start: day(placement?.start, `${label} start`),
     endExclusive: day(placement?.endExclusive, `${label} exclusive end`),
   };
@@ -108,9 +106,9 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
       'A placement must end after it starts.');
     const owned = holdings
       .filter((grant) => sameHex(grant?.assetHash, requested.assetHash) &&
-        sameLabel(grant?.channel, requested.channel) &&
-        sameLabel(grant?.territory, requested.territory) &&
-        (!requested.creator || sameAddress(grant?.creator, requested.creator)))
+        sameExactly(grant?.channel, requested.channel) &&
+        sameExactly(grant?.territory, requested.territory) &&
+        (!requested.creator || sameExactly(grant?.creator, requested.creator)))
       .map((grant) => ({ start: day(grant.start, 'a held start'), end: day(grant.endExclusive, 'a held end') }))
       .filter((span) => span.start < span.end);
 

@@ -141,5 +141,74 @@ test('without a whole-window offer it asks per span and reports what stays unmet
   assert.equal(plan.complete, false);
   assert.equal(plan.reason, 'PARTIAL_COVERAGE');
   assert.deepEqual(plan.requests.map((request) => request.covers.start), ['2026-12-01']);
-  assert.deepEqual(plan.unmet, [{ covers: { start: '2026-12-10', endExclusive: '2026-12-15' } }]);
+  assert.deepEqual(plan.unmet.map((u) => u.covers), [{ start: '2026-12-10', endExclusive: '2026-12-15' }]);
+});
+
+test('every uncovered placement is planned, not just the first', () => {
+  const coverage = deriveCoverage({
+    brief: {
+      assetHash: asset,
+      placements: [
+        { channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+      ],
+    },
+  });
+  assert.equal(coverage.assets.length, 2);
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 1, territory: 'US', runStart: '2026-12-01', runEndExclusive: '2026-12-05' }),
+      offer({ id: 2, territory: 'EU', runStart: '2026-12-01', runEndExclusive: '2026-12-05' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests.map((request) => request.territory).sort(), ['EU', 'US']);
+});
+
+test('the price cap applies to the total when several offers are needed', () => {
+  const coverage = deriveCoverage({
+    brief: {
+      assetHash: asset,
+      placements: [
+        { channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+      ],
+    },
+  });
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 1, territory: 'US', runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '700' }),
+      offer({ id: 2, territory: 'EU', runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '700' }),
+    ],
+    priceCapMicroCcd: '1000',
+  });
+  assert.equal(plan.requests.length, 2);
+  assert.equal(plan.totalMicroCcd, '1400');
+  assert.equal(plan.withinCap, false);
+  assert.equal(plan.complete, false);
+  assert.equal(plan.reason, 'TOTAL_ABOVE_CAP');
+});
+
+test('an offer without an explicit price is malformed, never free', () => {
+  const coverage = coverageFor([placement]);
+  for (const price of [undefined, null, '', 'abc', -1, 1.5]) {
+    const plan = planPurchase({ coverage, offers: [offer({ priceMicroCcd: price })] });
+    assert.equal(plan.requests.length, 0, String(price));
+    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'INVALID_PRICE' }], String(price));
+  }
+});
+
+test('channel and territory case differences are not coverage', () => {
+  const upper = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'us',
+    start: '2026-12-01', endExclusive: '2026-12-15',
+  }]);
+  assert.equal(upper.covered, false);
+  const channel = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', channel: 'Paid-Social', territory: 'US',
+    start: '2026-12-01', endExclusive: '2026-12-15',
+  }]);
+  assert.equal(channel.covered, false);
 });

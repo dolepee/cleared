@@ -59,12 +59,14 @@ export function render({ coverage, plan }) {
     request.textContent = '';
   } else if (plan.requests.length > 0) {
     const asks = plan.requests
-      .map((entry) => `Offer #${entry.offerId} covers ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
+      .map((entry) => `Offer #${entry.offerId} covers ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
       .join('; ');
     const rest = plan.unmet.length > 0
-      ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`
+      ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`
       : '';
-    request.textContent = `${asks}.${rest} Nothing is authorized here; the next step is the existing purchase flow.`;
+    const money = plan.requests.length > 1 ? ` Together: ${plan.totalMicroCcd} microCCD.` : '';
+    const over = plan.withinCap ? '' : ` That total is above the cap you set.`;
+    request.textContent = `${asks}.${money}${rest}${over} Nothing is authorized here; the next step is the existing purchase flow.`;
   } else {
     request.textContent = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
   }

@@ -1,41 +1,46 @@
 // Turn a coverage result into the purchase asks that would actually close it.
 //
-// Two rules learned the hard way: a recommendation must close the whole gap,
-// not the first slice of it, and an offer from another creator is not this
-// brief's to buy. This module selects; it never spends.
+// Four rules, each learned from a review finding: every uncovered placement is
+// planned, not just the first; a recommendation closes the whole gap, not its
+// first slice; the price cap applies to the total, not only per offer; and an
+// offer without an explicit price is malformed, not free.
 
 import { ensure } from './rights-scope.mjs';
 import { utcDay } from './coverage.mjs';
 
-// Hashes and labels fold case; Concordium Base58 creator addresses do not.
 const sameHex = (value, other) =>
   String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const sameLabel = (value, other) =>
-  String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const sameAddress = (value, other) =>
+const sameExactly = (value, other) =>
   String(value ?? '').trim() === String(other ?? '').trim();
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
-const micro = (value) => BigInt(value ?? 0);
-const priceOf = (offer) => micro(offer.priceMicroCcd);
-const cheapestFirst = (left, right) =>
-  (priceOf(left) < priceOf(right) ? -1 : priceOf(left) > priceOf(right) ? 1 : 0) ||
-  Number(left.id) - Number(right.id);
+
+// An explicit non-negative integer, or nothing. Never a silent zero: a missing
+// price would otherwise sort first and read as a free purchase.
+export function readPrice(value) {
+  if (typeof value === 'bigint') return value >= 0n ? value : null;
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : null;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return BigInt(value.trim());
+  return null;
+}
 
 function covers(offer, span) {
   return day(offer.runStart, 'the offer start') <= day(span.start) &&
     day(offer.runEndExclusive, 'the offer end') >= day(span.endExclusive);
 }
 
-function detail(offer, span, asset) {
+function detail(offer, span, asset, price) {
   return {
     offerId: String(offer.id),
     assetHash: asset.assetHash,
     channel: asset.channel,
     territory: asset.territory,
-    priceMicroCcd: String(priceOf(offer)),
+    priceMicroCcd: price.toString(),
     covers: { start: span.start, endExclusive: span.endExclusive },
-    offerWindow: { start: iso(day(offer.runStart, 'the offer start')), endExclusive: iso(day(offer.runEndExclusive, 'the offer end')) },
+    offerWindow: {
+      start: iso(day(offer.runStart, 'the offer start')),
+      endExclusive: iso(day(offer.runEndExclusive, 'the offer end')),
+    },
   };
 }
 
@@ -43,84 +48,103 @@ function detail(offer, span, asset) {
  * @param {object} input
  * @param {object} input.coverage the result of deriveCoverage
  * @param {object[]} input.offers creator offers
- * @param {string|number|bigint} [input.priceCapMicroCcd]
+ * @param {string|number|bigint} [input.priceCapMicroCcd] cap for the whole plan
  * @returns {{needed: boolean, complete: boolean, requests: object[], unmet: object[],
- *   reason: string|null, rejected: object[]}}
+ *   totalMicroCcd: string|null, withinCap: boolean, reason: string|null, rejected: object[]}}
  */
 export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
   ensure(coverage && Array.isArray(coverage.assets), 'INVALID_INPUT', 'A coverage result is required.');
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
   if (coverage.covered) {
-    return { needed: false, complete: true, requests: [], unmet: [], reason: null, rejected: [] };
-  }
-
-  const asset = coverage.assets.find((entry) => entry.missingDays > 0);
-  ensure(asset, 'INVALID_INPUT', 'A coverage result with missing days must name the asset.');
-  const cap = priceCapMicroCcd === undefined ? null : micro(priceCapMicroCcd);
-  const rejected = [];
-
-  const eligible = [];
-  for (const offer of offers) {
-    if (offer?.active === false) continue;
-    if (!sameHex(offer.assetHash, asset.assetHash)) continue;
-    if (!sameLabel(offer.channel, asset.channel)) continue;
-    if (asset.creator && !sameAddress(offer.creator, asset.creator)) {
-      rejected.push({ id: offer.id, reason: 'CREATOR' });
-      continue;
-    }
-    if (!sameLabel(offer.territory, asset.territory)) {
-      rejected.push({ id: offer.id, reason: 'TERRITORY' });
-      continue;
-    }
-    if (cap !== null && priceOf(offer) > cap) {
-      rejected.push({ id: offer.id, reason: 'ABOVE_CAP' });
-      continue;
-    }
-    eligible.push(offer);
-  }
-
-  // Prefer one offer that closes every missing span at once. An offer covering
-  // the first span alone would leave a later span unpaid, which is the defect
-  // this shape exists to prevent.
-  const spans = asset.missing;
-  const overall = { start: spans[0].start, endExclusive: spans.at(-1).endExclusive };
-  const whole = eligible.filter((offer) => covers(offer, overall)).sort(cheapestFirst);
-  if (whole.length > 0) {
     return {
-      needed: true,
-      complete: true,
-      requests: [detail(whole[0], overall, asset)],
-      unmet: [],
-      reason: null,
-      rejected,
+      needed: false, complete: true, requests: [], unmet: [],
+      totalMicroCcd: '0', withinCap: true, reason: null, rejected: [],
     };
   }
 
-  // An offer that matched scope but covers none of the missing spans is a
-  // window mismatch, and saying so is more useful than omitting it.
-  for (const offer of eligible) {
-    if (!spans.some((span) => covers(offer, span))) rejected.push({ id: offer.id, reason: 'WINDOW' });
+  const hasCap = !(priceCapMicroCcd === undefined || priceCapMicroCcd === null || priceCapMicroCcd === '');
+  const cap = hasCap ? readPrice(priceCapMicroCcd) : null;
+  ensure(!hasCap || cap !== null, 'INVALID_INPUT', 'The price cap must be a whole number of microCCD.');
+
+  const rejected = [];
+  const eligible = [];
+  for (const offer of offers) {
+    if (offer?.active === false) continue;
+    const price = readPrice(offer?.priceMicroCcd);
+    if (price === null) {
+      rejected.push({ id: offer?.id ?? null, reason: 'INVALID_PRICE' });
+      continue;
+    }
+    eligible.push({ offer, price });
   }
 
   const requests = [];
   const unmet = [];
-  for (const span of spans) {
-    const matching = eligible.filter((offer) => covers(offer, span)).sort(cheapestFirst);
-    if (matching.length > 0) requests.push(detail(matching[0], span, asset));
-    else unmet.push({ covers: { start: span.start, endExclusive: span.endExclusive } });
+
+  for (const asset of coverage.assets.filter((entry) => entry.missingDays > 0)) {
+    const scoped = [];
+    for (const entry of eligible) {
+      const { offer } = entry;
+      if (!sameHex(offer.assetHash, asset.assetHash)) continue;
+      if (!sameExactly(offer.channel, asset.channel)) continue;
+      if (asset.creator && !sameExactly(offer.creator, asset.creator)) {
+        rejected.push({ id: offer.id, reason: 'CREATOR' });
+        continue;
+      }
+      if (!sameExactly(offer.territory, asset.territory)) {
+        rejected.push({ id: offer.id, reason: 'TERRITORY' });
+        continue;
+      }
+      if (cap !== null && entry.price > cap) {
+        rejected.push({ id: offer.id, reason: 'ABOVE_CAP' });
+        continue;
+      }
+      scoped.push(entry);
+    }
+
+    const spans = asset.missing;
+    const overall = { start: spans[0].start, endExclusive: spans.at(-1).endExclusive };
+    const cheapest = (left, right) =>
+      (left.price < right.price ? -1 : left.price > right.price ? 1 : 0) || Number(left.offer.id) - Number(right.offer.id);
+
+    const whole = scoped.filter((entry) => covers(entry.offer, overall)).sort(cheapest);
+    if (whole.length > 0) {
+      requests.push(detail(whole[0].offer, overall, asset, whole[0].price));
+      continue;
+    }
+
+    for (const entry of scoped) {
+      if (!spans.some((span) => covers(entry.offer, span))) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
+    }
+
+    for (const span of spans) {
+      const matching = scoped.filter((entry) => covers(entry.offer, span)).sort(cheapest);
+      if (matching.length > 0) requests.push(detail(matching[0].offer, span, asset, matching[0].price));
+      else {
+        unmet.push({
+          assetHash: asset.assetHash, channel: asset.channel, territory: asset.territory,
+          covers: { start: span.start, endExclusive: span.endExclusive },
+        });
+      }
+    }
   }
 
-  if (requests.length === 0) {
-    const reason = rejected.some((entry) => entry.reason === 'ABOVE_CAP') ? 'ABOVE_CAP' : 'NO_MATCHING_OFFER';
-    return { needed: true, complete: false, requests: [], unmet, reason, rejected };
-  }
+  const total = requests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n);
+  const withinCap = cap === null || total <= cap;
+
+  let reason = null;
+  if (requests.length === 0) reason = rejected.some((entry) => entry.reason === 'ABOVE_CAP') ? 'ABOVE_CAP' : 'NO_MATCHING_OFFER';
+  else if (unmet.length > 0) reason = 'PARTIAL_COVERAGE';
+  else if (!withinCap) reason = 'TOTAL_ABOVE_CAP';
 
   return {
     needed: true,
-    complete: unmet.length === 0,
+    complete: requests.length > 0 && unmet.length === 0 && withinCap,
     requests,
     unmet,
-    reason: unmet.length === 0 ? null : 'PARTIAL_COVERAGE',
+    totalMicroCcd: total.toString(),
+    withinCap,
+    reason,
     rejected,
   };
 }
