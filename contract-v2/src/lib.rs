@@ -281,6 +281,165 @@ fn create_offer(ctx: &ReceiveContext, host: &mut Host<State>) -> Result<(), Crea
     Ok(())
 }
 
+// --- createOfferWithPermit ------------------------------------------------
+
+/// The domain string the creator signs, so a permit cannot be replayed into
+/// another contract or another version of this one.
+pub const CREATOR_PERMIT_DOMAIN: &str = "cleared.creator-permit/1";
+
+/// A creator's off-chain authorisation for one delegate to publish one offer.
+///
+/// The creator signs the canonical bytes of [`CreatorPermitMessage`]. The
+/// contract recomputes them and checks the signature against the creator's
+/// current account keys, so rotating a key cancels every unused permit.
+#[derive(Serial, Deserial, SchemaType, Debug, PartialEq, Eq)]
+pub struct CreatorPermit {
+    pub creator: AccountAddress,
+    pub delegate: AccountAddress,
+    pub permit_expiry: Timestamp,
+    pub signatures: AccountSignatures,
+}
+
+#[derive(Serial, Deserial, SchemaType)]
+pub struct CreateOfferWithPermitParam {
+    pub terms: Terms,
+    pub price: Amount,
+    pub expiry: Timestamp,
+    pub permit: CreatorPermit,
+}
+
+#[derive(Debug, PartialEq, Eq, Serial, Deserial, SchemaType, Reject)]
+pub enum CreateOfferWithPermitError {
+    MalformedParameter,
+    ExpiryInPast,
+    RunWindowInvalid,
+    TermsDigestMismatch,
+    ContractSender,
+    IdExhausted,
+    PermitExpired,
+    PermitExpiryAfterOffer,
+    PermitCreatorMismatch,
+    PermitDelegateMismatch,
+    PermitAccountMissing,
+    PermitSignatureInvalid,
+}
+
+/// The exact bytes a creator signs. Every field a delegate could otherwise
+/// change is inside: the contract address, the delegate, the terms digest and
+/// the price, plus both expiries.
+#[derive(Serial)]
+struct CreatorPermitMessage {
+    domain: String,
+    contract: ContractAddress,
+    creator: AccountAddress,
+    delegate: AccountAddress,
+    terms_digest: [u8; 32],
+    price: Amount,
+    offer_expiry: Timestamp,
+    permit_expiry: Timestamp,
+}
+
+pub fn creator_permit_message(
+    contract: ContractAddress,
+    creator: AccountAddress,
+    delegate: AccountAddress,
+    terms_digest: [u8; 32],
+    price: Amount,
+    offer_expiry: Timestamp,
+    permit_expiry: Timestamp,
+) -> Vec<u8> {
+    to_bytes(&CreatorPermitMessage {
+        domain: CREATOR_PERMIT_DOMAIN.to_string(),
+        contract,
+        creator,
+        delegate,
+        terms_digest,
+        price,
+        offer_expiry,
+        permit_expiry,
+    })
+}
+
+fn push_offer(state: &mut State, terms: Terms, price: Amount, expiry: Timestamp) -> Option<OfferId> {
+    let id = state.next_offer;
+    state.next_offer = id.checked_add(1)?;
+    let _ = state.offers.insert(id, Offer {
+        terms,
+        price,
+        expiry,
+        active: true,
+        purchased_by: None,
+    });
+    Some(id)
+}
+
+/// Publish an offer with a creator's signed authorisation instead of the
+/// creator's own transaction. The delegate can only publish the exact terms and
+/// price the creator signed, and only before `permit_expiry`; payment still goes
+/// to `terms.creator`, and no existing offer or grant is touched.
+#[receive(contract = "cleared", name = "createOfferWithPermit", parameter = "CreateOfferWithPermitParam", error = "CreateOfferWithPermitError", mutable)]
+fn create_offer_with_permit(
+    ctx: &ReceiveContext,
+    host: &mut Host<State>,
+) -> Result<(), CreateOfferWithPermitError> {
+    let param: CreateOfferWithPermitParam = ctx
+        .parameter_cursor()
+        .get()
+        .map_err(|_| CreateOfferWithPermitError::MalformedParameter)?;
+    let now = ctx.metadata().slot_time();
+    if param.expiry <= now {
+        return Err(CreateOfferWithPermitError::ExpiryInPast);
+    }
+    if !terms_well_formed(&param.terms) {
+        return Err(CreateOfferWithPermitError::RunWindowInvalid);
+    }
+    let delegate = match ctx.sender() {
+        Address::Account(a) => a,
+        Address::Contract(_) => return Err(CreateOfferWithPermitError::ContractSender),
+    };
+    let permit = &param.permit;
+    if permit.delegate != delegate {
+        return Err(CreateOfferWithPermitError::PermitDelegateMismatch);
+    }
+    if permit.creator != param.terms.creator {
+        return Err(CreateOfferWithPermitError::PermitCreatorMismatch);
+    }
+    if permit.permit_expiry <= now {
+        return Err(CreateOfferWithPermitError::PermitExpired);
+    }
+    // A permit may not outlive the offer it authorises.
+    if permit.permit_expiry > param.expiry {
+        return Err(CreateOfferWithPermitError::PermitExpiryAfterOffer);
+    }
+    if !digest_matches(&param.terms) {
+        return Err(CreateOfferWithPermitError::TermsDigestMismatch);
+    }
+    let message = creator_permit_message(
+        ctx.self_address(),
+        permit.creator,
+        permit.delegate,
+        param.terms.terms_digest,
+        param.price,
+        param.expiry,
+        permit.permit_expiry,
+    );
+    match host.check_account_signature(permit.creator, &permit.signatures, &message) {
+        Ok(true) => {}
+        Ok(false) => return Err(CreateOfferWithPermitError::PermitSignatureInvalid),
+        Err(CheckAccountSignatureError::MissingAccount) => {
+            return Err(CreateOfferWithPermitError::PermitAccountMissing)
+        }
+        Err(CheckAccountSignatureError::MalformedData) => {
+            return Err(CreateOfferWithPermitError::PermitSignatureInvalid)
+        }
+    }
+    let state = host.state_mut();
+    if push_offer(state, param.terms, param.price, param.expiry).is_none() {
+        return Err(CreateOfferWithPermitError::IdExhausted);
+    }
+    Ok(())
+}
+
 // --- createMandate --------------------------------------------------------
 
 #[derive(Serial, Deserial, SchemaType)]
