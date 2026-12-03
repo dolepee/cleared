@@ -179,7 +179,10 @@ function cheapestCover(spans, candidates) {
       position -= 1;
       continue;
     }
-    chosen.push({ entry, from: entry.lo, to: entry.hi });
+    // `to` is the boundary this entry actually closes, not the offer's global
+    // furthest reachable segment. A later offer in the chain may close the same
+    // segments; recording the global `hi` here would report them twice.
+    chosen.push({ entry, from: entry.lo, to: position - 1 });
     position = entry.lo;
   }
 

@@ -422,6 +422,28 @@ test('each request claims only the days its own offer closes', () => {
   assert.deepEqual(spans, ['2026-12-01/2026-12-05', '2026-12-05/2026-12-15']);
 });
 
+test('overlapping offers each report only the boundary they close', () => {
+  // Three abutting placements. Offer 1 could reach Dec 10 and offer 2 starts at
+  // Dec 5, so without the reconstruction boundary both would claim Dec 5-10.
+  const coverage = coverageFor([
+    { ...placement, start: '2026-12-01', endExclusive: '2026-12-05' },
+    { ...placement, start: '2026-12-05', endExclusive: '2026-12-10' },
+    { ...placement, start: '2026-12-10', endExclusive: '2026-12-15' },
+  ]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [
+      offer({ id: 1, runStart: '2026-12-01', runEndExclusive: '2026-12-10', priceMicroCcd: '100' }),
+      offer({ id: 2, runStart: '2026-12-05', runEndExclusive: '2026-12-15', priceMicroCcd: '100' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  const spans = plan.requests.flatMap((request) => request.spans)
+    .map((span) => `${span.start}/${span.endExclusive}`);
+  assert.deepEqual(spans, ['2026-12-01/2026-12-05', '2026-12-05/2026-12-15']);
+});
+
 test('an oversized numeric expiry is refused, not read as never expiring', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({
