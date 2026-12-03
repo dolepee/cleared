@@ -1,6 +1,10 @@
 name: Request Codex review
+# pull_request_target is refused on this public repository, so the request
+# never posted. Run on pull_request for branches inside this repository only;
+# a fork PR would receive a read-only token and is skipped by the job guard,
+# where a reviewer asks for the review by hand.
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, reopened, ready_for_review, synchronize]
 
@@ -9,13 +13,14 @@ permissions:
 
 jobs:
   request:
-    if: github.event.pull_request.draft == false
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     concurrency:
       group: codex-request-${{ github.event.pull_request.number }}
       cancel-in-progress: false
     steps:
-      # Uses the trusted base workflow. Never check out or execute PR code here.
+      # Runs the workflow from the PR head, so this job must never check out or
+      # execute PR code. It only reads the PR and posts one comment.
       - name: Request review for the current commit
         env:
           GH_TOKEN: ${{ github.token }}
