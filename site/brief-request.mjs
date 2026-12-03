@@ -69,7 +69,12 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
   const rejected = [];
   const eligible = [];
   for (const offer of offers) {
-    if (offer?.active === false) continue;
+    // The purchase path requires a truthy active flag, so anything else is
+    // malformed data rather than a live offer.
+    if (offer?.active !== true) {
+      rejected.push({ id: offer?.id ?? null, reason: 'NOT_ACTIVE' });
+      continue;
+    }
     const price = readPrice(offer?.priceMicroCcd);
     if (price === null) {
       rejected.push({ id: offer?.id ?? null, reason: 'INVALID_PRICE' });
@@ -107,26 +112,59 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
     const cheapest = (left, right) =>
       (left.price < right.price ? -1 : left.price > right.price ? 1 : 0) || Number(left.offer.id) - Number(right.offer.id);
 
+    // Two ways to close one asset: a single offer over every missing span, or a
+    // plan of one offer per span. Both are computed, then the cheaper complete
+    // plan wins; a complete plan always beats an incomplete one.
+    const options = [];
     const whole = scoped.filter((entry) => covers(entry.offer, overall)).sort(cheapest);
     if (whole.length > 0) {
-      requests.push(detail(whole[0].offer, overall, asset, whole[0].price));
-      continue;
+      options.push({
+        complete: true,
+        total: whole[0].price,
+        requests: [detail(whole[0].offer, overall, asset, whole[0].price)],
+        unmet: [],
+      });
     }
 
-    for (const entry of scoped) {
-      if (!spans.some((span) => covers(entry.offer, span))) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
-    }
-
+    const splitRequests = [];
+    const splitUnmet = [];
     for (const span of spans) {
       const matching = scoped.filter((entry) => covers(entry.offer, span)).sort(cheapest);
-      if (matching.length > 0) requests.push(detail(matching[0].offer, span, asset, matching[0].price));
-      else {
+      if (matching.length > 0) splitRequests.push(detail(matching[0].offer, span, asset, matching[0].price));
+      else splitUnmet.push({
+        assetHash: asset.assetHash, channel: asset.channel, territory: asset.territory,
+        covers: { start: span.start, endExclusive: span.endExclusive },
+      });
+    }
+    if (splitRequests.length > 0) {
+      options.push({
+        complete: splitUnmet.length === 0,
+        total: splitRequests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n),
+        requests: splitRequests,
+        unmet: splitUnmet,
+      });
+    }
+
+    if (options.length === 0) {
+      for (const entry of scoped) {
+        if (!spans.some((span) => covers(entry.offer, span))) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
+      }
+      for (const span of spans) {
         unmet.push({
           assetHash: asset.assetHash, channel: asset.channel, territory: asset.territory,
           covers: { start: span.start, endExclusive: span.endExclusive },
         });
       }
+      continue;
     }
+
+    options.sort((left, right) => {
+      if (left.complete !== right.complete) return left.complete ? -1 : 1;
+      if (left.total !== right.total) return left.total < right.total ? -1 : 1;
+      return left.requests.length - right.requests.length;
+    });
+    requests.push(...options[0].requests);
+    unmet.push(...options[0].unmet);
   }
 
   const total = requests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n);

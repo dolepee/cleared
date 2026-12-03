@@ -212,3 +212,46 @@ test('channel and territory case differences are not coverage', () => {
   }]);
   assert.equal(channel.covered, false);
 });
+
+test('a cheaper split plan beats a dearer whole-window offer', () => {
+  const coverage = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    start: '2026-12-05', endExclusive: '2026-12-10',
+  }]);
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 1, runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '100' }),
+      offer({ id: 2, runStart: '2026-12-10', runEndExclusive: '2026-12-15', priceMicroCcd: '100' }),
+      offer({ id: 3, runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '900' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.equal(plan.totalMicroCcd, '200');
+  assert.deepEqual(plan.requests.map((request) => request.offerId), ['1', '2']);
+});
+
+test('a complete whole-window offer beats an incomplete split plan even when dearer', () => {
+  const coverage = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    start: '2026-12-05', endExclusive: '2026-12-10',
+  }]);
+  const plan = planPurchase({
+    coverage,
+    offers: [
+      offer({ id: 1, runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '100' }),
+      offer({ id: 3, runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '900' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests.map((request) => request.offerId), ['3']);
+});
+
+test('an offer that is not explicitly active is refused as malformed', () => {
+  const coverage = coverageFor([placement]);
+  for (const active of [undefined, 'true', 1, null]) {
+    const plan = planPurchase({ coverage, offers: [offer({ active })] });
+    assert.equal(plan.requests.length, 0, String(active));
+    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NOT_ACTIVE' }], String(active));
+  }
+});
