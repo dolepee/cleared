@@ -63,7 +63,7 @@ export function render({ coverage, plan }) {
     const label = entry.id === null || entry.id === undefined ? 'an offer' : `#${entry.id}`;
     const reason = rejections[entry.reason] ?? entry.reason.toLowerCase().replaceAll('_', ' ');
     const key = `${label}\u0000${reason}`;
-    refused.set(key, `(${reason})` === '' ? label : `${label} (${reason})`);
+    refused.set(key, `${label} (${reason})`);
   }
   const rejected = [...new Set(refused.values())].join(', ');
   const reasons = {
