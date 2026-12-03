@@ -255,3 +255,36 @@ test('an offer that is not explicitly active is refused as malformed', () => {
     assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NOT_ACTIVE' }], String(active));
   }
 });
+
+test('duplicate placements are bought once, not twice', () => {
+  const coverage = deriveCoverage({
+    brief: {
+      assetHash: asset,
+      placements: [
+        { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+        { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+      ],
+    },
+  });
+  const plan = planPurchase({ coverage, offers: [offer({ id: 5, priceMicroCcd: '650000' })] });
+  assert.equal(plan.requests.length, 1);
+  assert.equal(plan.totalMicroCcd, '650000');
+  assert.equal(plan.complete, true);
+});
+
+test('one single-sale offer cannot be counted twice for two spans', () => {
+  const coverage = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    start: '2026-12-05', endExclusive: '2026-12-10',
+  }]);
+  // One offer spans only 1-5; it would be picked for the first span and, if not
+  // deduplicated, counted again for nothing.
+  const plan = planPurchase({
+    coverage,
+    offers: [offer({ id: 1, runStart: '2026-12-01', runEndExclusive: '2026-12-05', priceMicroCcd: '100' })],
+  });
+  assert.equal(plan.requests.length, 1);
+  assert.equal(plan.totalMicroCcd, '100');
+  assert.equal(plan.complete, false);
+  assert.deepEqual(plan.unmet.map((entry) => entry.covers.start), ['2026-12-10']);
+});

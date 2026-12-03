@@ -85,8 +85,14 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
 
   const requests = [];
   const unmet = [];
+  const seenScopes = new Set();
 
   for (const asset of coverage.assets.filter((entry) => entry.missingDays > 0)) {
+    // Two identical placements are one thing to buy, not two.
+    const scopeKey = [asset.assetHash, asset.creator ?? '', asset.channel, asset.territory,
+      asset.requested.start, asset.requested.endExclusive].join('|');
+    if (seenScopes.has(scopeKey)) continue;
+    seenScopes.add(scopeKey);
     const scoped = [];
     for (const entry of eligible) {
       const { offer } = entry;
@@ -166,6 +172,25 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
     requests.push(...options[0].requests);
     unmet.push(...options[0].unmet);
   }
+
+  // An offer is single-sale, so the same offer cannot close two spans: the
+  // first redemption spends it and the second would fail. Keep the first,
+  // report the rest as uncovered rather than counting them twice.
+  const usedOffers = new Set();
+  const deduped = [];
+  for (const request of requests) {
+    if (usedOffers.has(request.offerId)) {
+      unmet.push({
+        assetHash: request.assetHash, channel: request.channel, territory: request.territory,
+        covers: request.covers, reason: 'SINGLE_SALE',
+      });
+      continue;
+    }
+    usedOffers.add(request.offerId);
+    deduped.push(request);
+  }
+  requests.length = 0;
+  requests.push(...deduped);
 
   const total = requests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n);
   const withinCap = cap === null || total <= cap;
