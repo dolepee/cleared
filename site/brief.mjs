@@ -51,16 +51,22 @@ export function render({ coverage, plan }) {
   }
 
   const request = byId('result-request');
-  if (plan.needed && plan.request) {
-    request.textContent = `Offer #${plan.request.offerId} covers ${plan.request.covers.start} to ${plan.request.covers.endExclusive} at ${plan.request.priceMicroCcd} microCCD. Nothing is authorized here; the next step is the existing purchase flow.`;
-  } else if (plan.needed) {
-    const reasons = {
-      NO_MATCHING_OFFER: 'No open offer matches this channel, territory and window.',
-      ABOVE_CAP: 'The matching offers are above the price cap you set.',
-    };
-    request.textContent = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
-  } else {
+  const reasons = {
+    NO_MATCHING_OFFER: 'No open offer matches this channel, territory and window.',
+    ABOVE_CAP: 'The matching offers are above the price cap you set.',
+  };
+  if (!plan.needed) {
     request.textContent = '';
+  } else if (plan.requests.length > 0) {
+    const asks = plan.requests
+      .map((entry) => `Offer #${entry.offerId} covers ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
+      .join('; ');
+    const rest = plan.unmet.length > 0
+      ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`
+      : '';
+    request.textContent = `${asks}.${rest} Nothing is authorized here; the next step is the existing purchase flow.`;
+  } else {
+    request.textContent = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
   }
   result.hidden = false;
 }
