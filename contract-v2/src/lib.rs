@@ -432,7 +432,18 @@ fn create_offer_with_permit(
         param.expiry,
         permit.permit_expiry,
     );
-    match host.check_account_signature(permit.creator, &permit.signatures, &message) {
+    // Concordium signMessage signs SHA-256(account || eight zero bytes ||
+    // UTF-8 message). The wallet receives the canonical permit as lowercase hex.
+    let mut wallet_message = Vec::with_capacity(40 + message.len() * 2);
+    wallet_message.extend_from_slice(permit.creator.as_ref());
+    wallet_message.extend_from_slice(&[0; 8]);
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for &byte in &message {
+        wallet_message.push(HEX_DIGITS[(byte >> 4) as usize]);
+        wallet_message.push(HEX_DIGITS[(byte & 0x0f) as usize]);
+    }
+    let digest = ExternCryptoPrimitives.hash_sha2_256(&wallet_message);
+    match host.check_account_signature(permit.creator, &permit.signatures, &digest.0) {
         Ok(true) => {}
         Ok(false) => return Err(CreateOfferWithPermitError::PermitSignatureInvalid),
         Err(CheckAccountSignatureError::MissingAccount) => {

@@ -39,16 +39,18 @@ permit single-use without a migration hook.
 
 A creator signs `cleared.creator-permit/1`: the domain string, this contract's
 address, the creator, the delegate, the terms digest, the exact price and both
-expiries. The delegate submits those bytes with the signature. The contract
-re-derives the message, calls `check_account_signature` against the creator's
+expiries. The creator passes the lowercase hex from `permitMessageHex` as
+text to Concordium's `signMessage`. The delegate submits the permit fields and
+wallet signature. The contract re-derives the wallet message digest and calls
+`check_account_signature` against the creator's
 current account keys, and refuses anything that does not reproduce the signed
 terms and price exactly.
 
 The permit is single-use: the SHA-256 of the signed bytes is written to
-`consumed_permits` before the offer, and a repeat submission is refused with
-`PermitAlreadyUsed`. Two independently signed permits for the same terms are
-still two permits, and each publishes one offer. Key rotation cancels every
-unused permit because the check reads the account's current keys.
+`consumed_permits` in the same transaction as the offer, and a repeat submission is refused with
+`PermitAlreadyUsed`. Signing the same payload again does not reset it.
+Replacing the keys that signed an unused permit invalidates that permit
+because the check uses the account's current credentials.
 
 ## Two clocks
 

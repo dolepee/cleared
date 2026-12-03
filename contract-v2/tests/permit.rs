@@ -204,11 +204,17 @@ fn permit_for(
         Timestamp::from_timestamp_millis(expiry),
         Timestamp::from_timestamp_millis(permit_expiry),
     );
+    let mut wallet_digest = Sha256::new();
+    wallet_digest.update(terms.creator.0);
+    wallet_digest.update([0u8; 8]);
+    for byte in &message {
+        wallet_digest.update(format!("{byte:02x}").as_bytes());
+    }
     CreatorPermit {
         creator: terms.creator,
         delegate,
         permit_expiry: Timestamp::from_timestamp_millis(permit_expiry),
-        signatures: account_signatures(signer, &message),
+        signatures: account_signatures(signer, &wallet_digest.finalize()),
     }
 }
 
