@@ -85,6 +85,26 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
   const eligible = [];
   const rejected = [];
+
+  // One offer id must mean one offer. Two records sharing an id but describing
+  // different terms are ambiguous: the plan cannot know which one a purchase
+  // would address, and treating them as separate offers would let it buy the
+  // same id twice and still call the result complete. Refuse the whole id.
+  const signatures = new Map();
+  for (const offer of offers) {
+    const id = readOfferId(offer?.id);
+    if (id === null) continue;
+    const key = String(id);
+    const signature = JSON.stringify([
+      offer?.assetHash, offer?.creator, offer?.licensee, offer?.channel, offer?.territory,
+      offer?.runStart, offer?.runEndExclusive, String(offer?.priceMicroCcd), offer?.expiry, offer?.active,
+    ]);
+    if (!signatures.has(key)) signatures.set(key, new Set());
+    signatures.get(key).add(signature);
+  }
+  const conflicting = new Set([...signatures].filter(([, set]) => set.size > 1).map(([key]) => key));
+
+  const seen = new Set();
   for (const offer of offers) {
     // The purchase path needs a truthy active flag, so anything else is
     // malformed data rather than a live offer.
@@ -93,6 +113,17 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
       rejected.push({ id: null, reason: 'INVALID_ID' });
       continue;
     }
+    if (conflicting.has(String(id))) {
+      // One refusal per ambiguous id, not one per record.
+      if (!conflicting.has(`reported:${String(id)}`)) {
+        conflicting.add(`reported:${String(id)}`);
+        rejected.push({ id, reason: 'CONFLICTING_ID' });
+      }
+      continue;
+    }
+    // An identical duplicate is the same offer pasted twice; keep it once.
+    if (seen.has(String(id))) continue;
+    seen.add(String(id));
     if (offer?.active !== true) {
       rejected.push({ id, reason: 'NOT_ACTIVE' });
       continue;

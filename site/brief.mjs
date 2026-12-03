@@ -53,7 +53,7 @@ export function render({ coverage, plan }) {
   const request = byId('result-request');
   const rejections = {
     EXPIRED: 'expired', NOT_ACTIVE: 'closed', NO_EXPIRY: 'has no expiry',
-    INVALID_ID: 'has no usable offer id',
+    INVALID_ID: 'has no usable offer id', CONFLICTING_ID: 'is listed twice with different terms',
     INVALID_PRICE: 'has no readable price', SCOPE: 'is for a different scope',
     WINDOW: 'does not overlap the missing days', ABOVE_CAP: 'is above the cap',
   };

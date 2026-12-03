@@ -543,3 +543,26 @@ test('a padded or zero-padded id is refused, because the buyer refuses it', () =
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: '7' })] });
   assert.deepEqual(plan.requests.map((request) => request.offerId), ['7']);
 });
+
+test('the same offer id with different terms is refused, not bought twice', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [
+      offer({ id: 7, runStart: '2026-12-01', runEndExclusive: '2026-12-08', priceMicroCcd: '100' }),
+      offer({ id: 7, runStart: '2026-12-08', runEndExclusive: '2026-12-15', priceMicroCcd: '100' }),
+    ],
+  });
+  assert.equal(plan.requests.length, 0);
+  assert.equal(plan.complete, false);
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CONFLICTING_ID' }]);
+});
+
+test('the same offer pasted twice is one offer, not two', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: 7 }), offer({ id: 7 })] });
+  assert.equal(plan.requests.length, 1);
+  assert.equal(plan.totalMicroCcd, '650000');
+  assert.equal(plan.complete, true);
+});
