@@ -11,6 +11,7 @@
 // brand is not coverage no matter how well its dates fit.
 
 import { ensure } from './rights-scope.mjs';
+import { normalizeScope, sameScope } from './scope.mjs';
 
 const DAY = 86_400_000;
 
@@ -28,15 +29,6 @@ export function utcDay(value, label) {
 }
 
 const day = utcDay;
-
-// Only asset hashes fold case, because they are hex. Channel, territory and
-// creator all compare exactly, because the authorization path compares them
-// exactly: a case difference here would report coverage that the purchase then
-// refuses as a scope mismatch.
-const sameHex = (value, other) =>
-  String(value ?? '').trim().toLowerCase() === String(other ?? '').trim().toLowerCase();
-const sameExactly = (value, other) =>
-  String(value ?? '').trim() === String(other ?? '').trim();
 
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 
@@ -76,18 +68,12 @@ function within(spans, requested) {
 const days = (spans) => Math.round(spans.reduce((total, span) => total + span.end - span.start, 0) / DAY);
 const show = (spans) => spans.map((span) => ({ start: iso(span.start), endExclusive: iso(span.end) }));
 
+
 function normalizePlacement(placement, assetHash, label) {
-  // The brand is part of the licence, not a label on the purchase. Without it
-  // a grant (or an offer) for another brand would read as coverage and then be
-  // refused by the purchase path as a scope mismatch, so require it here.
-  const licensee = typeof placement?.licensee === 'string' ? placement.licensee.trim() : '';
-  ensure(licensee, 'INVALID_INPUT', `${label} must name the licensee (brand) it is for.`);
+  // The scope is normalised once, by the same code that normalises an offer, so
+  // a field cannot be compared one way here and another way there.
   return {
-    assetHash,
-    creator: placement?.creator ? String(placement.creator).trim() : null,
-    licensee,
-    channel: String(placement?.channel ?? '').trim(),
-    territory: String(placement?.territory ?? '').trim(),
+    ...normalizeScope({ ...placement, assetHash }, label),
     start: day(placement?.start, `${label} start`),
     endExclusive: day(placement?.endExclusive, `${label} exclusive end`),
   };
@@ -115,11 +101,7 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
     ensure(requested.start < requested.endExclusive, 'INVALID_INPUT',
       'A placement must end after it starts.');
     const owned = holdings
-      .filter((grant) => sameHex(grant?.assetHash, requested.assetHash) &&
-        sameExactly(grant?.licensee, requested.licensee) &&
-        sameExactly(grant?.channel, requested.channel) &&
-        sameExactly(grant?.territory, requested.territory) &&
-        (!requested.creator || sameExactly(grant?.creator, requested.creator)))
+      .filter((grant) => sameScope(grant, requested))
       .map((grant) => ({ start: day(grant.start, 'a held start'), end: day(grant.endExclusive, 'a held end') }))
       .filter((span) => span.start < span.end);
 

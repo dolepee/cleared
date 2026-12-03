@@ -150,8 +150,8 @@ test('every uncovered placement is planned, not just the first', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -172,8 +172,8 @@ test('the price cap applies to the total when several offers are needed', () => 
     brief: {
       assetHash: asset,
       placements: [
-        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
