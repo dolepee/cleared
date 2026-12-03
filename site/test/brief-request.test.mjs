@@ -11,7 +11,8 @@ const coverageFor = (placements, holdings = []) =>
 const placement = { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
 const offer = (overrides = {}) => ({
   id: 7, assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
-  runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, expiry: '2030-01-01', ...overrides,
+  runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, expiry: '2030-01-01',
+  purchasedBy: null, ...overrides,
 });
 
 test('a fully covered brief asks for nothing', () => {
@@ -120,10 +121,10 @@ test('an asset hash still matches when its hex case differs', () => {
 
 test('an offer dated with an impossible calendar date is refused, not rolled over', () => {
   const coverage = coverageFor([placement]);
-  assert.throws(
-    () => planPurchase({ coverage, nowMs: NOW, offers: [offer({ runStart: '2026-02-30' })] }),
-    (error) => error.code === 'INVALID_INPUT' && /real calendar date/.test(error.message),
-  );
+  // Refused in the list, not thrown: one bad record must not lose the others.
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ runStart: '2026-02-30' })] });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'INVALID_WINDOW' }]);
 });
 
 test('a middle gap prefers one offer that closes every span, not the cheapest sliver', () => {
@@ -565,4 +566,80 @@ test('the same offer pasted twice is one offer, not two', () => {
   assert.equal(plan.requests.length, 1);
   assert.equal(plan.totalMicroCcd, '650000');
   assert.equal(plan.complete, true);
+});
+
+// The catalogue is the real source of offers: readOffers() nests the scope under
+// `terms`, names the end of the window `runEnd`, stores the window and expiry in
+// milliseconds and calls the price `price`. A preview that cannot read that
+// record cannot recommend anything the purchase flow would sell.
+const catalogueOffer = (overrides = {}) => ({
+  id: '7',
+  terms: {
+    creator: 'ccd:test:creator', agentTokenId: '1', expectedWalletNonce: '0',
+    assetHash: asset, licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    runStart: String(Date.parse('2026-12-01T00:00:00.000Z')),
+    runEnd: String(Date.parse('2026-12-15T00:00:00.000Z')),
+    termsDigest: 'cd'.repeat(32),
+  },
+  price: '650000', expiry: String(Date.parse('2030-01-01T00:00:00.000Z')),
+  active: true, purchasedBy: null, deployment: 'testnet',
+  ...overrides,
+});
+
+test('a catalogue offer record is planned exactly like the readable form', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [catalogueOffer()] });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.rejected, []);
+  assert.equal(plan.requests[0].offerId, '7');
+  assert.equal(plan.requests[0].priceMicroCcd, '650000');
+  assert.deepEqual(plan.requests[0].covers, { start: '2026-12-01', endExclusive: '2026-12-15' });
+  assert.deepEqual(plan.requests[0].purchaseWindow, { start: '2026-12-01', endExclusive: '2026-12-15' });
+});
+
+test('a catalogue window off a day boundary is refused, and the rest still plans', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [
+      catalogueOffer({ id: '1', terms: { ...catalogueOffer().terms, runStart: String(Date.parse('2026-12-01T12:00:00.000Z')) } }),
+      catalogueOffer({ id: '2' }),
+    ],
+  });
+  assert.deepEqual(plan.rejected, [{ id: '1', reason: 'INVALID_WINDOW' }]);
+  assert.deepEqual(plan.requests.map((request) => request.offerId), ['2']);
+  assert.equal(plan.complete, true);
+});
+
+test('an offer with no sale state is refused rather than read as unsold', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ purchasedBy: undefined })] });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'NO_SALE_STATE' }]);
+});
+
+test('duplicates that disagree only on sale state are a conflict, not a clean offer', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [offer({ id: 7 }), offer({ id: 7, purchasedBy: 'ccd:test:buyer' })],
+  });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CONFLICTING_ID' }]);
+});
+
+test('a finalized grant is read as a held right, not as empty coverage', () => {
+  const coverage = deriveCoverage({
+    brief: { assetHash: asset, placements: [placement] },
+    holdings: [{
+      assetHash: asset, creator: 'ccd:test:creator', licenseeHash: 'North Brisa Trial',
+      channel: 'paid-social', territory: 'US',
+      runStart: '2026-12-01', runEnd: '2026-12-15',
+      tx: 'ab'.repeat(32), offerId: '4', deployment: 'testnet',
+    }],
+  });
+  assert.equal(coverage.covered, true);
+  assert.equal(coverage.missingDays, 0);
 });

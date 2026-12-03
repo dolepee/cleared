@@ -3,7 +3,9 @@
 // The structure is deliberate, because every review finding on this branch came
 // from validation living in the wrong place:
 //
-//   1. parseOffers validates every pasted offer once, in one pass.
+//   1. parseOffers turns each pasted record into one internal shape (the
+//      catalogue's record or the readable form) and validates it once, in one
+//      pass, so a malformed paste cannot abort the whole list.
 //   2. Scope matching is one function from `scope.mjs`, so a field cannot be
 //      compared here and differently in the purchase path.
 //   3. Each uncovered placement is costed twice, as a single offer and as one
@@ -20,6 +22,81 @@ import { parseOfferId } from './offer-id.mjs';
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 const iso_of = (value) => (typeof value === 'number' ? iso(value) : iso(day(value, 'a span date')));
+const DAY_MS = 86_400_000;
+
+// A licence window as the purchase flow models it: whole UTC days, start before
+// end. The catalogue stores milliseconds since the epoch; the readable form
+// stores calendar dates. Both are read strictly here. A window the buyer would
+// refuse can never reach a plan, and a bad one is refused rather than thrown,
+// so one malformed paste does not lose the rest of the list.
+export function windowDay(value) {
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    const milliseconds = Number(value);
+    if (!Number.isSafeInteger(milliseconds) || milliseconds < 0 || milliseconds % DAY_MS !== 0) return null;
+    return iso(milliseconds);
+  }
+  if (typeof value === 'string') {
+    if (/^\d+$/.test(value)) return windowDay(BigInt(value));
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      try {
+        return iso(utcDay(value, 'an offer date'));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * One offer, in the shape the rest of this module reads.
+ *
+ * The canonical input is the catalogue record that `readOffers()` returns:
+ *   { id, terms: { assetHash, creator, licensee, channel, territory,
+ *     runStart, runEnd }, price, expiry, active, purchasedBy }
+ * The page also accepts the readable form, with the scope and window at the top
+ * level, calendar dates, `runEndExclusive` and `priceMicroCcd`. Both become the
+ * same record here, once, so nothing downstream has to know which was pasted.
+ *
+ * Null means the window cannot be bought through the brief the page builds: off
+ * a day boundary, out of order, or absent.
+ */
+export function offerRecord(offer) {
+  const terms = offer?.terms && typeof offer.terms === 'object' ? offer.terms : null;
+  const pick = (key, fallback = key) => (terms ? terms[key] : offer?.[fallback]);
+  const runStart = windowDay(pick('runStart'));
+  const runEnd = windowDay(pick('runEnd', 'runEndExclusive'));
+  if (runStart === null || runEnd === null || runStart >= runEnd) return null;
+  return {
+    assetHash: pick('assetHash'),
+    creator: pick('creator'),
+    licensee: pick('licensee'),
+    channel: pick('channel'),
+    territory: pick('territory'),
+    runStart,
+    runEndExclusive: runEnd,
+    priceMicroCcd: terms ? offer?.price : offer?.priceMicroCcd,
+    expiry: offer?.expiry,
+    active: offer?.active,
+    purchasedBy: offer?.purchasedBy,
+    authorityValid: offer?.authorityValid,
+  };
+}
+
+// Everything a purchase depends on, normalised, so two records for one id are
+// compared by what they say rather than by how they were written.
+function offerSignature(record) {
+  const price = readPrice(record.priceMicroCcd);
+  const expiry = readInstant(record.expiry);
+  return JSON.stringify([
+    record.assetHash, record.creator, record.licensee, record.channel, record.territory,
+    record.runStart, record.runEndExclusive,
+    price === null ? `raw:${String(record.priceMicroCcd)}` : price.toString(),
+    expiry === null ? `raw:${String(record.expiry)}` : expiry,
+    record.active, record.purchasedBy ?? null, record.authorityValid ?? null,
+  ]);
+}
+
 // Overlap, not containment: an offer that covers part of a gap is still worth
 // buying for that part, and the rest is reported as unmet.
 const spans_overlap = (offer, spans) => spans.some((span) =>
@@ -52,11 +129,6 @@ export function readInstant(value) {
   return null;
 }
 
-function covers(offer, span) {
-  return day(offer.runStart, 'the offer start') <= day(span.start) &&
-    day(offer.runEndExclusive, 'the offer end') >= day(span.endExclusive);
-}
-
 /**
  * Validate every offer once. Anything that cannot be bought is reported with a
  * reason rather than dropped silently, so the page can explain the gap.
@@ -65,57 +137,61 @@ function covers(offer, span) {
  */
 export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
+
+  const records = offers.map((offer) => {
+    const id = parseOfferId(offer?.id);
+    return { id, record: offerRecord(offer) };
+  });
+
+  // One offer id must mean one offer. Identity covers the state a purchase
+  // depends on as well as the terms: a sold, revoked or authority-changed copy
+  // of an id must not be shadowed by a clean copy pasted beside it, and a
+  // record whose window cannot be bought is not quietly dropped for a sibling.
+  const signatures = new Map();
+  for (const { id, record } of records) {
+    if (id === null) continue;
+    if (!signatures.has(id)) signatures.set(id, new Set());
+    signatures.get(id).add(record === null ? 'UNBUYABLE_WINDOW' : offerSignature(record));
+  }
+  const conflicting = new Set([...signatures].filter(([, set]) => set.size > 1).map(([id]) => id));
+
   const eligible = [];
   const rejected = [];
-
-  // One offer id must mean one offer. Two records sharing an id but describing
-  // different terms are ambiguous: the plan cannot know which one a purchase
-  // would address, and treating them as separate offers would let it buy the
-  // same id twice and still call the result complete. Refuse the whole id.
-  const signatures = new Map();
-  for (const offer of offers) {
-    const id = parseOfferId(offer?.id);
-    if (id === null) continue;
-    const key = String(id);
-    const signature = JSON.stringify([
-      offer?.assetHash, offer?.creator, offer?.licensee, offer?.channel, offer?.territory,
-      offer?.runStart, offer?.runEndExclusive, String(offer?.priceMicroCcd), offer?.expiry, offer?.active,
-    ]);
-    if (!signatures.has(key)) signatures.set(key, new Set());
-    signatures.get(key).add(signature);
-  }
-  const conflicting = new Set([...signatures].filter(([, set]) => set.size > 1).map(([key]) => key));
-
   const seen = new Set();
-  for (const offer of offers) {
-    // The purchase path needs a truthy active flag, so anything else is
-    // malformed data rather than a live offer.
-    const id = parseOfferId(offer?.id);
+  const reported = new Set();
+  for (const { id, record } of records) {
+    // The purchase path needs a usable uint64 id before it can address an offer.
     if (id === null) {
       rejected.push({ id: null, reason: 'INVALID_ID' });
       continue;
     }
-    if (conflicting.has(String(id))) {
+    if (conflicting.has(id)) {
       // One refusal per ambiguous id, not one per record.
-      if (!conflicting.has(`reported:${String(id)}`)) {
-        conflicting.add(`reported:${String(id)}`);
+      if (!reported.has(id)) {
+        reported.add(id);
         rejected.push({ id, reason: 'CONFLICTING_ID' });
       }
       continue;
     }
     // An identical duplicate is the same offer pasted twice; keep it once.
-    if (seen.has(String(id))) continue;
-    seen.add(String(id));
-    if (offer?.active !== true) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (record === null) {
+      rejected.push({ id, reason: 'INVALID_WINDOW' });
+      continue;
+    }
+    // The purchase path needs a truthy active flag, so anything else is
+    // malformed data rather than a live offer.
+    if (record.active !== true) {
       rejected.push({ id, reason: 'NOT_ACTIVE' });
       continue;
     }
-    const price = readPrice(offer?.priceMicroCcd);
+    const price = readPrice(record.priceMicroCcd);
     if (price === null) {
       rejected.push({ id, reason: 'INVALID_PRICE' });
       continue;
     }
-    const expiry = readInstant(offer?.expiry);
+    const expiry = readInstant(record.expiry);
     if (expiry === null) {
       rejected.push({ id, reason: 'NO_EXPIRY' });
       continue;
@@ -125,26 +201,30 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
       rejected.push({ id, reason: 'EXPIRED' });
       continue;
     }
-    // An offer with a recorded sale cannot be bought again. Absent means the
-    // paste did not carry the field, not that it is sold.
-    if (offer?.purchasedBy !== undefined && offer?.purchasedBy !== null) {
+    // The purchase flow needs an explicit unsold marker: null is unsold, and a
+    // field the paste left out is not the same thing.
+    if (record.purchasedBy === undefined) {
+      rejected.push({ id, reason: 'NO_SALE_STATE' });
+      continue;
+    }
+    if (record.purchasedBy !== null) {
       rejected.push({ id, reason: 'SOLD' });
       continue;
     }
     // The purchase path refuses a changed creator authority, so a preview must
     // not recommend it as complete.
-    if (offer?.authorityValid === false) {
+    if (record.authorityValid === false) {
       rejected.push({ id, reason: 'AUTHORITY' });
       continue;
     }
     let scope;
     try {
-      scope = normalizeScope(offer, 'the offer');
+      scope = normalizeScope(record, 'the offer');
     } catch {
       rejected.push({ id, reason: 'SCOPE' });
       continue;
     }
-    eligible.push({ offer, id, price, expiry, scope });
+    eligible.push({ offer: record, id, price, expiry, scope });
   }
   return { eligible, rejected };
 }

@@ -10,9 +10,10 @@ import {
 import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { MAX_LICENSEE_BYTES } from './limits.mjs';
 import { matchesApproval, matchesApprovalRejection, recordApproval, searchApprovalHistory, validateApproval } from './transaction-recovery.mjs';
+import { MAX_U64, parseOfferId } from './offer-id.mjs';
+import { sha256Hex } from './hash.mjs';
 
 const encoder = new TextEncoder();
-import { MAX_U64, parseOfferId } from './offer-id.mjs';
 const REGISTRY = ContractAddress.create(12802, 0);
 const MAX_DISCOVERY = 256;
 const MAX_NEW_RECORDS = 64;
@@ -72,10 +73,6 @@ function stringBytes(value) {
   return concat([u32(bytes.length), bytes]);
 }
 
-function hex(bytes) {
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function hashField(value, label) {
   const normalized = String(value ?? '').trim().toLowerCase();
   requireThat(/^[a-f0-9]{64}$/.test(normalized), 'INVALID_INPUT', `Enter the SHA-256 hash for ${label}.`);
@@ -86,9 +83,9 @@ function hexBytes(value) {
   return Uint8Array.from(value.match(/../g), (pair) => Number.parseInt(pair, 16));
 }
 
-export async function sha256Hex(bytes) {
-  return hex(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)));
-}
+// The hash a brief's brand is stored under, in one place for both the purchase
+// flow and the preview page.
+export { sha256Hex };
 
 function address(value, label = 'Concordium account address') {
   try {

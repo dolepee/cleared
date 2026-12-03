@@ -79,6 +79,38 @@ function normalizePlacement(placement, assetHash, label) {
   };
 }
 
+const dayOrNull = (value) => {
+  try {
+    return day(value, 'a held date');
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * One held right, in the shape coverage reads.
+ *
+ * A finalized grant carries `licenseeHash`, `runStart` and `runEnd`; the page's
+ * readable form carries `licensee`, `start` and `endExclusive`. Both become the
+ * same record here, once. Null when the record cannot describe a held span: an
+ * unreadable grant is not coverage, and setting it aside can only ask for more
+ * purchase, never less.
+ */
+export function holdingRecord(holding) {
+  const licensee = holding?.licenseeHash ?? holding?.licensee;
+  if (typeof licensee !== 'string' || !licensee.trim()) return null;
+  const start = dayOrNull(holding?.runStart ?? holding?.start);
+  const endExclusive = dayOrNull(holding?.runEnd ?? holding?.endExclusive);
+  if (start === null || endExclusive === null) return null;
+  let scope;
+  try {
+    scope = normalizeScope({ ...holding, licensee }, 'a held right');
+  } catch {
+    return null;
+  }
+  return { ...scope, start: iso(start), endExclusive: iso(endExclusive) };
+}
+
 /**
  * Derive what a brief already covers and what it would still need to buy.
  *
@@ -97,10 +129,12 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
   const placements = brief.placements.map((placement, index) =>
     normalizePlacement(placement, assetHash, `placement ${index + 1}`));
 
+  const held = holdings.map(holdingRecord).filter(Boolean);
+
   const assets = placements.map((requested) => {
     ensure(requested.start < requested.endExclusive, 'INVALID_INPUT',
       'A placement must end after it starts.');
-    const owned = holdings
+    const owned = held
       .filter((grant) => sameScope(grant, requested))
       .map((grant) => ({ start: day(grant.start, 'a held start'), end: day(grant.endExclusive, 'a held end') }))
       .filter((span) => span.start < span.end);
