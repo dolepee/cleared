@@ -56,9 +56,16 @@ export function render({ coverage, plan }) {
     INVALID_PRICE: 'has no readable price', SCOPE: 'is for a different scope',
     WINDOW: 'does not overlap the missing days', ABOVE_CAP: 'is above the cap',
   };
-  const rejected = (plan.rejected ?? [])
-    .map((entry) => `#${entry.id} (${rejections[entry.reason] ?? entry.reason.toLowerCase().replaceAll('_', ' ')})`)
-    .join(', ');
+  // One offer can be refused for more than one reason (and for more than one
+  // placement), so name each offer once and keep its reasons distinct.
+  const refused = new Map();
+  for (const entry of plan.rejected ?? []) {
+    const label = entry.id === null || entry.id === undefined ? 'an offer' : `#${entry.id}`;
+    const reason = rejections[entry.reason] ?? entry.reason.toLowerCase().replaceAll('_', ' ');
+    const key = `${label}\u0000${reason}`;
+    refused.set(key, `(${reason})` === '' ? label : `${label} (${reason})`);
+  }
+  const rejected = [...new Set(refused.values())].join(', ');
   const reasons = {
     NO_MATCHING_OFFER: 'No open offer matches this channel, territory and window.',
     ABOVE_CAP: 'The matching offers are above the price cap you set.',
