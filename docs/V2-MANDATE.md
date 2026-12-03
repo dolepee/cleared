@@ -18,6 +18,9 @@ redeem exactly one matching offer inside terms the agency approved.
   The caller is the principal and the only address that can be refunded.
 * Creator: `createOffer(terms, price, expiry)`. The caller must be the creator in
   the terms, and the contract recomputes the terms digest before storing it.
+* Creator, off-chain: `createOfferWithPermit(terms, price, expiry, permit)`. The
+  delegate named in a creator-signed permit publishes exactly the terms and price
+  the creator signed, once, before `permit_expiry`. See "Creator permits" below.
 * Agent: `redeem(mandateId, offerId)`. Sender must be the mandate's agent. The
   offer must reproduce every field of the approved terms, sit at or below the cap,
   and be live. In the same execution the contract reads the seller's CIS-8004
@@ -26,6 +29,26 @@ redeem exactly one matching offer inside terms the agency approved.
 
 Reads: `getGrant(offerId)`, `getOffer(offerId)`, `getMandate(mandateId)`,
 `getRegistry()`, `probe(tokenId)`.
+
+`createOfferWithPermit` records the spent permit in a new `consumed_permits`
+state map, so this build changes the state layout. It cannot be applied to an
+already deployed instance; deploy a fresh one. That is the cost of making a
+permit single-use without a migration hook.
+
+## Creator permits
+
+A creator signs `cleared.creator-permit/1`: the domain string, this contract's
+address, the creator, the delegate, the terms digest, the exact price and both
+expiries. The delegate submits those bytes with the signature. The contract
+re-derives the message, calls `check_account_signature` against the creator's
+current account keys, and refuses anything that does not reproduce the signed
+terms and price exactly.
+
+The permit is single-use: the SHA-256 of the signed bytes is written to
+`consumed_permits` before the offer, and a repeat submission is refused with
+`PermitAlreadyUsed`. Two independently signed permits for the same terms are
+still two permits, and each publishes one offer. Key rotation cancels every
+unused permit because the check reads the account's current keys.
 
 ## Two clocks
 

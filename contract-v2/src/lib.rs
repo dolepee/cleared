@@ -116,6 +116,11 @@ pub struct State {
     pub grants: StateMap<OfferId, Grant>,
     pub next_offer: OfferId,
     pub next_mandate: MandateId,
+    /// Creator permits already spent, keyed by the SHA-256 of the exact signed
+    /// bytes. A permit authorises one offer; a repeat submission is refused
+    /// here instead of relying on the signature, which stays valid until the
+    /// permit expires.
+    pub consumed_permits: StateMap<[u8; 32], Timestamp>,
     /// The latest mandate for the agency's exact authorization. Replacement
     /// requires a refund of the indexed mandate without settlement.
     #[cfg(feature = "buyer-authority")]
@@ -140,6 +145,7 @@ fn init(ctx: &InitContext, state_builder: &mut StateBuilder) -> InitResult<State
         grants: state_builder.new_map(),
         next_offer: 0,
         next_mandate: 0,
+        consumed_permits: state_builder.new_map(),
         #[cfg(feature = "buyer-authority")]
         purchase_mandates: state_builder.new_map(),
     })
@@ -291,7 +297,9 @@ pub const CREATOR_PERMIT_DOMAIN: &str = "cleared.creator-permit/1";
 ///
 /// The creator signs the canonical bytes of [`CreatorPermitMessage`]. The
 /// contract recomputes them and checks the signature against the creator's
-/// current account keys, so rotating a key cancels every unused permit.
+/// current account keys, so rotating a key cancels every unused permit. The
+/// digest of those exact bytes is then recorded, making the permit single-use:
+/// submitting it a second time is refused rather than publishing another offer.
 #[derive(Serial, Deserial, SchemaType, Debug, PartialEq, Eq)]
 pub struct CreatorPermit {
     pub creator: AccountAddress,
@@ -322,6 +330,7 @@ pub enum CreateOfferWithPermitError {
     PermitDelegateMismatch,
     PermitAccountMissing,
     PermitSignatureInvalid,
+    PermitAlreadyUsed,
 }
 
 /// The exact bytes a creator signs. Every field a delegate could otherwise
@@ -433,10 +442,15 @@ fn create_offer_with_permit(
             return Err(CreateOfferWithPermitError::PermitSignatureInvalid)
         }
     }
+    let permit_digest = ExternCryptoPrimitives.hash_sha2_256(&message).0;
     let state = host.state_mut();
+    if state.consumed_permits.get(&permit_digest).is_some() {
+        return Err(CreateOfferWithPermitError::PermitAlreadyUsed);
+    }
     if push_offer(state, param.terms, param.price, param.expiry).is_none() {
         return Err(CreateOfferWithPermitError::IdExhausted);
     }
+    let _ = state.consumed_permits.insert(permit_digest, now);
     Ok(())
 }
 

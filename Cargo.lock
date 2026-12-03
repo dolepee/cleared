@@ -478,6 +478,7 @@ dependencies = [
  "concordium-smart-contract-testing",
  "concordium-std",
  "ed25519-dalek",
+ "rand 0.8.8",
  "sha2",
 ]
 
