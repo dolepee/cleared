@@ -37,12 +37,31 @@ test('a gap selects the cheapest covering offer and names the exact span', () =>
   assert.equal(plan.requests[0].offerId, '8');
 });
 
-test('an offer that does not span the whole gap is refused', () => {
+test('an offer that covers part of the gap buys only that part and reports the rest', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ runEndExclusive: '2026-12-10' })] });
-  assert.equal(plan.requests.length, 0);
-  assert.equal(plan.reason, 'NO_MATCHING_OFFER');
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'WINDOW' }]);
+  assert.deepEqual(plan.requests.map((request) => request.covers),
+    [{ start: '2026-12-01', endExclusive: '2026-12-10' }]);
+  assert.deepEqual(plan.unmet.map((entry) => entry.covers),
+    [{ start: '2026-12-10', endExclusive: '2026-12-15' }]);
+  assert.equal(plan.complete, false);
+  assert.equal(plan.reason, 'PARTIAL_COVERAGE');
+});
+
+test('a gap at the front does not block buying a span behind it', () => {
+  const coverage = coverageFor([placement], [{
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
+    start: '2026-12-01', endExclusive: '2026-12-05',
+  }]);
+  const plan = planPurchase({
+    coverage,
+    offers: [offer({ id: 1, runStart: '2026-12-08', runEndExclusive: '2026-12-15', priceMicroCcd: '100' })],
+  });
+  assert.deepEqual(plan.requests.map((request) => request.covers),
+    [{ start: '2026-12-08', endExclusive: '2026-12-15' }]);
+  assert.deepEqual(plan.unmet.map((entry) => entry.covers),
+    [{ start: '2026-12-05', endExclusive: '2026-12-08' }]);
+  assert.equal(plan.complete, false);
 });
 
 test('a wrong-territory offer is named as such, not silently skipped', () => {

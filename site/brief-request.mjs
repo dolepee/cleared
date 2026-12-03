@@ -19,8 +19,10 @@ import { normalizeScope, sameScope, scopeMismatch } from './scope.mjs';
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 const iso_of = (value) => (typeof value === 'number' ? iso(value) : iso(day(value, 'a span date')));
+// Overlap, not containment: an offer that covers part of a gap is still worth
+// buying for that part, and the rest is reported as unmet.
 const spans_overlap = (offer, spans) => spans.some((span) =>
-  day(offer.runStart, 'the offer start') <= day(span.start) && day(offer.runEndExclusive, 'the offer end') >= day(span.endExclusive));
+  day(offer.runStart, 'the offer start') < day(span.endExclusive) && day(offer.runEndExclusive, 'the offer end') > day(span.start));
 
 // An explicit non-negative integer, or nothing. Never a silent zero: a missing
 // price would otherwise sort first and read as a free purchase.
@@ -122,7 +124,22 @@ function detail(entry, span, asset) {
 // the same offer closes two placements. This is a small dynamic programme over
 // the day boundaries instead.
 function cheapestCover(spans, candidates) {
-  const points = [...new Set(spans.flatMap((span) => [day(span.start), day(span.endExclusive)]))].sort((a, b) => a - b);
+  // Cut at offer edges as well as placement edges, so an offer that covers part
+  // of a gap lines up with whole segments instead of being discarded for not
+  // covering the entire gap.
+  const edges = new Set(spans.flatMap((span) => [day(span.start), day(span.endExclusive)]));
+  for (const entry of candidates) {
+    const start = day(entry.offer.runStart, 'the offer start');
+    const end = day(entry.offer.runEndExclusive, 'the offer end');
+    for (const span of spans) {
+      const spanStart = day(span.start);
+      const spanEnd = day(span.endExclusive);
+      if (end <= spanStart || start >= spanEnd) continue;
+      edges.add(Math.max(start, spanStart));
+      edges.add(Math.min(end, spanEnd));
+    }
+  }
+  const points = [...edges].sort((a, b) => a - b);
   const required = [];
   for (let index = 0; index + 1 < points.length; index += 1) {
     const start = points[index];

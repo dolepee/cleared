@@ -17,6 +17,15 @@ const base = {
 // was one field compared differently in one place, so the contract here is the
 // field list itself: the purchase path may not compare a field this list does
 // not name, and every named field must actually matter.
+// Fields the purchase path also compares that are deliberately not scope: a
+// derived hash, money, identity bookkeeping and offer identifiers. Anything
+// compared that is not listed here must be a scope field, so a new field cannot
+// slip through by being added to a hard-coded filter.
+const NON_SCOPE = new Set([
+  'termsDigest', 'capMicroCcd', 'principal', 'agent', 'paid',
+  'buyerTokenId', 'buyerWalletNonce', 'licenseeHash', 'mandateId', 'offerId',
+]);
+
 test('the purchase path only compares scope fields this list names', () => {
   const compared = new Set();
   for (const file of ['../buyer.mjs', '../chain.mjs', '../finished-purchase.mjs']) {
@@ -28,11 +37,12 @@ test('the purchase path only compares scope fields this list names', () => {
       compared.add(match[1]);
     }
   }
-  const scopeRelevant = [...compared].filter((field) =>
-    ['creator', 'licensee', 'channel', 'territory', 'assetHash'].includes(field));
-  assert.ok(scopeRelevant.length >= 3, `expected the purchase path to compare scope fields, saw ${[...compared]}`);
-  for (const field of scopeRelevant) {
-    assert.ok(SCOPE_FIELDS.includes(field), `${field} is compared by the purchase path but missing from SCOPE_FIELDS`);
+  assert.ok(compared.size >= 5, `expected the purchase path to compare fields, saw ${[...compared]}`);
+  const unclassified = [...compared].filter((field) => !SCOPE_FIELDS.includes(field) && !NON_SCOPE.has(field));
+  assert.deepEqual(unclassified, [],
+    `compared by the purchase path but neither a scope field nor declared non-scope: ${unclassified}`);
+  for (const field of SCOPE_FIELDS) {
+    assert.ok(compared.has(field), `expected the purchase path to compare ${field}`);
   }
 });
 
