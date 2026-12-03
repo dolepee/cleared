@@ -24,7 +24,8 @@ unless `BRAND_PROOF_MODE` is `1`.
 
 - `BRAND_PROOF_MODE=1` enables the reset and proof routes and the fault injection.
 - `BRAND_BADGE_FAULT` selects the injection: `none`, `invalid`, `outage`, or `outage:N`
-  (fail the first N badge checks, then use the real service).
+  (fail the first N badge checks, then use the real service). N is a positive whole number;
+  any other value is refused at construction rather than silently treated as zero or rounded.
 
 ## Target
 

@@ -10,14 +10,24 @@ import { verifyReleaseBadge } from '../site/badge-gate.mjs';
 export const FAULT_COUNT_KEY = 'proof-badge-fault-count';
 
 export function parseFaultSpec(spec) {
-  const [kind, limit] = String(spec).split(':');
-  const max = limit === undefined ? Infinity : Number(limit);
-  if (!['invalid', 'outage'].includes(kind) || (kind === 'outage' && !Number.isFinite(max) && max !== Infinity)) {
+  const parts = String(spec).split(':');
+  if (parts.length > 2) throw new Error('BRAND_BADGE_FAULT must be invalid, outage, or outage:N');
+  const [kind, limit] = parts;
+  if (!['invalid', 'outage'].includes(kind)) {
     throw new Error('BRAND_BADGE_FAULT must be invalid, outage, or outage:N');
   }
-  if (kind === 'outage' && Number.isNaN(max)) throw new Error('BRAND_BADGE_FAULT outage limit must be a number');
-  if (kind === 'invalid' && limit !== undefined) throw new Error('BRAND_BADGE_FAULT invalid takes no limit');
-  return { kind, max };
+  if (kind === 'invalid') {
+    if (limit !== undefined) throw new Error('BRAND_BADGE_FAULT invalid takes no limit');
+    return { kind, max: Infinity };
+  }
+  if (limit === undefined) return { kind, max: Infinity };
+  // A count must be a positive whole number: 'outage:', 'outage:-1' and 'outage:2.5'
+  // would otherwise become 0, -1 and 2.5, so the trial would inject no outage or
+  // one more failure than the operator asked for.
+  if (!/^[1-9][0-9]*$/.test(limit)) {
+    throw new Error('BRAND_BADGE_FAULT outage limit must be a positive whole number');
+  }
+  return { kind, max: Number(limit) };
 }
 
 export function proofBadgeFault(storage, spec, gate = verifyReleaseBadge) {

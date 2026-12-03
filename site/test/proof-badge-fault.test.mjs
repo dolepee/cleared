@@ -44,3 +44,14 @@ test('a malformed specification is refused rather than silently ignored', () => 
   }
   assert.deepEqual(parseFaultSpec('outage:2'), { kind: 'outage', max: 2 });
 });
+
+test('an outage count must be a positive whole number', () => {
+  // Each of these used to be accepted as 0, -1, 2.5, 16 or 1000, so the trial
+  // could inject no outage at all or more failures than documented.
+  for (const spec of ['outage:', 'outage:-1', 'outage:2.5', 'outage:0', 'outage:0x10', 'outage:1e3', 'outage:2:3', 'outage: 2']) {
+    assert.throws(() => parseFaultSpec(spec), undefined, spec);
+  }
+  assert.deepEqual(parseFaultSpec('outage'), { kind: 'outage', max: Infinity });
+  assert.deepEqual(parseFaultSpec('outage:1'), { kind: 'outage', max: 1 });
+  assert.deepEqual(parseFaultSpec('invalid'), { kind: 'invalid', max: Infinity });
+});
