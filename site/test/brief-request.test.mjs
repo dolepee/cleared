@@ -501,3 +501,31 @@ test('an oversized numeric expiry is refused, not read as never expiring', () =>
   assert.equal(plan.requests.length, 0);
   assert.deepEqual(plan.rejected.map((entry) => entry.reason), ['NO_EXPIRY']);
 });
+
+test('an offer without a usable uint64 id is refused, not recommended', () => {
+  for (const bad of [undefined, null, 'abc', -1, 1.5, '18446744073709551616']) {
+    const coverage = coverageFor([placement]);
+    const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: bad })] });
+    assert.equal(plan.requests.length, 0, `id ${String(bad)}`);
+    assert.equal(plan.complete, false, `id ${String(bad)}`);
+    assert.deepEqual(plan.rejected, [{ id: null, reason: 'INVALID_ID' }], `id ${String(bad)}`);
+  }
+});
+
+test('two territories with one offer each do not refuse each other', () => {
+  const coverage = coverageFor([
+    { ...placement, territory: 'US' },
+    { ...placement, territory: 'EU' },
+  ]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: NOW,
+    offers: [
+      offer({ id: 1, territory: 'US', priceMicroCcd: '100' }),
+      offer({ id: 2, territory: 'EU', priceMicroCcd: '100' }),
+    ],
+  });
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests.map((request) => request.offerId).sort(), ['1', '2']);
+  assert.deepEqual(plan.rejected, []);
+});

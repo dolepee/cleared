@@ -62,6 +62,17 @@ function covers(offer, span) {
  *
  * @returns {{eligible: {offer: object, price: bigint, expiry: number, scope: object}[], rejected: object[]}}
  */
+const UINT64_MAX = 2n ** 64n - 1n;
+
+// The purchase flow addresses offers by uint64 id, so an offer without one
+// cannot be bought and must not be recommended.
+function readOfferId(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 && BigInt(value) <= UINT64_MAX;
+  if (typeof value === 'bigint') return value >= 0n && value <= UINT64_MAX;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) return BigInt(value.trim()) <= UINT64_MAX;
+  return false;
+}
+
 export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
   const eligible = [];
@@ -70,6 +81,10 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
     const id = offer?.id ?? null;
     // The purchase path needs a truthy active flag, so anything else is
     // malformed data rather than a live offer.
+    if (!readOfferId(offer?.id)) {
+      rejected.push({ id: null, reason: 'INVALID_ID' });
+      continue;
+    }
     if (offer?.active !== true) {
       rejected.push({ id, reason: 'NOT_ACTIVE' });
       continue;
@@ -283,19 +298,24 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
     groups.push({ asset, spans: asset.missing.map((span) => ({ start: span.start, endExclusive: span.endExclusive })) });
   }
 
+  // Decide scope once per offer, against every requested group. An offer that
+  // serves any group is not "refused": a US and an EU offer in one plan must not
+  // each be labelled unusable by the other's group.
+  const offersFor = new Map();
+  for (const entry of eligible) {
+    const matches = groups.filter((group) => sameScope(entry.scope, group.asset));
+    offersFor.set(entry, matches);
+    if (matches.length === 0) {
+      const reason = groups.map((group) => scopeMismatch(entry.scope, group.asset)).find(Boolean);
+      rejected.push({ id: entry.offer.id, reason: reason ?? 'SCOPE' });
+    } else if (!matches.some((group) => spans_overlap(entry.offer, group.spans))) {
+      rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
+    }
+  }
+
   for (const group of groups) {
     const { asset } = group;
-    const scoped = [];
-    for (const entry of eligible) {
-      if (sameScope(entry.scope, asset)) scoped.push(entry);
-      else {
-        const reason = scopeMismatch(entry.scope, asset);
-        if (reason) rejected.push({ id: entry.offer.id, reason });
-      }
-    }
-    for (const entry of scoped) {
-      if (!spans_overlap(entry.offer, group.spans)) rejected.push({ id: entry.offer.id, reason: 'WINDOW' });
-    }
+    const scoped = eligible.filter((entry) => offersFor.get(entry).includes(group));
 
     const { chosen, unmet: unmetSpans, required } = cheapestCover(group.spans, scoped);
     const placementSpans = mergeDaySpans(group.spans.map((span) => [span.start, span.endExclusive]));
@@ -337,6 +357,11 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = 
     const spans = mergeDaySpans(entry.spans);
     return { ...entry, covers: { start: spans[0].start, endExclusive: spans.at(-1).endExclusive }, spans };
   });
+
+  const selectedIds = new Set(merged.map((request) => String(request.offerId)));
+  for (let index = rejected.length - 1; index >= 0; index -= 1) {
+    if (selectedIds.has(String(rejected[index].id))) rejected.splice(index, 1);
+  }
 
   const total = merged.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n);
   const withinCap = cap === null || total <= cap;
