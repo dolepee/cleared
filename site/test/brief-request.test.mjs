@@ -68,7 +68,7 @@ test('a wrong-territory offer is named as such, not silently skipped', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ territory: 'EU' })] });
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'TERRITORY' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'TERRITORY' }]);
 });
 
 test('a price cap excludes offers above it and says why', () => {
@@ -76,7 +76,7 @@ test('a price cap excludes offers above it and says why', () => {
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ priceMicroCcd: '900000' })], priceCapMicroCcd: '800000' });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'ABOVE_CAP');
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'ABOVE_CAP' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'ABOVE_CAP' }]);
 });
 
 test('an inactive offer is never offered', () => {
@@ -100,7 +100,7 @@ test('another creator\'s offer is refused even when window and price fit', () =>
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:someone-else' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CREATOR' }]);
 });
 
 test('creator addresses are compared case-sensitively, because Base58 is', () => {
@@ -109,7 +109,7 @@ test('creator addresses are compared case-sensitively, because Base58 is', () =>
   // different account, so the offer must not match.
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:Creator' })] });
   assert.equal(plan.requests.length, 0);
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CREATOR' }]);
 });
 
 test('an asset hash still matches when its hex case differs', () => {
@@ -216,7 +216,7 @@ test('an offer without an explicit price is malformed, never free', () => {
   for (const price of [undefined, null, '', 'abc', -1, 1.5]) {
     const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ priceMicroCcd: price })] });
     assert.equal(plan.requests.length, 0, String(price));
-    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'INVALID_PRICE' }], String(price));
+    assert.deepEqual(plan.rejected, [{ id: '7', reason: 'INVALID_PRICE' }], String(price));
   }
 });
 
@@ -272,7 +272,7 @@ test('an offer that is not explicitly active is refused as malformed', () => {
   for (const active of [undefined, 'true', 1, null]) {
     const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ active })] });
     assert.equal(plan.requests.length, 0, String(active));
-    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NOT_ACTIVE' }], String(active));
+    assert.deepEqual(plan.rejected, [{ id: '7', reason: 'NOT_ACTIVE' }], String(active));
   }
 });
 
@@ -314,7 +314,7 @@ test('an offer scoped to another brand is refused even when everything else matc
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ licensee: 'North Brisa Rival Trial' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'LICENSEE' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'LICENSEE' }]);
 });
 
 test('the same window for two brands is two scopes, not a duplicate', () => {
@@ -347,7 +347,7 @@ test('an offer whose expiry has passed is refused, even with active true', () =>
     offers: [offer({ expiry: '2026-12-01T00:00:00.000Z' })],
   });
   assert.equal(plan.requests.length, 0);
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'EXPIRED' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'EXPIRED' }]);
 });
 
 test('an offer without a readable expiry is refused rather than assumed live', () => {
@@ -355,7 +355,7 @@ test('an offer without a readable expiry is refused rather than assumed live', (
   for (const expiry of [undefined, null, '', 'soon', -1]) {
     const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ expiry })] });
     assert.equal(plan.requests.length, 0, String(expiry));
-    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NO_EXPIRY' }], String(expiry));
+    assert.deepEqual(plan.rejected, [{ id: '7', reason: 'NO_EXPIRY' }], String(expiry));
   }
 });
 
@@ -481,14 +481,14 @@ test('an offer with a recorded sale is refused as unbuyable', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ purchasedBy: '0xabc' })] });
   assert.equal(plan.requests.length, 0);
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'SOLD' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'SOLD' }]);
 });
 
 test('an offer whose creator authority changed is refused as unbuyable', () => {
   const coverage = coverageFor([placement]);
   const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ authorityValid: false })] });
   assert.equal(plan.requests.length, 0);
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'AUTHORITY' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'AUTHORITY' }]);
 });
 
 test('an oversized numeric expiry is refused, not read as never expiring', () => {
@@ -556,7 +556,7 @@ test('the same offer id with different terms is refused, not bought twice', () =
   });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.complete, false);
-  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CONFLICTING_ID' }]);
+  assert.deepEqual(plan.rejected, [{ id: '7', reason: 'CONFLICTING_ID' }]);
 });
 
 test('the same offer pasted twice is one offer, not two', () => {

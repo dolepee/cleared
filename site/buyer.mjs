@@ -12,7 +12,7 @@ import { MAX_LICENSEE_BYTES } from './limits.mjs';
 import { matchesApproval, matchesApprovalRejection, recordApproval, searchApprovalHistory, validateApproval } from './transaction-recovery.mjs';
 
 const encoder = new TextEncoder();
-const MAX_U64 = (1n << 64n) - 1n;
+import { MAX_U64, parseOfferId } from './offer-id.mjs';
 const REGISTRY = ContractAddress.create(12802, 0);
 const MAX_DISCOVERY = 256;
 const MAX_NEW_RECORDS = 64;
@@ -42,10 +42,9 @@ function concat(parts) {
 }
 
 function uint64(value, name) {
-  requireThat(/^(0|[1-9]\d{0,19})$/.test(String(value)), 'INVALID_INPUT', `Enter a valid ${name}.`);
-  const parsed = BigInt(value);
-  requireThat(parsed <= MAX_U64, 'INVALID_INPUT', `${name} exceeds the supported range.`);
-  return parsed;
+  const parsed = parseOfferId(typeof value === 'bigint' ? value : String(value));
+  requireThat(parsed !== null, 'INVALID_INPUT', `Enter a valid ${name}.`);
+  return BigInt(parsed);
 }
 
 function u64(value) {

@@ -15,6 +15,7 @@
 import { ensure } from './rights-scope.mjs';
 import { utcDay } from './coverage.mjs';
 import { normalizeScope, sameScope, scopeMismatch } from './scope.mjs';
+import { parseOfferId } from './offer-id.mjs';
 
 const day = (value, label = 'an offer date') => utcDay(value, label);
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
@@ -62,25 +63,6 @@ function covers(offer, span) {
  *
  * @returns {{eligible: {offer: object, price: bigint, expiry: number, scope: object}[], rejected: object[]}}
  */
-const UINT64_MAX = 2n ** 64n - 1n;
-// The buyer's canonical spelling: no padding, no leading zeroes, no signs.
-const CANONICAL_U64 = /^(0|[1-9]\d{0,19})$/;
-
-// The purchase flow addresses offers by uint64 id and validates the untrimmed
-// spelling, so accept exactly what it accepts and hand back its canonical form.
-// Anything else would be recommended and then refused at purchase time.
-function readOfferId(value) {
-  if (typeof value === 'number') {
-    if (!Number.isSafeInteger(value) || value < 0) return null;
-    return BigInt(value) <= UINT64_MAX ? value : null;
-  }
-  if (typeof value === 'bigint') return value >= 0n && value <= UINT64_MAX ? String(value) : null;
-  if (typeof value === 'string' && CANONICAL_U64.test(value)) {
-    return BigInt(value) <= UINT64_MAX ? value : null;
-  }
-  return null;
-}
-
 export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
   const eligible = [];
@@ -92,7 +74,7 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   // same id twice and still call the result complete. Refuse the whole id.
   const signatures = new Map();
   for (const offer of offers) {
-    const id = readOfferId(offer?.id);
+    const id = parseOfferId(offer?.id);
     if (id === null) continue;
     const key = String(id);
     const signature = JSON.stringify([
@@ -108,7 +90,7 @@ export function parseOffers(offers, { nowMs = Date.now() } = {}) {
   for (const offer of offers) {
     // The purchase path needs a truthy active flag, so anything else is
     // malformed data rather than a live offer.
-    const id = readOfferId(offer?.id);
+    const id = parseOfferId(offer?.id);
     if (id === null) {
       rejected.push({ id: null, reason: 'INVALID_ID' });
       continue;
