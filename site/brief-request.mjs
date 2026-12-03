@@ -13,6 +13,31 @@ const sameHex = (value, other) =>
 const sameExactly = (value, other) =>
   String(value ?? '').trim() === String(other ?? '').trim();
 const day = (value, label = 'an offer date') => utcDay(value, label);
+
+// A timestamp in milliseconds, or an ISO instant. Null when unreadable.
+export function readInstant(value) {
+  if (typeof value === 'number') return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  if (typeof value === 'bigint') return value >= 0n ? Number(value) : null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function mergeDaySpans(spans) {
+  const sorted = [...spans].sort((a, b) => day(a[0]) - day(b[0]) || day(a[1]) - day(b[1]));
+  const merged = [];
+  for (const [start, end] of sorted) {
+    const last = merged.at(-1);
+    if (last && day(start) <= day(last[1])) {
+      if (day(end) > day(last[1])) last[1] = end;
+    } else merged.push([start, end]);
+  }
+  return merged.map(([start, end]) => ({ start, endExclusive: end }));
+}
 const iso = (milliseconds) => new Date(milliseconds).toISOString().slice(0, 10);
 
 // An explicit non-negative integer, or nothing. Never a silent zero: a missing
@@ -53,7 +78,7 @@ function detail(offer, span, asset, price) {
  * @returns {{needed: boolean, complete: boolean, requests: object[], unmet: object[],
  *   totalMicroCcd: string|null, withinCap: boolean, reason: string|null, rejected: object[]}}
  */
-export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
+export function planPurchase({ coverage, offers = [], priceCapMicroCcd, nowMs = Date.now() } = {}) {
   ensure(coverage && Array.isArray(coverage.assets), 'INVALID_INPUT', 'A coverage result is required.');
   ensure(Array.isArray(offers), 'INVALID_INPUT', 'Offers must be a list.');
   if (coverage.covered) {
@@ -74,6 +99,17 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
     // malformed data rather than a live offer.
     if (offer?.active !== true) {
       rejected.push({ id: offer?.id ?? null, reason: 'NOT_ACTIVE' });
+      continue;
+    }
+    const expiry = readInstant(offer?.expiry);
+    if (expiry === null) {
+      rejected.push({ id: offer?.id ?? null, reason: 'NO_EXPIRY' });
+      continue;
+    }
+    // On-chain `active` can still be true after the expiry has passed, so the
+    // clock decides, not the flag.
+    if (expiry <= nowMs) {
+      rejected.push({ id: offer.id, reason: 'EXPIRED' });
       continue;
     }
     const price = readPrice(offer?.priceMicroCcd);
@@ -178,24 +214,30 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
     unmet.push(...options[0].unmet);
   }
 
-  // An offer is single-sale, so the same offer cannot close two spans: the
-  // first redemption spends it and the second would fail. Keep the first,
-  // report the rest as uncovered rather than counting them twice.
-  const usedOffers = new Set();
-  const deduped = [];
+  // One offer can close several placements, but it is bought once: merge the
+  // spans it covers and charge its price a single time. Every merged request
+  // shares the same scope, because the scope is what made the offer eligible.
+  const byOffer = new Map();
   for (const request of requests) {
-    if (usedOffers.has(request.offerId)) {
-      unmet.push({
-        assetHash: request.assetHash, licensee: request.licensee, channel: request.channel, territory: request.territory,
-        covers: request.covers, reason: 'SINGLE_SALE',
-      });
+    const key = request.offerId;
+    const existing = byOffer.get(key);
+    if (!existing) {
+      byOffer.set(key, { ...request, spans: [[request.covers.start, request.covers.endExclusive]] });
       continue;
     }
-    usedOffers.add(request.offerId);
-    deduped.push(request);
+    existing.spans.push([request.covers.start, request.covers.endExclusive]);
+  }
+  const merged = [];
+  for (const entry of byOffer.values()) {
+    const spans = mergeDaySpans(entry.spans);
+    merged.push({
+      ...entry,
+      covers: { start: spans[0].start, endExclusive: spans.at(-1).endExclusive },
+      spans,
+    });
   }
   requests.length = 0;
-  requests.push(...deduped);
+  requests.push(...merged);
 
   const total = requests.reduce((sum, request) => sum + BigInt(request.priceMicroCcd), 0n);
   const withinCap = cap === null || total <= cap;

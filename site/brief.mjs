@@ -59,7 +59,11 @@ export function render({ coverage, plan }) {
     request.textContent = '';
   } else if (plan.requests.length > 0) {
     const asks = plan.requests
-      .map((entry) => `Offer #${entry.offerId} covers ${entry.licensee} ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
+      .map((entry) => {
+        const spans = (entry.spans?.length ? entry.spans : [entry.covers])
+          .map((span) => `${span.start} to ${span.endExclusive}`).join(' and ');
+        return `Offer #${entry.offerId} covers ${entry.licensee} ${entry.territory} ${spans} at ${entry.priceMicroCcd} microCCD`;
+      })
       .join('; ');
     const rest = plan.unmet.length > 0
       ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.licensee} ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`

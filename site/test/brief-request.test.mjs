@@ -4,13 +4,14 @@ import { deriveCoverage } from '../coverage.mjs';
 import { planPurchase } from '../brief-request.mjs';
 
 const asset = 'ab'.repeat(32);
+const NOW = Date.parse('2026-12-01T00:00:00.000Z');
 const coverageFor = (placements, holdings = []) =>
   deriveCoverage({ brief: { assetHash: asset, placements }, holdings });
 
 const placement = { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
 const offer = (overrides = {}) => ({
   id: 7, assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
-  runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, ...overrides,
+  runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, expiry: '2030-01-01', ...overrides,
 });
 
 test('a fully covered brief asks for nothing', () => {
@@ -18,7 +19,7 @@ test('a fully covered brief asks for nothing', () => {
     assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-08',
   }]);
-  const plan = planPurchase({ coverage, offers: [offer()] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer()] });
   assert.equal(plan.needed, false);
   assert.equal(plan.requests.length, 0);
 });
@@ -38,7 +39,7 @@ test('a gap selects the cheapest covering offer and names the exact span', () =>
 
 test('an offer that does not span the whole gap is refused', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ runEndExclusive: '2026-12-10' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ runEndExclusive: '2026-12-10' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'WINDOW' }]);
@@ -46,14 +47,14 @@ test('an offer that does not span the whole gap is refused', () => {
 
 test('a wrong-territory offer is named as such, not silently skipped', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ territory: 'EU' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ territory: 'EU' })] });
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'TERRITORY' }]);
 });
 
 test('a price cap excludes offers above it and says why', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ priceMicroCcd: '900000' })], priceCapMicroCcd: '800000' });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ priceMicroCcd: '900000' })], priceCapMicroCcd: '800000' });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'ABOVE_CAP');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'ABOVE_CAP' }]);
@@ -61,7 +62,7 @@ test('a price cap excludes offers above it and says why', () => {
 
 test('an inactive offer is never offered', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ active: false })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ active: false })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
 });
@@ -77,7 +78,7 @@ test('offers are compared as integers, not strings', () => {
 
 test('another creator\'s offer is refused even when window and price fit', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ creator: 'ccd:test:someone-else' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:someone-else' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
@@ -87,21 +88,21 @@ test('creator addresses are compared case-sensitively, because Base58 is', () =>
   const coverage = coverageFor([placement]);
   // One character differs only in case. Concordium addresses treat that as a
   // different account, so the offer must not match.
-  const plan = planPurchase({ coverage, offers: [offer({ creator: 'ccd:test:Creator' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ creator: 'ccd:test:Creator' })] });
   assert.equal(plan.requests.length, 0);
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'CREATOR' }]);
 });
 
 test('an asset hash still matches when its hex case differs', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ assetHash: asset.toUpperCase() })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ assetHash: asset.toUpperCase() })] });
   assert.equal(plan.requests[0].offerId, '7');
 });
 
 test('an offer dated with an impossible calendar date is refused, not rolled over', () => {
   const coverage = coverageFor([placement]);
   assert.throws(
-    () => planPurchase({ coverage, offers: [offer({ runStart: '2026-02-30' })] }),
+    () => planPurchase({ coverage, nowMs: NOW, offers: [offer({ runStart: '2026-02-30' })] }),
     (error) => error.code === 'INVALID_INPUT' && /real calendar date/.test(error.message),
   );
 });
@@ -194,7 +195,7 @@ test('the price cap applies to the total when several offers are needed', () => 
 test('an offer without an explicit price is malformed, never free', () => {
   const coverage = coverageFor([placement]);
   for (const price of [undefined, null, '', 'abc', -1, 1.5]) {
-    const plan = planPurchase({ coverage, offers: [offer({ priceMicroCcd: price })] });
+    const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ priceMicroCcd: price })] });
     assert.equal(plan.requests.length, 0, String(price));
     assert.deepEqual(plan.rejected, [{ id: 7, reason: 'INVALID_PRICE' }], String(price));
   }
@@ -250,7 +251,7 @@ test('a complete whole-window offer beats an incomplete split plan even when dea
 test('an offer that is not explicitly active is refused as malformed', () => {
   const coverage = coverageFor([placement]);
   for (const active of [undefined, 'true', 1, null]) {
-    const plan = planPurchase({ coverage, offers: [offer({ active })] });
+    const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ active })] });
     assert.equal(plan.requests.length, 0, String(active));
     assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NOT_ACTIVE' }], String(active));
   }
@@ -266,7 +267,7 @@ test('duplicate placements are bought once, not twice', () => {
       ],
     },
   });
-  const plan = planPurchase({ coverage, offers: [offer({ id: 5, priceMicroCcd: '650000' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: 5, priceMicroCcd: '650000' })] });
   assert.equal(plan.requests.length, 1);
   assert.equal(plan.totalMicroCcd, '650000');
   assert.equal(plan.complete, true);
@@ -291,7 +292,7 @@ test('one single-sale offer cannot be counted twice for two spans', () => {
 
 test('an offer scoped to another brand is refused even when everything else matches', () => {
   const coverage = coverageFor([placement]);
-  const plan = planPurchase({ coverage, offers: [offer({ licensee: 'North Brisa Rival Trial' })] });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ licensee: 'North Brisa Rival Trial' })] });
   assert.equal(plan.requests.length, 0);
   assert.equal(plan.reason, 'NO_MATCHING_OFFER');
   assert.deepEqual(plan.rejected, [{ id: 7, reason: 'LICENSEE' }]);
@@ -317,4 +318,44 @@ test('the same window for two brands is two scopes, not a duplicate', () => {
   assert.equal(plan.complete, true);
   assert.deepEqual(plan.requests.map((request) => request.offerId).sort(), ['1', '2']);
   assert.deepEqual(plan.requests.map((request) => request.licensee).sort(), ['North Brisa Rival Trial', 'North Brisa Trial']);
+});
+
+test('an offer whose expiry has passed is refused, even with active true', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({
+    coverage,
+    nowMs: Date.parse('2026-12-02T00:00:00.000Z'),
+    offers: [offer({ expiry: '2026-12-01T00:00:00.000Z' })],
+  });
+  assert.equal(plan.requests.length, 0);
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'EXPIRED' }]);
+});
+
+test('an offer without a readable expiry is refused rather than assumed live', () => {
+  const coverage = coverageFor([placement]);
+  for (const expiry of [undefined, null, '', 'soon', -1]) {
+    const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ expiry })] });
+    assert.equal(plan.requests.length, 0, String(expiry));
+    assert.deepEqual(plan.rejected, [{ id: 7, reason: 'NO_EXPIRY' }], String(expiry));
+  }
+});
+
+test('one broad offer closing two sub-windows is bought once and merged', () => {
+  const coverage = deriveCoverage({
+    brief: {
+      assetHash: asset,
+      placements: [
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-10', endExclusive: '2026-12-15' },
+      ],
+    },
+  });
+  const plan = planPurchase({ coverage, nowMs: NOW, offers: [offer({ id: 3, priceMicroCcd: '900' })] });
+  assert.equal(plan.requests.length, 1);
+  assert.equal(plan.totalMicroCcd, '900');
+  assert.equal(plan.complete, true);
+  assert.deepEqual(plan.requests[0].spans, [
+    { start: '2026-12-01', endExclusive: '2026-12-05' },
+    { start: '2026-12-10', endExclusive: '2026-12-15' },
+  ]);
 });
