@@ -8,6 +8,7 @@ const brief = (placements) => ({ assetHash: asset, placements });
 const holding = (overrides = {}) => ({
   assetHash: asset,
   creator: 'ccd:test:creator',
+  licensee: 'North Brisa Trial',
   channel: 'paid-social',
   territory: 'US',
   start: '2026-12-01',
@@ -16,6 +17,7 @@ const holding = (overrides = {}) => ({
 });
 const placement = (overrides = {}) => ({
   creator: 'ccd:test:creator',
+  licensee: 'North Brisa Trial',
   channel: 'paid-social',
   territory: 'US',
   start: '2026-12-01',
@@ -129,4 +131,25 @@ test('a leap day is accepted in a leap year and refused otherwise', () => {
   assert.equal(leap.assets[0].requested.start, '2028-02-29');
   assert.throws(() => deriveCoverage({ brief: brief([placement({ start: '2027-02-29', endExclusive: '2027-03-01' })]) }),
     (error) => error.code === 'INVALID_INPUT');
+});
+
+test('a grant for another brand is not coverage, however well the dates fit', () => {
+  const result = deriveCoverage({
+    brief: brief([placement()]),
+    holdings: [holding({ licensee: 'North Brisa Rival Trial' })],
+  });
+  assert.equal(result.covered, false);
+  assert.equal(result.missingDays, 7);
+  assert.equal(result.assets[0].licensee, 'North Brisa Trial');
+});
+
+test('a placement that names no licensee is refused instead of assuming one', () => {
+  assert.throws(
+    () => deriveCoverage({ brief: brief([placement({ licensee: undefined })]) }),
+    (error) => error.code === 'INVALID_INPUT' && /licensee/.test(error.message),
+  );
+  assert.throws(
+    () => deriveCoverage({ brief: brief([placement({ licensee: '   ' })]) }),
+    (error) => error.code === 'INVALID_INPUT' && /licensee/.test(error.message),
+  );
 });

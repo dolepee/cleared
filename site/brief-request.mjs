@@ -33,6 +33,7 @@ function detail(offer, span, asset, price) {
   return {
     offerId: String(offer.id),
     assetHash: asset.assetHash,
+    licensee: asset.licensee,
     channel: asset.channel,
     territory: asset.territory,
     priceMicroCcd: price.toString(),
@@ -102,6 +103,10 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
         rejected.push({ id: offer.id, reason: 'CREATOR' });
         continue;
       }
+      if (!sameExactly(offer.licensee, asset.licensee)) {
+        rejected.push({ id: offer.id, reason: 'LICENSEE' });
+        continue;
+      }
       if (!sameExactly(offer.territory, asset.territory)) {
         rejected.push({ id: offer.id, reason: 'TERRITORY' });
         continue;
@@ -138,7 +143,7 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
       const matching = scoped.filter((entry) => covers(entry.offer, span)).sort(cheapest);
       if (matching.length > 0) splitRequests.push(detail(matching[0].offer, span, asset, matching[0].price));
       else splitUnmet.push({
-        assetHash: asset.assetHash, channel: asset.channel, territory: asset.territory,
+        assetHash: asset.assetHash, licensee: asset.licensee, channel: asset.channel, territory: asset.territory,
         covers: { start: span.start, endExclusive: span.endExclusive },
       });
     }
@@ -157,7 +162,7 @@ export function planPurchase({ coverage, offers = [], priceCapMicroCcd } = {}) {
       }
       for (const span of spans) {
         unmet.push({
-          assetHash: asset.assetHash, channel: asset.channel, territory: asset.territory,
+          assetHash: asset.assetHash, licensee: asset.licensee, channel: asset.channel, territory: asset.territory,
           covers: { start: span.start, endExclusive: span.endExclusive },
         });
       }

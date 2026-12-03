@@ -5,6 +5,10 @@
 // for each requested placement, which spans are already covered, and which
 // spans still need a purchase. A fully covered request costs nothing, and
 // nothing here can spend.
+//
+// Every placement names its licensee (brand), and every holding must name the
+// same one. The licence is granted to a specific brand, so a grant for another
+// brand is not coverage no matter how well its dates fit.
 
 import { ensure } from './rights-scope.mjs';
 
@@ -73,9 +77,15 @@ const days = (spans) => Math.round(spans.reduce((total, span) => total + span.en
 const show = (spans) => spans.map((span) => ({ start: iso(span.start), endExclusive: iso(span.end) }));
 
 function normalizePlacement(placement, assetHash, label) {
+  // The brand is part of the licence, not a label on the purchase. Without it
+  // a grant (or an offer) for another brand would read as coverage and then be
+  // refused by the purchase path as a scope mismatch, so require it here.
+  const licensee = typeof placement?.licensee === 'string' ? placement.licensee.trim() : '';
+  ensure(licensee, 'INVALID_INPUT', `${label} must name the licensee (brand) it is for.`);
   return {
     assetHash,
     creator: placement?.creator ? String(placement.creator).trim() : null,
+    licensee,
     channel: String(placement?.channel ?? '').trim(),
     territory: String(placement?.territory ?? '').trim(),
     start: day(placement?.start, `${label} start`),
@@ -106,6 +116,7 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
       'A placement must end after it starts.');
     const owned = holdings
       .filter((grant) => sameHex(grant?.assetHash, requested.assetHash) &&
+        sameExactly(grant?.licensee, requested.licensee) &&
         sameExactly(grant?.channel, requested.channel) &&
         sameExactly(grant?.territory, requested.territory) &&
         (!requested.creator || sameExactly(grant?.creator, requested.creator)))
@@ -118,6 +129,7 @@ export function deriveCoverage({ brief, holdings = [] } = {}) {
     return {
       assetHash: requested.assetHash,
       creator: requested.creator,
+      licensee: requested.licensee,
       channel: requested.channel,
       territory: requested.territory,
       requested: { start: iso(requested.start), endExclusive: iso(requested.endExclusive) },

@@ -7,15 +7,15 @@ const asset = 'ab'.repeat(32);
 const coverageFor = (placements, holdings = []) =>
   deriveCoverage({ brief: { assetHash: asset, placements }, holdings });
 
-const placement = { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
+const placement = { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' };
 const offer = (overrides = {}) => ({
-  id: 7, assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+  id: 7, assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
   runStart: '2026-12-01', runEndExclusive: '2026-12-15', priceMicroCcd: '650000', active: true, ...overrides,
 });
 
 test('a fully covered brief asks for nothing', () => {
   const coverage = coverageFor([{ ...placement, endExclusive: '2026-12-08' }], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-08',
   }]);
   const plan = planPurchase({ coverage, offers: [offer()] });
@@ -109,7 +109,7 @@ test('an offer dated with an impossible calendar date is refused, not rolled ove
 test('a middle gap prefers one offer that closes every span, not the cheapest sliver', () => {
   // Held 5-10 Dec, requested 1-15, so the missing spans are 1-5 and 10-15.
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   assert.deepEqual(coverage.assets[0].missing, [
@@ -131,7 +131,7 @@ test('a middle gap prefers one offer that closes every span, not the cheapest sl
 
 test('without a whole-window offer it asks per span and reports what stays unmet', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -149,8 +149,8 @@ test('every uncovered placement is planned, not just the first', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -171,8 +171,8 @@ test('the price cap applies to the total when several offers are needed', () => 
     brief: {
       assetHash: asset,
       placements: [
-        { channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
-        { channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-05' },
+        { licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'EU', start: '2026-12-01', endExclusive: '2026-12-05' },
       ],
     },
   });
@@ -202,12 +202,12 @@ test('an offer without an explicit price is malformed, never free', () => {
 
 test('channel and territory case differences are not coverage', () => {
   const upper = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'us',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'us',
     start: '2026-12-01', endExclusive: '2026-12-15',
   }]);
   assert.equal(upper.covered, false);
   const channel = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'Paid-Social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'Paid-Social', territory: 'US',
     start: '2026-12-01', endExclusive: '2026-12-15',
   }]);
   assert.equal(channel.covered, false);
@@ -215,7 +215,7 @@ test('channel and territory case differences are not coverage', () => {
 
 test('a cheaper split plan beats a dearer whole-window offer', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -233,7 +233,7 @@ test('a cheaper split plan beats a dearer whole-window offer', () => {
 
 test('a complete whole-window offer beats an incomplete split plan even when dearer', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   const plan = planPurchase({
@@ -261,8 +261,8 @@ test('duplicate placements are bought once, not twice', () => {
     brief: {
       assetHash: asset,
       placements: [
-        { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
-        { creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
+        { creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US', start: '2026-12-01', endExclusive: '2026-12-15' },
       ],
     },
   });
@@ -274,7 +274,7 @@ test('duplicate placements are bought once, not twice', () => {
 
 test('one single-sale offer cannot be counted twice for two spans', () => {
   const coverage = coverageFor([placement], [{
-    assetHash: asset, creator: 'ccd:test:creator', channel: 'paid-social', territory: 'US',
+    assetHash: asset, creator: 'ccd:test:creator', licensee: 'North Brisa Trial', channel: 'paid-social', territory: 'US',
     start: '2026-12-05', endExclusive: '2026-12-10',
   }]);
   // One offer spans only 1-5; it would be picked for the first span and, if not
@@ -287,4 +287,12 @@ test('one single-sale offer cannot be counted twice for two spans', () => {
   assert.equal(plan.totalMicroCcd, '100');
   assert.equal(plan.complete, false);
   assert.deepEqual(plan.unmet.map((entry) => entry.covers.start), ['2026-12-10']);
+});
+
+test('an offer scoped to another brand is refused even when everything else matches', () => {
+  const coverage = coverageFor([placement]);
+  const plan = planPurchase({ coverage, offers: [offer({ licensee: 'North Brisa Rival Trial' })] });
+  assert.equal(plan.requests.length, 0);
+  assert.equal(plan.reason, 'NO_MATCHING_OFFER');
+  assert.deepEqual(plan.rejected, [{ id: 7, reason: 'LICENSEE' }]);
 });

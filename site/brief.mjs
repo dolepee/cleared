@@ -38,7 +38,7 @@ export function render({ coverage, plan }) {
 
   for (const asset of coverage.assets) {
     const item = document.createElement('li');
-    item.append(text('strong', `${asset.channel} · ${asset.territory} · ${asset.requested.start} to ${asset.requested.endExclusive}`));
+    item.append(text('strong', `${asset.licensee} · ${asset.channel} · ${asset.territory} · ${asset.requested.start} to ${asset.requested.endExclusive}`));
     const detail = document.createDocumentFragment();
     detail.append(text('p', asset.coveredDays === 0
       ? 'Nothing held for this span.'
@@ -59,10 +59,10 @@ export function render({ coverage, plan }) {
     request.textContent = '';
   } else if (plan.requests.length > 0) {
     const asks = plan.requests
-      .map((entry) => `Offer #${entry.offerId} covers ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
+      .map((entry) => `Offer #${entry.offerId} covers ${entry.licensee} ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive} at ${entry.priceMicroCcd} microCCD`)
       .join('; ');
     const rest = plan.unmet.length > 0
-      ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`
+      ? ` Still uncovered: ${plan.unmet.map((entry) => `${entry.licensee} ${entry.territory} ${entry.covers.start} to ${entry.covers.endExclusive}`).join(', ')}.`
       : '';
     const money = plan.requests.length > 1 ? ` Together: ${plan.totalMicroCcd} microCCD.` : '';
     const over = plan.withinCap ? '' : ` That total is above the cap you set.`;
@@ -80,6 +80,7 @@ byId('brief-form').addEventListener('submit', (event) => {
       assetHash: byId('asset').value.trim(),
       placements: [{
         creator: byId('creator').value.trim(),
+        licensee: byId('licensee').value.trim(),
         channel: byId('channel').value,
         territory: byId('territory').value,
         start: byId('start').value,
