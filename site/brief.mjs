@@ -5,10 +5,30 @@
 import { deriveCoverage } from './coverage.mjs';
 import { planPurchase } from './brief-request.mjs';
 import { sha256Hex } from './hash.mjs';
+import { BRIEF_HANDOFF_KEY, prepareBriefHandoff } from './brief-handoff.mjs';
 
 const byId = (id) => document.getElementById(id);
 const encoder = new TextEncoder();
 const LICENSEE_HASH = /^[0-9a-f]{64}$/i;
+const continuePurchase = byId('continue-purchase');
+let handoff;
+let briefRevision = 0;
+
+continuePurchase.addEventListener('click', () => {
+  if (!handoff) return;
+  try {
+    sessionStorage.setItem(BRIEF_HANDOFF_KEY, JSON.stringify(handoff));
+    location.assign('/workspace/?view=campaign&brief=1');
+  } catch (error) {
+    byId('result-request').textContent = error.message;
+  }
+});
+
+byId('brief-form').addEventListener('input', () => {
+  briefRevision += 1;
+  handoff = null;
+  continuePurchase.hidden = true;
+});
 
 // The brief names its brand; the chain stores the SHA-256 of that name, and a
 // pasted grant or offer carries the hash. Hash here, once, with the same helper
@@ -51,6 +71,8 @@ function text(tag, content) {
 }
 
 export function render({ coverage, plan, brand }) {
+  handoff = prepareBriefHandoff(plan, brand);
+  continuePurchase.hidden = !handoff;
   const result = byId('result');
   const list = byId('result-assets');
   list.replaceChildren();
@@ -129,6 +151,9 @@ export function render({ coverage, plan, brand }) {
 
 byId('brief-form').addEventListener('submit', async (event) => {
   event.preventDefault();
+  const revision = ++briefRevision;
+  handoff = null;
+  continuePurchase.hidden = true;
   try {
     const brand = byId('licensee').value.trim();
     const licensee = await licenseeKey(brand, 'The brief');
@@ -153,8 +178,9 @@ byId('brief-form').addEventListener('submit', async (event) => {
       offers: await Promise.all(parseList(byId('offers').value, 'Creator offers').map(withLicenseeKey)),
       ...(cap ? { priceCapMicroCcd: cap } : {}),
     });
-    render({ coverage, plan, brand });
+    if (revision === briefRevision) render({ coverage, plan, brand });
   } catch (error) {
+    if (revision !== briefRevision) return;
     const result = byId('result');
     byId('result-title').textContent = 'That brief cannot be checked.';
     byId('result-summary').textContent = error.message;

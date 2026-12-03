@@ -20,6 +20,7 @@ import { checkFinishedPurchase } from './finished-purchase.mjs';
 import { verifyAgentCardAuthority } from './finished-release-authority.mjs';
 import { checkRenewalPublisher, fundedRenewalOrder, readRenewalRequest } from './renewal-request.mjs';
 import { normalizeRightsScope } from './rights-scope.mjs';
+import { BRIEF_HANDOFF_KEY, checkBriefHandoff } from './brief-handoff.mjs';
 import { checkReplayPurchaseControls, currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
@@ -140,6 +141,20 @@ function decimalCcd(amount) {
 }
 
 function formatCcd(amount) { return `${decimalCcd(amount)} test CCD`; }
+
+let briefHandoff;
+if (view === 'campaign' && query.get('brief') === '1') {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(BRIEF_HANDOFF_KEY));
+    if (!saved) throw new Error('Open the purchase from your revised brief first.');
+    for (const [key, value] of Object.entries(saved.fields)) campaignForm.elements[key].value = value;
+    campaignForm.elements.cap.value = decimalCcd(saved.priceMicroCcd);
+    briefHandoff = saved;
+    setNotice('campaign-status', 'Attach the exact ad and signed release evidence, then check the offer on Testnet.');
+  } catch (error) {
+    setNotice('campaign-status', error.message, true);
+  }
+}
 
 function badgeStatus(badge) {
   if (!badge) return 'Not checked';
@@ -581,8 +596,10 @@ async function checkCampaign(form, assisted) {
   if (source) brief.termsDigest = source.termsDigest;
   if (policy) brief.termsDigest = policy.expected.termsDigest;
   const offerIds = source ? [source.offerId] : assisted ? undefined : parseOfferIds(input.offerIds);
+  if (briefHandoff) checkBriefHandoff(briefHandoff, brief, offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;
+  if (briefHandoff) checkBriefHandoff(briefHandoff, brief, offerIds, plan.selected);
   if (assisted && (plan.selected?.id !== assisted.quote.offerId || plan.selected.price !== assisted.quote.priceMicroCcd)) {
     throw new Error('The live offer changed while checking the brief. Run the producer brief again before approving.');
   }
