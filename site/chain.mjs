@@ -40,10 +40,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // send a transaction.
 export function isTransientReadError(error) {
   if (!error || error instanceof VerificationError) return false;
-  const code = error.code ?? error.cause?.code;
-  if (code === 14 || code === 4) return true; // gRPC UNAVAILABLE, DEADLINE_EXCEEDED
+  const rawCode = error.code ?? error.cause?.code;
+  // The browser SDK surfaces a protobuf-ts RpcError, whose code is the string
+  // form of the gRPC enum; a numeric code can arrive from other callers.
+  const code = typeof rawCode === 'string' ? rawCode.toUpperCase() : rawCode;
+  if (code === 14 || code === 4 || code === 'UNAVAILABLE' || code === 'DEADLINE_EXCEEDED') return true;
   const message = `${error.message ?? ''} ${error.cause?.message ?? ''}`;
-  return /failed to fetch|network ?error|load failed|fetch failed|connection (closed|reset)|socket|aborted|timed? ?out/i.test(message);
+  return /failed to fetch|network ?error|load failed|fetch failed|connection (closed|reset)|socket|aborted|timed? ?out|UNAVAILABLE|DEADLINE_EXCEEDED/i.test(message);
 }
 
 export async function query(operation, {
