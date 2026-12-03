@@ -10,6 +10,7 @@ const paths = (entry) => new URL(entry, root);
 const assets = {
   'site/index.html': 'index.html',
   'site/workspace/index.html': 'workspace/index.html',
+  'site/brief/index.html': 'brief/index.html',
   'site/workspace/proof.css': 'workspace/proof.css',
   'site/style.css': 'style.css',
   'site/home.css': 'home.css',
@@ -43,6 +44,7 @@ const assets = {
 
 await rm(paths('build/site/'), { recursive: true, force: true });
 await mkdir(paths('build/site/workspace/'), { recursive: true });
+await mkdir(paths('build/site/brief/'), { recursive: true });
 await mkdir(paths('build/site/assets/'), { recursive: true });
 await mkdir(paths('build/site/licenses/'), { recursive: true });
 await mkdir(paths('build/site/examples/testnet-extension/'), { recursive: true });
@@ -54,6 +56,7 @@ await writeFile(paths('build/site/404.html'), '<!doctype html><html lang="en"><m
 await build({
   entryPoints: {
     workspace: fileURLToPath(paths('site/workspace.mjs')),
+    brief: fileURLToPath(paths('site/brief.mjs')),
     cutoff: fileURLToPath(paths('site/cutoff.mjs')),
   },
   outdir: fileURLToPath(paths('build/site/')),

@@ -1,0 +1,99 @@
+// Revise-the-brief preview: reads what the operator typed, derives coverage,
+// and names the one offer that would close the gap. Read-only by construction:
+// nothing here imports a wallet or a signer.
+
+import { deriveCoverage } from './coverage.mjs';
+import { planPurchase } from './brief-request.mjs';
+
+const byId = (id) => document.getElementById(id);
+
+function parseList(raw, label) {
+  let value;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error(`${label} is not valid JSON.`);
+  }
+  if (!Array.isArray(value)) throw new Error(`${label} must be a JSON list.`);
+  return value;
+}
+
+function text(tag, content) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  return node;
+}
+
+export function render({ coverage, plan }) {
+  const result = byId('result');
+  const list = byId('result-assets');
+  list.replaceChildren();
+
+  byId('result-title').textContent = coverage.covered
+    ? 'Already covered. Cost: zero.'
+    : `Short by ${coverage.missingDays} ${coverage.missingDays === 1 ? 'day' : 'days'}.`;
+  byId('result-summary').textContent = coverage.covered
+    ? 'Every requested placement is inside rights you already hold, so there is nothing to buy.'
+    : 'Only the spans below would need a purchase; the rest is already yours.';
+
+  for (const asset of coverage.assets) {
+    const item = document.createElement('li');
+    item.append(text('strong', `${asset.channel} · ${asset.territory} · ${asset.requested.start} to ${asset.requested.endExclusive}`));
+    const detail = document.createDocumentFragment();
+    detail.append(text('p', asset.coveredDays === 0
+      ? 'Nothing held for this span.'
+      : `Covered: ${asset.covered.map((span) => `${span.start} to ${span.endExclusive}`).join(', ')}`));
+    if (asset.missingDays > 0) {
+      detail.append(text('p', `Needs purchase: ${asset.missing.map((span) => `${span.start} to ${span.endExclusive}`).join(', ')} (${asset.missingDays} days)`));
+    }
+    item.append(detail);
+    list.append(item);
+  }
+
+  const request = byId('result-request');
+  if (plan.needed && plan.request) {
+    request.textContent = `Offer #${plan.request.offerId} covers ${plan.request.covers.start} to ${plan.request.covers.endExclusive} at ${plan.request.priceMicroCcd} microCCD. Nothing is authorized here; the next step is the existing purchase flow.`;
+  } else if (plan.needed) {
+    const reasons = {
+      NO_MATCHING_OFFER: 'No open offer matches this channel, territory and window.',
+      ABOVE_CAP: 'The matching offers are above the price cap you set.',
+    };
+    request.textContent = reasons[plan.reason] ?? 'There is no offer to buy for this gap.';
+  } else {
+    request.textContent = '';
+  }
+  result.hidden = false;
+}
+
+byId('brief-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  try {
+    const brief = {
+      assetHash: byId('asset').value.trim(),
+      placements: [{
+        channel: byId('channel').value,
+        territory: byId('territory').value,
+        start: byId('start').value,
+        endExclusive: byId('end').value,
+      }],
+    };
+    const coverage = deriveCoverage({
+      brief,
+      holdings: parseList(byId('holdings').value, 'Held rights'),
+    });
+    const cap = byId('cap').value.trim();
+    const plan = planPurchase({
+      coverage,
+      offers: parseList(byId('offers').value, 'Creator offers'),
+      ...(cap ? { priceCapMicroCcd: cap } : {}),
+    });
+    render({ coverage, plan });
+  } catch (error) {
+    const result = byId('result');
+    byId('result-title').textContent = 'That brief cannot be checked.';
+    byId('result-summary').textContent = error.message;
+    byId('result-assets').replaceChildren();
+    byId('result-request').textContent = '';
+    result.hidden = false;
+  }
+});
