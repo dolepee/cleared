@@ -194,6 +194,25 @@ attempts, and `verify/bundle.json` marks both with `fixture: true` alongside eac
 Contract balance stayed 1,500,000 microCCD across both refusals, so escrow is
 untouched before a valid redemption.
 
+## Publish on behalf of a creator
+
+Open `/workspace/?view=creator&permit=1` on a local build (`npm run build:site`) to
+use the isolated creator-permit contract at Concordium Testnet `13226/0`. The
+ordinary workspace uses the existing purchase contract.
+
+The creator enters the offer and selects its exact MP4 or M4A, names the
+delegate, and signs a message in Concordium Wallet for Web. The exported JSON
+is a single-use authorization for that delegate to publish the specified offer
+before expiry. The delegate imports it, checks the fee and terms, and approves
+the publication from the named account. The publication has no attached CCD.
+If the confirmation is interrupted, use the wallet’s transaction history to
+recover the offer by transaction hash.
+
+Offer publication does not buy a licence. The agency still approves its
+funded mandate, the authorized buying agent redeems it, and the brand checks
+the resulting grant and its underlying rights evidence. The permit file is
+separate from the rights agreement.
+
 ## Verify the release
 
 Run `npm ci` from the repository root. The following command reads the

@@ -8,10 +8,11 @@ import {
   readMandate, readOffer, readOffers, readSnapshot, recoverMandateGrant,
 } from './chain.mjs';
 import { DEFAULT_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { CREATOR_PERMIT_DOMAIN, permitMessageHex, permitSignatures } from './creator-permit.mjs';
 import { MAX_LICENSEE_BYTES } from './limits.mjs';
 import { matchesApproval, matchesApprovalRejection, recordApproval, searchApprovalHistory, validateApproval } from './transaction-recovery.mjs';
 import { MAX_U64, parseOfferId } from './offer-id.mjs';
-import { sha256Hex } from './hash.mjs';
+import { hex, sha256Hex } from './hash.mjs';
 
 const encoder = new TextEncoder();
 const REGISTRY = ContractAddress.create(12802, 0);
@@ -209,6 +210,14 @@ const termsSchema = struct([
 ]);
 const schemas = Object.freeze({
   createOffer: struct([['terms', termsSchema], ['price', S.amount], ['expiry', S.timestamp]]),
+  createOfferWithPermit: struct([
+    ['terms', termsSchema], ['price', S.amount], ['expiry', S.timestamp],
+    ['permit', struct([
+      ['creator', S.account], ['delegate', S.account], ['permit_expiry', S.timestamp],
+      ['signatures', concat([Uint8Array.of(18, 0, 2, 18, 0, 2, 21), u32(1), stringBytes('Ed25519'),
+        Uint8Array.of(1), u32(1), Uint8Array.of(30), u32(64)])],
+    ])],
+  ]),
   createMandate: struct([['terms', termsSchema], ['agent', S.account], ['redeem_by', S.timestamp]]),
   redeem: concat([Uint8Array.of(15), S.u64, S.u64]),
   refund: S.u64,
@@ -441,13 +450,14 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
   ]);
   requireThat(after > before && after - before <= MAX_NEW_RECORDS, 'RECOVERY_UNAVAILABLE',
     'The finalized block did not expose a recoverable record range. Keep the transaction reference.');
+  const permit = isOffer && ReceiveName.toString(entry.receiveName) === 'cleared.createOfferWithPermit';
   const entrypoint = isOffer ? 'createOffer' : 'createMandate';
   const signature = Parameter.toHexString(entry.message);
   const sender = AccountAddress.toBase58(status.outcome.summary.sender);
   const matches = [];
   for (let id = before; id < after; id += 1) {
     const record = await read(id, snapshot.block);
-    if (!record || (isOffer ? record.terms.creator : record.principal) !== sender) continue;
+    if (!record || (!permit && (isOffer ? record.terms.creator : record.principal) !== sender)) continue;
     const params = isOffer ? {
       terms: schemaTerms(record.terms), price: record.price, expiry: iso(record.expiry),
     } : {
@@ -457,10 +467,11 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
       token_id: BigInt(record.buyerTokenId), wallet_nonce: BigInt(record.buyerWalletNonce),
     };
     if (!isOffer && BigInt(record.maxPrice) !== entry.amount.microCcdAmount) continue;
-    if (Parameter.toHexString(serialized(entrypoint, params)) === signature) matches.push({ ...record, id: String(id) });
+    const prefix = Parameter.toHexString(serialized(entrypoint, params));
+    if (permit ? signature.startsWith(prefix) : signature === prefix) matches.push({ ...record, id: String(id) });
   }
   if (matches.length === 1) return matches[0];
-  if (matches.length > 1) {
+  if (!permit && matches.length > 1) {
     // Identical app submissions can finalize in the same block. Their order
     // in the finalized transaction stream follows their appended record IDs.
     const hashes = [];
@@ -567,6 +578,98 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
       terms: schemaTerms(terms), price: microCcd.toString(), expiry: iso(expiresAt),
     }, 0n, { beforeApproval, expiresAtMs: expiresAt });
     return { txHash, terms, price: microCcd.toString(), expiry: expiresAt.toString() };
+  }
+
+  function checkPermitDeployment() {
+    requireThat(deployment.creatorPermits, 'PERMIT_UNAVAILABLE', 'Open the creator permit Testnet workspace.');
+  }
+
+  async function preparePermit(input, snapshot) {
+    checkPermitDeployment();
+    const brief = await validateBrief(input);
+    const delegate = address(input.delegate, 'delegate account address');
+    requireThat(!accountsMatch(delegate, brief.creator), 'WALLET_ROLE', 'Name a separate delegate account.');
+    const [offerExpiry, permitExpiry] = [timestamp(input.offerExpiry, 'offer expiry'), timestamp(input.permitExpiry, 'permit expiry')];
+    requireThat(permitExpiry > BigInt(snapshot.blockTimeMs) && offerExpiry >= permitExpiry &&
+      brief.runEnd > BigInt(snapshot.blockTimeMs), 'PERMIT_EXPIRED', 'Use a future permit expiry at or before the offer expiry.');
+    const price = parseCcd(input.price);
+    requireThat(price > 0n, 'INVALID_INPUT', 'The offer price must be greater than zero.');
+    const authority = await readSellerAuthority(input.agentTokenId, { block: snapshot.block, client });
+    requireThat(authority.status === 0 && authority.owner === brief.creator &&
+      (input.walletNonce === undefined || String(input.walletNonce) === authority.nonce),
+      'SELLER_AUTHORITY', 'The creator agent must still be active under the approved owner and wallet nonce.');
+    const terms = await buildTerms(brief, input.agentTokenId, authority.nonce);
+    const record = {
+      format: CREATOR_PERMIT_DOMAIN, deployment: deployment.id, creator: brief.creator, delegate,
+      assetHash: brief.assetHash, licensee: brief.licenseeName, channel: brief.channel, territory: brief.territory,
+      start: brief.start, endExclusive: brief.endExclusive, price: input.price, agentTokenId: terms.agentTokenId,
+      walletNonce: terms.expectedWalletNonce, offerExpiry: iso(offerExpiry), permitExpiry: iso(permitExpiry),
+    };
+    const message = permitMessageHex({
+      contract: deployment.contract, creator: hex(accountBytes(brief.creator)), delegate: hex(accountBytes(delegate)),
+      termsDigest: terms.termsDigest, priceMicroCcd: price, offerExpiryMs: offerExpiry, permitExpiryMs: permitExpiry,
+    });
+    return { record, message, terms, price, offerExpiry, permitExpiry };
+  }
+
+  async function signCreatorPermit({ wallet, account, ...input }) {
+    const provider = await testnetWallet(wallet);
+    requireThat(typeof provider.signMessage === 'function', 'WALLET_UNAVAILABLE', 'Connect a wallet that can sign messages.');
+    const snapshot = await readSnapshot(readOptions);
+    const { record, message } = await preparePermit({ ...input, creator: account }, snapshot);
+    requireThat(await provider.getSelectedChain() === TESTNET_GENESIS, 'WRONG_NETWORK', 'Select Testnet in the wallet.');
+    const signatures = await provider.signMessage(record.creator, message);
+    permitSignatures(signatures);
+    return { ...record, signatures };
+  }
+
+  async function quoteCreatorPermit(input) {
+    checkPermitDeployment();
+    requireThat(input?.format === CREATOR_PERMIT_DOMAIN && input.deployment === deployment.id && typeof input.walletNonce === 'string',
+      'INVALID_PERMIT', 'Choose a creator permit for this Testnet contract.');
+    const snapshot = await readSnapshot(readOptions);
+    const { record, terms, price, offerExpiry, permitExpiry } = await preparePermit(input, snapshot);
+    const params = {
+      terms: schemaTerms(terms), price: price.toString(), expiry: iso(offerExpiry),
+      permit: { creator: record.creator, delegate: record.delegate, permit_expiry: iso(permitExpiry),
+        signatures: permitSignatures(input.signatures) },
+    };
+    const message = serialized('createOfferWithPermit', params);
+    const payload = updatePayload(deployment.contract, 'createOfferWithPermit', 0n);
+    const invoker = AccountAddress.fromBase58(record.delegate);
+    const [simulation, rates, sender, nonce] = await Promise.all([
+      client.invokeContract({ invoker, contract: payload.address, method: payload.receiveName, parameter: message }, snapshot.block),
+      client.getBlockChainParameters(snapshot.block), client.getAccountInfo(invoker, snapshot.block),
+      client.getNextAccountNonce(invoker),
+    ]);
+    requireThat(simulation.tag === 'success', 'PERMIT_REFUSED',
+      'Testnet refused this permit. It may be invalid, expired, or already used.');
+    const used = simulation.usedEnergy?.value;
+    requireThat(typeof used === 'bigint' && used > 0n, 'FEE_UNAVAILABLE', 'The node did not provide execution energy.');
+    const limit = used + (used + 4n) / 5n;
+    const keys = Object.values(sender.accountCredentials ?? {}).flatMap(({ value }) =>
+      Object.keys(value?.contents?.credentialPublicKeys?.keys ?? {}));
+    requireThat(keys.length > 0 && nonce.allFinal && nonce.nonce.value === sender.accountNonce?.value,
+      'FEE_UNAVAILABLE', 'Wait for the delegate’s pending transactions to finalize, then check the fee again.');
+    const energy = getEnergyCost(AccountTransactionType.Update, { ...payload, message, maxContractExecutionEnergy: Energy.create(limit) },
+      BigInt(keys.length));
+    requireThat(energy.value <= rates.blockEnergyLimit.value, 'FEE_UNAVAILABLE', 'The permit exceeds the block energy limit.');
+    const fee = convertEnergyToMicroCcd(energy, rates).microCcdAmount;
+    return { record, fee, limit, params, canAfford: sender.accountAvailableBalance.microCcdAmount >= fee };
+  }
+
+  async function publishCreatorPermit({ wallet, account, permit, maxFee, beforeSend }) {
+    const quote = await quoteCreatorPermit(permit);
+    requireThat(address(account) === quote.record.delegate, 'WALLET_ROLE', 'Select the delegate named in the permit.');
+    requireThat(quote.canAfford && quote.fee <= maxFee, 'FEE_CHANGED',
+      'The fee exceeds the prior quote or the delegate balance. Check the fee again.');
+    const txHash = await send(wallet, account, 'createOfferWithPermit', quote.params, 0n, { maxExecutionEnergy: quote.limit, beforeSend });
+    return { txHash };
+  }
+
+  async function recoverCreatorPermit(txHash) {
+    checkPermitDeployment();
+    return resolveCreation(await checkTransaction({ txHash, entrypoint: 'createOfferWithPermit' }), 'offer');
   }
 
   async function checkBuyerAuthority({ token, nonce, principal, agent, block }) {
@@ -877,7 +980,7 @@ export function createBuyerActions(client = createReadClient(), deployment = DEF
   }
 
   return {
-    plan, publishOffer, inspectMandate, findPurchaseMandate: (input) => findPurchaseMandate(input, { client, deployment }),
+    plan, publishOffer, signCreatorPermit, quoteCreatorPermit, publishCreatorPermit, recoverCreatorPermit, inspectMandate, findPurchaseMandate: (input) => findPurchaseMandate(input, { client, deployment }),
     quoteMandateFunding, fundMandate, revokeOffer, redeem, refund, cancel, checkTransaction, recoverCreation, recoverApproval,
   };
 }

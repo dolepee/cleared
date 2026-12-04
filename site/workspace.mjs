@@ -1,5 +1,5 @@
 import { canonicalOfferIds, createBuyerActions, connectWallet, parseCcd, PurchaseError, sha256Hex, validateBrief } from './buyer.mjs';
-import { DEFAULT_DEPLOYMENT, PURCHASE_DEPLOYMENT, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
+import { CREATOR_PERMIT_DEPLOYMENT, DEFAULT_DEPLOYMENT as LIVE_DEFAULT, PURCHASE_DEPLOYMENT as LIVE_PURCHASE, TRUSTED_DEPLOYMENTS } from './deployments.mjs';
 import { createFinalizedGrantReader } from './chain.mjs';
 import { lookupOfferReference } from './offer-reference.mjs';
 import { checkOfferDecision } from './offer-decision.mjs';
@@ -24,10 +24,23 @@ import { BRIEF_HANDOFF_KEY, checkBriefHandoff } from './brief-handoff.mjs';
 import { checkReplayPurchaseControls, currentTestnetBadgeUrl, matchesCutoffRecord, matchesFundingApproval, matchesScheduledRun, packageReplayEvidence } from './hosted-replay.mjs';
 import cutoffRecord from '../examples/testnet-workspace-renewal/cutoff-record.json' with { type: 'json' };
 
-const buyer = createBuyerActions();
 const byId = (id) => document.getElementById(id);
 const hours = 3_600_000;
 const query = new URLSearchParams(location.search);
+const permitWorkspace = query.get('permit') === '1';
+const DEFAULT_DEPLOYMENT = permitWorkspace ? CREATOR_PERMIT_DEPLOYMENT : LIVE_DEFAULT;
+const PURCHASE_DEPLOYMENT = permitWorkspace ? CREATOR_PERMIT_DEPLOYMENT : LIVE_PURCHASE;
+const buyer = createBuyerActions(undefined, DEFAULT_DEPLOYMENT);
+if (permitWorkspace) {
+  byId('workspace-network').textContent = 'Concordium Testnet · permit contract 13226/0';
+  for (const tab of document.querySelectorAll('[data-tab]')) {
+    if (!['creator', 'campaign', 'release'].includes(tab.dataset.tab)) continue;
+    const url = new URL(tab.href);
+    url.searchParams.set('permit', '1');
+    tab.href = url;
+  }
+}
+
 const states = { campaign: null, covered: null, campaignRevision: 0, mandate: null, mandateRevision: 0, release: null, releaseRevision: 0, videoUrl: null, cut: null, cutRevision: 0 };
 const purchasesAvailable = PURCHASE_DEPLOYMENT?.purchaseIndex === true;
 const explorer = (tx) => `https://ccdexplorer.io/testnet/transaction/${tx}`;
@@ -75,6 +88,12 @@ byId('buyer-token-field').hidden = !DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('fund-form').elements.buyerTokenId.required = DEFAULT_DEPLOYMENT.buyerAuthority;
 byId('publish-offer').disabled = !purchasesAvailable;
 byId('offer-availability').hidden = purchasesAvailable;
+byId('creator-permit-tools').hidden = !permitWorkspace;
+byId('permit-workspace-link').hidden = permitWorkspace;
+if (permitWorkspace && view === 'campaign' && /^(0|[1-9]\d{0,19})$/.test(linkedOffers ?? '')) {
+  campaignForm.elements.offerIds.value = linkedOffers;
+}
+
 
 function contractLabel({ contract }) { return `${contract.index}/${contract.subindex}`; }
 
@@ -146,7 +165,9 @@ let briefHandoff;
 if (view === 'campaign' && query.get('brief') === '1') {
   try {
     const saved = JSON.parse(sessionStorage.getItem(BRIEF_HANDOFF_KEY));
-    if (!saved) throw new Error('Open the purchase from your revised brief first.');
+    if (saved?.deployment !== DEFAULT_DEPLOYMENT.id) {
+      throw new Error('Open purchase review from your revised brief on this Testnet contract.');
+    }
     for (const [key, value] of Object.entries(saved.fields)) campaignForm.elements[key].value = value;
     campaignForm.elements.cap.value = decimalCcd(saved.priceMicroCcd);
     briefHandoff = saved;
@@ -596,6 +617,9 @@ async function checkCampaign(form, assisted) {
   if (source) brief.termsDigest = source.termsDigest;
   if (policy) brief.termsDigest = policy.expected.termsDigest;
   const offerIds = source ? [source.offerId] : assisted ? undefined : parseOfferIds(input.offerIds);
+  if (query.get('brief') === '1' && !briefHandoff) {
+    throw new Error('Open purchase review from your revised brief on this Testnet contract.');
+  }
   if (briefHandoff) checkBriefHandoff(briefHandoff, brief, offerIds);
   const plan = await buyer.plan(brief, { offerIds });
   if (revision !== states.campaignRevision || source !== activeSourceReview) return;
@@ -1064,6 +1088,103 @@ copyOfferFingerprint.addEventListener('click', action(copyOfferFingerprint, 'off
 }));
 
 const creatorForm = byId('creator-form');
+if (permitWorkspace) {
+  const signPermit = byId('sign-creator-permit');
+  const quoteForm = byId('permit-quote-form');
+  const publish = byId('publish-permit');
+  const recovery = byId('permit-recovery-form');
+  let reviewed;
+  let permitRevision = 0;
+  const clearPermitQuote = () => {
+    permitRevision += 1;
+    reviewed = undefined;
+    publish.hidden = true;
+    byId('permit-details').hidden = true;
+  };
+
+  signPermit.addEventListener('click', action(signPermit, 'permit-sign-status', async () => {
+    if (!creatorForm.reportValidity()) throw new Error('Complete the creator offer details above.');
+    const input = values(creatorForm);
+    validateLicenceFile(input.file);
+    const delegate = byId('permit-delegate').value.trim();
+    const permitHours = Number(byId('permit-hours').value);
+    const now = Date.now();
+    const wallet = await getWallet();
+    const signed = await buyer.signCreatorPermit({
+      ...input, ...wallet, delegate, assetHash: await sha256Hex(await input.file.arrayBuffer()),
+      offerExpiry: now + Number(input.expiryHours) * hours,
+      permitExpiry: now + permitHours * hours,
+    });
+    download(new Blob([JSON.stringify(signed, null, 2)], { type: 'application/json' }), 'cleared-creator-permit.json');
+    setNotice('permit-sign-status', 'Permit signed. Send the JSON to the named delegate.');
+  }));
+
+  quoteForm.addEventListener('input', () => {
+    clearPermitQuote();
+    setNotice('permit-publish-status');
+  });
+  handleForm('permit-quote-form', 'permit-publish-status', async (form) => {
+    clearPermitQuote();
+    const revision = permitRevision;
+    const { permit } = values(form);
+    if (!permit || permit.size > 32 * 1024) throw new Error('Choose a creator permit JSON file no larger than 32 KiB.');
+    const input = JSON.parse(await permit.text());
+    const quote = await buyer.quoteCreatorPermit(input);
+    if (revision !== permitRevision) return;
+    const record = quote.record;
+    details('permit-details', [
+      ['Creator and payee', record.creator], ['Publishing delegate', record.delegate],
+      ['Brand and file', `${record.licensee} · ${record.assetHash}`],
+      ['Campaign', `${record.channel} · ${record.territory} · ${record.start} to ${record.endExclusive} (exclusive)`],
+      ['Offer price', formatCcd(parseCcd(record.price))], ['Permit expires (UTC)', record.permitExpiry],
+      ['Offer expires (UTC)', record.offerExpiry], ['Publication fee ceiling at current rates', formatCcd(quote.fee)],
+    ]);
+    byId('permit-details').hidden = false;
+    if (!quote.canAfford) throw new Error('The named delegate does not have enough Testnet CCD for the publication fee.');
+    reviewed = { input, delegate: record.delegate, maxFee: quote.fee };
+    publish.hidden = false;
+    setNotice('permit-publish-status', 'The permit passed Testnet simulation. Review these terms before publishing.');
+  });
+
+  async function checkPermitPublication(txHash) {
+    byId('permit-recovery-links').hidden = true;
+    const result = await buyer.recoverCreatorPermit(txHash);
+    if (recovery.elements.tx.value.trim().toLowerCase() !== txHash) return;
+    if (result.status === 'pending') {
+      setNotice('permit-recovery-status', 'Awaiting finality. Keep the transaction hash and check again.');
+      return;
+    }
+    if (result.status === 'rejected') throw new Error('Testnet finalized the publication as rejected.');
+    byId('permit-explorer').href = explorer(result.txHash);
+    byId('permit-buy-link').href = `/workspace/?view=campaign&permit=1&offers=${result.id}`;
+    byId('permit-recovery-links').hidden = false;
+    setNotice('permit-recovery-status', `Offer #${result.id} finalized on the permit contract.`);
+  }
+
+  recovery.addEventListener('input', () => {
+    byId('permit-recovery-links').hidden = true;
+    setNotice('permit-recovery-status');
+  });
+  handleForm('permit-recovery-form', 'permit-recovery-status', (form) => checkPermitPublication(form.elements.tx.value.trim().toLowerCase()));
+  publish.addEventListener('click', action(publish, 'permit-publish-status', async () => {
+    const approval = reviewed;
+    if (!approval) throw new Error('Check the permit and fee first.');
+    const wallet = await getWallet(approval.delegate);
+    if (reviewed !== approval) throw new Error('The permit changed. Review it again before publishing.');
+    clearPermitQuote();
+    const revision = permitRevision;
+    const { txHash } = await buyer.publishCreatorPermit({
+      ...wallet, permit: approval.input, maxFee: approval.maxFee,
+      beforeSend: () => {
+        if (permitRevision !== revision) throw new Error('The permit changed. Check it again.');
+      },
+    });
+    recovery.elements.tx.value = txHash;
+    setNotice('permit-publish-status', `Publication submitted. Transaction ${txHash}`);
+    try { await checkPermitPublication(txHash); }
+    catch (error) { setNotice('permit-recovery-status', error.message, true); }
+  }));
+}
 const creatorAgreement = byId('creator-agreement');
 const signExisting = byId('sign-existing');
 signExisting.addEventListener('click', action(signExisting, 'creator-status', async () => {

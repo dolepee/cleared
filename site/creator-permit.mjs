@@ -5,7 +5,7 @@
 // single stray byte here turns every permit into a refusal. The fixture test in
 // site/test/creator-permit.test.mjs pins the two encodings together.
 
-import { ensure } from './rights-scope.mjs';
+import { ensure, plainObject } from './rights-scope.mjs';
 
 export const CREATOR_PERMIT_DOMAIN = 'cleared.creator-permit/1';
 
@@ -72,3 +72,21 @@ export function creatorPermitMessage({
 
 export const permitMessageHex = (input) =>
   Array.from(creatorPermitMessage(input), (byte) => byte.toString(16).padStart(2, '0')).join('');
+
+// Wallet for Web returns indexed Ed25519 signatures. The contract ABI uses
+// nested maps ordered by unsigned index and a tagged signature variant.
+export function permitSignatures(value) {
+  function entries(map) {
+    ensure(plainObject(map), 'INVALID_SIGNATURE', 'The permit must contain wallet signatures.');
+    const result = Object.entries(map);
+    ensure(result.length > 0 && result.length <= 255 &&
+      result.every(([key]) => /^(0|[1-9]\d{0,2})$/.test(key) && Number(key) <= 255),
+      'INVALID_SIGNATURE', 'The wallet signature contains invalid credential or key indexes.');
+    return result;
+  }
+  return entries(value).map(([credential, keys]) => [Number(credential), entries(keys).map(([key, signature]) => {
+    ensure(typeof signature === 'string' && /^[a-f0-9]{128}$/i.test(signature),
+      'INVALID_SIGNATURE', 'The permit requires Ed25519 wallet signatures.');
+    return [Number(key), { Ed25519: [signature.toLowerCase()] }];
+  })]);
+}

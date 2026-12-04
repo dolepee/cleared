@@ -1,3 +1,4 @@
+import { CREATOR_PERMIT_DEPLOYMENT, DEFAULT_DEPLOYMENT } from './deployments.mjs';
 // Revise-the-brief preview: reads what the operator typed, derives coverage,
 // and names the one offer that would close the gap. Read-only by construction:
 // nothing here imports a wallet or a signer.
@@ -11,14 +12,17 @@ const byId = (id) => document.getElementById(id);
 const encoder = new TextEncoder();
 const LICENSEE_HASH = /^[0-9a-f]{64}$/i;
 const continuePurchase = byId('continue-purchase');
+const permitWorkspace = new URLSearchParams(location.search).get('permit') === '1';
+const deployment = permitWorkspace ? CREATOR_PERMIT_DEPLOYMENT : DEFAULT_DEPLOYMENT;
+byId('brief-permit-network').hidden = !permitWorkspace;
 let handoff;
 let briefRevision = 0;
 
 continuePurchase.addEventListener('click', () => {
   if (!handoff) return;
   try {
-    sessionStorage.setItem(BRIEF_HANDOFF_KEY, JSON.stringify(handoff));
-    location.assign('/workspace/?view=campaign&brief=1');
+    sessionStorage.setItem(BRIEF_HANDOFF_KEY, JSON.stringify({ ...handoff, deployment: deployment.id }));
+    location.assign(`/workspace/?view=campaign&brief=1${permitWorkspace ? '&permit=1' : ''}`);
   } catch (error) {
     byId('result-request').textContent = error.message;
   }
