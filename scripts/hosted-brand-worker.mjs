@@ -4,6 +4,7 @@ import baselinePolicy from '../examples/hosted-brand-reconcile/baseline-policy.j
 import baselineApproval from '../examples/hosted-brand-reconcile/baseline-approval.json' with { type: 'json' };
 import renewalPolicy from '../examples/hosted-brand-reconcile/extension-policy.json' with { type: 'json' };
 import renewalAuthorization from '../examples/hosted-brand-reconcile/extension-approval.json' with { type: 'json' };
+import { proofBadgeFault } from './proof-badge-fault.mjs';
 import { reconcileFinishedRenewal } from '../site/brand-reconcile.mjs';
 import { TESTNET_NODE } from '../site/chain.mjs';
 import { checkFinishedRelease } from '../site/check-finished-release.mjs';
@@ -24,6 +25,9 @@ const notFound = () => new Response(null, { status: 404, headers: noStore });
 const methodNotAllowed = (allow) => new Response(null, { status: 405, headers: { ...noStore, Allow: allow } });
 const encoder = new TextEncoder();
 const campaignSetupPath = /^\/operator\/campaigns\/([^/]+)$/;
+const campaignResetPath = /^\/operator\/campaigns\/([^/]+)\/reset$/;
+const campaignProofPath = /^\/operator\/campaigns\/([^/]+)\/proof$/;
+const PROOF_RESULT_KEY = 'proof-last-alarm';
 const campaignDeliveryPath = /^\/campaigns\/([^/]+)(\/|\/status|\/campaign\.mp4)?$/;
 const maxSetupBytes = 18 * 1024 * 1024;
 
@@ -144,13 +148,25 @@ export class BrandCampaign extends DurableObject {
     const testClocks = env.BRAND_CAMPAIGN_TEST_CLOCKS;
     const clocks = testClocks === undefined ? {} : JSON.parse(testClocks);
     const clock = Object.hasOwn(clocks, slug) ? clocks[slug] : null;
+    this.proofMode = env.BRAND_PROOF_MODE === '1';
+    const spec = this.proofMode ? env.BRAND_BADGE_FAULT : undefined;
+    const verifyBadge = spec && spec !== 'none' ? proofBadgeFault(ctx.storage, spec) : null;
     this.campaign = createHostedCampaign({ storage: ctx.storage, commit: env.BRAND_SOURCE_COMMIT, slug,
-      cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline, checkRenewal,
+      cutover: clock?.cutover ?? null, clockRate: clock?.rate ?? 1, checkBaseline,
+      checkRenewal: verifyBadge ? (input, options) => checkRenewal(input, { ...options, verifyBadge }) : checkRenewal,
       checkAuthorization: (input) => verifyFinishedExtensionTerms(input, { client: readClient() }) });
   }
 
   async fetch(request) {
-    const setup = new URL(request.url).pathname === '/setup';
+    const path = new URL(request.url).pathname;
+    if (this.proofMode && path === '/reset') {
+      await this.ctx.storage.deleteAll();
+      return response({ campaign: this.ctx.id.name, reset: true }, 200);
+    }
+    if (this.proofMode && path === '/proof') {
+      return response({ campaign: this.ctx.id.name, last: (await this.ctx.storage.get(PROOF_RESULT_KEY)) ?? null }, 200);
+    }
+    const setup = path === '/setup';
     try {
       if (setup) {
         const campaign = this.ctx.id.name;
@@ -164,9 +180,23 @@ export class BrandCampaign extends DurableObject {
   }
 
   async alarm() {
-    const result = await this.campaign.alarm();
-    if (result?.committed) console.log('Campaign renewal applied', { campaign: this.ctx.id.name, tx: result.tx });
-    else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
+    try {
+      const result = await this.campaign.alarm();
+      if (this.proofMode) {
+        await this.ctx.storage.put(PROOF_RESULT_KEY, {
+          at: new Date().toISOString(), state: result?.state ?? null, code: result?.code ?? null,
+          tx: result?.tx ?? null, committed: Boolean(result?.committed),
+        });
+      }
+      if (result?.committed) console.log('Campaign renewal applied', { campaign: this.ctx.id.name, tx: result.tx });
+      else if (result?.code) console.log('Campaign renewal held', { campaign: this.ctx.id.name, code: result.code });
+    } catch (error) {
+      if (!this.proofMode) throw error;
+      await this.ctx.storage.put(PROOF_RESULT_KEY, {
+        at: new Date().toISOString(), state: 'refused', code: error?.code ?? 'ALARM_FAILED',
+        message: error?.message ?? null, committed: false,
+      });
+    }
   }
 }
 
@@ -177,6 +207,20 @@ export default {
     if (url.pathname === '/brand-setup/' || url.pathname === '/brand-setup/app.js') {
       if (request.method !== 'GET') return methodNotAllowed('GET');
       return url.pathname.endsWith('/app.js') ? setupScript() : setupPage();
+    }
+    if (env.BRAND_PROOF_MODE === '1') {
+      const reset = campaignResetPath.exec(url.pathname);
+      const proof = campaignProofPath.exec(url.pathname);
+      const target = reset ?? proof;
+      if (target && CAMPAIGN_SLUG.test(target[1])) {
+        if (!await authorized(request, env.BRAND_OPERATOR_TOKEN)) return notFound();
+        if (reset ? request.method !== 'POST' : request.method !== 'GET') {
+          return methodNotAllowed(reset ? 'POST' : 'GET');
+        }
+        if (reset && await hasBody(request)) return response({ code: 'OPERATOR_BODY_UNSUPPORTED' }, 400);
+        return env.BRAND_CAMPAIGN.getByName(target[1]).fetch(new Request(`https://brand.internal${reset ? '/reset' : '/proof'}`,
+          { method: request.method }));
+      }
     }
     const setup = campaignSetupPath.exec(url.pathname);
     if (setup && CAMPAIGN_SLUG.test(setup[1])) {
