@@ -471,7 +471,24 @@ async function findCreated({ client, deployment, kind, status, entry, snapshot }
     if (permit ? signature.startsWith(prefix) : signature === prefix) matches.push({ ...record, id: String(id) });
   }
   if (matches.length === 1) return matches[0];
-  if (!permit && matches.length > 1) {
+  if (isOffer && deployment.creatorPermits && matches.length > 1) {
+    // Every successful direct or permit publication appends exactly one offer.
+    // Use the full block order when different publications share a terms prefix.
+    const publications = [];
+    for await (const summary of client.getBlockTransactionEvents(snapshot.block)) {
+      if (summary?.transactionType !== 'update') continue;
+      const update = entryFor(summary, 'createOffer', deployment.contract) ??
+        entryFor(summary, 'createOfferWithPermit', deployment.contract);
+      if (update?.instigator?.type === 'AddressAccount' && AccountAddress.equals(update.instigator.address, summary.sender)) {
+        publications.push(TransactionHash.toHexString(summary.hash));
+      }
+    }
+    const index = publications.indexOf(TransactionHash.toHexString(status.outcome.summary.hash));
+    if (publications.length === after - before && index >= 0) {
+      const record = matches.find(({ id }) => id === String(before + index));
+      if (record) return record;
+    }
+  } else if (matches.length > 1) {
     // Identical app submissions can finalize in the same block. Their order
     // in the finalized transaction stream follows their appended record IDs.
     const hashes = [];
