@@ -6,7 +6,7 @@ import {
   ReceiveName, ReturnValue, SequenceNumber, TransactionHash, getEnergyCost,
 } from '@concordium/web-sdk';
 import { TESTNET_GENESIS } from '../chain.mjs';
-import { LEGACY_V2_DEPLOYMENT, PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
+import { CREATOR_PERMIT_DEPLOYMENT, LEGACY_V2_DEPLOYMENT, PURCHASE_DEPLOYMENT, TESTNET_REGISTRY } from '../deployments.mjs';
 import { buildTerms, connectWallet, createBuyerActions, encodePurchaseCall, parseCcd, rankOffers, validateBrief } from '../buyer.mjs';
 
 const proof = JSON.parse(await readFile(new URL('../../verify/bundle.json', import.meta.url), 'utf8'));
@@ -508,6 +508,56 @@ test('recovers the correct creation ID when identical transactions finalize toge
   const result = await createBuyerActions(client, LEGACY_V2_DEPLOYMENT).recoverCreation({ txHash: hashes[1], kind: 'offer' });
   assert.equal(result.id, '1');
   assert.equal(result.txHash, hashes[1]);
+});
+
+
+test('recovers identical permit publications in order alongside a direct offer', async () => {
+  const deployment = CREATOR_PERMIT_DEPLOYMENT;
+  const priceAndExpiry = Buffer.alloc(16);
+  priceAndExpiry.writeBigUInt64LE(650_000n);
+  priceAndExpiry.writeBigUInt64LE(1795679934420n, 8);
+  const prefix = Buffer.from(proof.termsDocumentHex.slice(30) + proof.grant.termsDigest + priceAndExpiry.toString('hex'), 'hex');
+  const returns = ReturnValue.fromBuffer(Buffer.concat([prefix, Buffer.from([1, 0])]));
+  const [creator, first, second] = [input.creator, proof.grant.agent, proof.grant.principal].map(AccountAddress.fromBase58);
+  const prior = BlockHash.fromHexString('03'.repeat(32));
+  const block = BlockHash.fromHexString('04'.repeat(32));
+  const create = (index, sender, method, suffix = Buffer.alloc(0)) => ({
+    sender, hash: TransactionHash.fromHexString(index.toString(16).padStart(64, '0')), transactionType: 'update',
+    events: [{ tag: 'Updated', address: deployment.contract, receiveName: ReceiveName.fromString(`cleared.${method}`),
+      instigator: { type: 'AddressAccount', address: sender }, amount: CcdAmount.fromMicroCcd(0n),
+      message: Parameter.fromBuffer(Buffer.concat([prefix, suffix])) }],
+  });
+  const transactions = [create(1, first, 'createOfferWithPermit', Buffer.from([2])),
+    create(2, creator, 'createOffer'), create(3, second, 'createOfferWithPermit', Buffer.from([3]))];
+  const client = {
+    async getConsensusStatus() { return { genesisBlock: BlockHash.fromHexString(TESTNET_GENESIS) }; },
+    async getBlockInfo() { return { blockHash: block, blockParent: prior, blockSlotTime: new Date(), finalized: true }; },
+    async getInstanceInfo() { return { sourceModule: ModuleReference.fromHexString(deployment.moduleRef) }; },
+    async getBlockItemStatus(hash) {
+      const summary = transactions.find((tx) => TransactionHash.equals(tx.hash, hash));
+      return { status: 'finalized', outcome: { blockHash: block, summary } };
+    },
+    async *getBlockTransactionEvents() { yield* transactions; },
+    async invokeContract({ method, parameter }, queriedBlock) {
+      if (ReceiveName.toString(method) === 'cleared.getRegistry') {
+        const registry = Buffer.alloc(16);
+        registry.writeBigUInt64LE(TESTNET_REGISTRY.index);
+        registry.writeBigUInt64LE(TESTNET_REGISTRY.subindex, 8);
+        return { tag: 'success', returnValue: ReturnValue.fromBuffer(registry) };
+      }
+      const count = BlockHash.equals(queriedBlock, block) ? 4n : 1n;
+      if (Buffer.from(Parameter.toBuffer(parameter)).readBigUInt64LE() < count) {
+        return { tag: 'success', returnValue: returns };
+      }
+      return { tag: 'failure', reason: { tag: 'RejectedReceive', contractAddress: deployment.contract,
+        receiveName: method, rejectReason: -2 } };
+    },
+  };
+  const actions = createBuyerActions(client, deployment);
+  const tx = (index) => TransactionHash.toHexString(transactions[index].hash);
+  assert.equal((await actions.recoverCreatorPermit(tx(0))).id, '1');
+  assert.equal((await actions.recoverCreation({ txHash: tx(1), kind: 'offer' })).id, '2');
+  assert.equal((await actions.recoverCreatorPermit(tx(2))).id, '3');
 });
 
 test('persists exact approval before signing and recovers a funded mandate after the response is lost', async (t) => {

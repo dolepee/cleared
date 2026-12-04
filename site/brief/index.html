@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revise the brief — Cleared</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="page">
+<main class="shell">
+  <p class="eyebrow"><a href="/">Cleared</a> · Testnet preview</p>
+  <h1>Revise the brief</h1>
+  <p id="brief-permit-network" hidden>Purchase review uses the isolated Concordium Testnet permit contract 13226/0.</p>
+  <p class="lede">Change what the campaign asks for and see what you already own, what it would cost, and nothing else. The brief names its brand: a grant or offer for another licensee never counts as coverage. This page reads the brief you type; it does not connect a wallet or spend.</p>
+
+  <form id="brief-form" class="panel">
+    <fieldset>
+      <legend>The brief</legend>
+      <label>Asset hash
+        <input id="asset" required pattern="[0-9a-fA-F]{64}" value="abababababababababababababababababababababababababababababababab">
+      </label>
+      <label>Creator (Base58, case-sensitive) <input id="creator" value="3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr" required></label>
+      <label>Licensee (brand, case-sensitive) <input id="licensee" value="North Brisa Trial" required></label>
+      <label>Channel <input id="channel" value="paid-social" required></label>
+      <label>Territory <input id="territory" value="US" required></label>
+      <label>Start (UTC) <input id="start" type="date" value="2026-12-01" required></label>
+      <label>Exclusive end (UTC) <input id="end" type="date" value="2026-12-15" required></label>
+      <label>Price cap (microCCD) <input id="cap" inputmode="numeric" value="1000000"></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Held rights</legend>
+      <label>Grants you already own, as JSON (a finalized grant, or this readable form)
+        <textarea id="holdings" rows="6">[{"assetHash":"abababababababababababababababababababababababababababababababab","creator":"3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr","licensee":"North Brisa Trial","channel":"paid-social","territory":"US","start":"2026-12-01","endExclusive":"2026-12-08"}]</textarea>
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Creator offers</legend>
+      <label>Open offers, as JSON (a catalogue record, or this readable form)
+        <textarea id="offers" rows="6">[{"id":7,"assetHash":"abababababababababababababababababababababababababababababababab","creator":"3XBPKVWYZAMaDu4FGiixLmY16qKGxCnt8G5xuxjw5JSGPyiQdr","licensee":"North Brisa Trial","channel":"paid-social","territory":"US","runStart":"2026-12-08","runEndExclusive":"2026-12-15","priceMicroCcd":"650000","active":true,"expiry":"2030-01-01","purchasedBy":null}]</textarea>
+      </label>
+    </fieldset>
+
+    <button class="button button-primary" type="submit">Check the brief</button>
+  </form>
+
+  <section id="result" class="panel" aria-live="polite" hidden>
+    <h2 id="result-title"></h2>
+    <p id="result-summary"></p>
+    <ul id="result-assets"></ul>
+    <p id="result-request"></p>
+    <button id="continue-purchase" class="button button-primary" type="button" hidden>Review this purchase</button>
+  </section>
+</main>
+<script type="module" src="/brief.js"></script>
+</body>
+</html>

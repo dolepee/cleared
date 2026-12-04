@@ -16,7 +16,7 @@
   <a class="skip-link" href="#content">Skip to content</a>
   <header class="topbar"><div class="frame topbar-inner">
     <a class="wordmark" href="/" aria-label="Cleared home"><span class="mark" aria-hidden="true"></span>Cleared</a>
-    <span class="network-label">Concordium testnet</span>
+    <span class="network-label" id="workspace-network">Concordium testnet</span>
   </div></header>
   <main class="frame workspace" id="content">
     <header class="workspace-heading">
@@ -411,6 +411,32 @@
           <p id="finished-extension-help">Find the matching active offer in Creator approval. The brand can verify the signed extension after a matching purchase finalizes.</p>
           <div class="actions"><button class="button button-outline" id="sign-finished-extension" type="button" aria-describedby="finished-extension-help">Sign extension for purchase</button></div>
         </div>
+        <p id="permit-workspace-link"><a class="text-link" href="/workspace/?view=creator&amp;permit=1">Open creator permits on Testnet</a></p>
+        <section class="well" id="creator-permit-tools" aria-labelledby="creator-permit-title" hidden>
+          <h3 id="creator-permit-title">Authorize a delegate</h3>
+          <p><a class="text-link" href="/brief/?permit=1">Check a changed brief on this contract</a></p>
+          <p id="permit-sign-help">Use the offer details above. Only the named delegate can publish them, once, before the permit expires. Send the permit file only to that delegate.</p>
+          <label class="field">Delegate’s Concordium account <input id="permit-delegate" autocomplete="off" spellcheck="false" aria-describedby="permit-sign-help"></label>
+          <label class="field">Permit valid for <select id="permit-hours"><option value="1">1 hour</option><option value="24">24 hours</option></select></label>
+          <button class="button button-outline" id="sign-creator-permit" type="button" aria-describedby="permit-sign-help">Sign and download permit</button>
+          <p class="notice" id="permit-sign-status" role="status"></p>
+
+          <h3>Publish a signed permit</h3>
+          <form id="permit-quote-form">
+            <label class="field">Creator permit JSON <input type="file" name="permit" accept=".json,application/json" required></label>
+            <button class="button button-outline" type="submit">Check permit and fee</button>
+          </form>
+          <dl class="records" id="permit-details" hidden></dl>
+          <button class="button button-primary" id="publish-permit" type="button" hidden>Approve publication in wallet</button>
+          <p class="notice" id="permit-publish-status" role="status"></p>
+
+          <form id="permit-recovery-form">
+            <label class="field">Publication transaction hash <input name="tx" pattern="[0-9a-fA-F]{64}" maxlength="64" autocomplete="off" spellcheck="false" required></label>
+            <button class="button button-outline" type="submit">Find finalized offer</button>
+          </form>
+          <p class="notice" id="permit-recovery-status" role="status"></p>
+          <p id="permit-recovery-links" hidden><a class="text-link" id="permit-explorer" target="_blank" rel="noopener noreferrer">View publication transaction</a> · <a class="text-link" id="permit-buy-link">Review offer in campaign</a></p>
+        </section>
         <p class="notice" id="creator-status" role="status"></p>
       </div>
       <aside class="panel" aria-labelledby="approval-title">

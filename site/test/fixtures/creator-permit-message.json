@@ -1,0 +1,13 @@
+{
+  "note": "Generated from contract-v2::creator_permit_message. If the Rust encoding changes, regenerate and update both this file and site/creator-permit.mjs.",
+  "input": {
+    "contract": { "index": 13099, "subindex": 0 },
+    "creator": "0101010101010101010101010101010101010101010101010101010101010101",
+    "delegate": "0202020202020202020202020202020202020202020202020202020202020202",
+    "termsDigest": "abababababababababababababababababababababababababababababababab",
+    "priceMicroCcd": "650000",
+    "offerExpiryMs": "1795694400000",
+    "permitExpiryMs": "1795608000000"
+  },
+  "hex": "18000000636c65617265642e63726561746f722d7065726d69742f312b33000000000000000000000000000001010101010101010101010101010101010101010101010101010101010101010202020202020202020202020202020202020202020202020202020202020202abababababababababababababababababababababababababababababababab10eb0900000000000012ba17a201000000b69312a2010000"
+}
